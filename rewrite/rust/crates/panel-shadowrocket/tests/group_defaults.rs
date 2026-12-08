@@ -23,6 +23,7 @@ fn published_factory_rules_and_custom_group_are_rendered_for_shadowrocket() {
     let mut policy = factory_spec("independent").unwrap();
     policy["managed"] = json!(true);
     let config = profile(&settings(), &user(), &[], false, &policy).unwrap();
+    assert!(!config.contains("PROCESS-NAME,ssh,"));
     assert!(config.contains("XCLI-独立 · Stripe = select,"));
     assert!(config.contains("DOMAIN-SUFFIX,stripe.com,XCLI-独立 · Stripe\n"));
     assert!(config.contains("DOMAIN-SUFFIX,aliyun.com,DIRECT\n"));

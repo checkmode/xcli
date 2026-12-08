@@ -207,6 +207,11 @@ pub(super) fn apply(config: &mut Value, policy: &Value, domain: &str) -> Result<
             if edited.kind == "AND" && (original.kind != "AND" || edited.value != original.value) {
                 return Err(fail("复合规则只能修改去向"));
             }
+            if (original.kind == "PROCESS-NAME" || edited.kind == "PROCESS-NAME")
+                && (edited.kind != original.kind || edited.value != original.value)
+            {
+                return Err(fail("进程规则只能修改去向"));
+            }
         }
     }
     let providers = config["rule-providers"]

@@ -415,6 +415,7 @@ pub fn validate(input: &Value) -> Result<Value> {
                 "GEOSITE" if option.is_empty() && !value.is_empty() && value.len() <= 80 && value.bytes().all(|c|
                     c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_' | b'!' | b'@')) => (),
                 "MATCH" if value == "全部剩余流量" && option.is_empty() => (),
+                "PROCESS-NAME" if value == "ssh" && option.is_empty() => (),
                 "AND" if option.is_empty() && value.len() <= 400 && value.starts_with("((") && value.ends_with("))")
                     && value.bytes().all(|c| c.is_ascii_alphanumeric() || b"(),._-:/!+".contains(&c)) => (),
                 "GEOIP" if value == "private" && matches!(option, "" | "resolve" | "no-resolve") => (),

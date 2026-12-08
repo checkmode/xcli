@@ -58,6 +58,9 @@ const hiddenSelected = computed(() => selectedLines.value.length - visibleSelect
 const editVisible = computed(() => editSystem.value ? visibleSystemRules.value.some(rule => rule.id === editSystem.value) : editLine.value === null || visibleRules.value.some(line => line.index === editLine.value));
 const editingExisting = computed(() => editLine.value !== null || editSystem.value !== null);
 const editingSystemOriginal = computed(() => props.systemRules.find(rule => rule.id === editSystem.value));
+const fixedSystemCondition = computed(() => ['AND', 'MATCH', 'PROCESS-NAME'].includes(editingSystemOriginal.value?.kind ?? ''));
+const editorRuleKinds = computed(() => !editSystem.value ? ruleKinds : editingSystemOriginal.value?.kind === 'PROCESS-NAME'
+  ? ['PROCESS-NAME'] : [...ruleKinds, 'GEOSITE', 'MATCH', 'AND']);
 const systemTargets = computed(() => [...new Set([...props.targets, 'oracle-cloud'])]);
 const allChecked = computed(() => visibleRules.value.length > 0 && visibleSelected.value === visibleRules.value.length);
 const someChecked = computed(() => visibleSelected.value > 0 && !allChecked.value);
@@ -307,7 +310,7 @@ function saveLine() {
   const value = lineForm.value.trim();
   if (!value || /[\r\n]/.test(value) || (value.includes(',') && !(editSystem.value && lineForm.kind === 'AND'))) { error.value = '请填写有效的规则内容，不能包含换行。'; return; }
   if (editSystem.value) {
-    if (![...ruleKinds, 'GEOSITE', 'MATCH', 'AND'].includes(lineForm.kind) || !systemTargets.value.includes(lineForm.target)) { error.value = '请选择当前模板支持的规则类型和分流去向。'; return; }
+    if (!editorRuleKinds.value.includes(lineForm.kind) || !systemTargets.value.includes(lineForm.target)) { error.value = '请选择当前模板支持的规则类型和分流去向。'; return; }
     if (!resolutionKinds.includes(lineForm.kind)) lineForm.option = '';
     setSystemRule(editSystem.value, { kind: lineForm.kind, value, target: lineForm.target, option: lineForm.option }, `已更新系统规则 ${value}。`);
     lineForm.value = value; editSnapshot.value = currentValues(); error.value = ''; return;
@@ -463,9 +466,10 @@ function openRaw(event: MouseEvent) {
     </div>
     <div ref="ruleEditor" class="rule-editor-pane" aria-label="规则编辑">
       <div><h4>{{ editSystem ? '编辑系统规则' : editLine === null ? '添加规则' : '编辑规则' }}</h4><p v-if="editingExisting">{{ editSnapshot?.value }}<template v-if="!editVisible"> · 不在当前筛选结果中</template></p><p v-else-if="selectedTarget && !targets.includes(selectedTarget)">此分组由系统维护，新增规则请选择可编辑目标。</p><p v-else>选择类型和去向后添加，或点击列表中的规则编辑。</p></div>
-      <label>规则类型<select v-model="lineForm.kind" :disabled="busy || editingGroupName || Boolean(editSystem && ['AND', 'MATCH'].includes(editingSystemOriginal?.kind ?? ''))"><option v-for="kind in editSystem ? [...ruleKinds, 'GEOSITE', 'MATCH', 'AND'] : ruleKinds" :key="kind">{{ kind }}</option></select></label>
-      <label>匹配内容<input v-model="lineForm.value" placeholder="域名、网段或端口" :disabled="busy || editingGroupName || Boolean(editSystem && ['AND', 'MATCH'].includes(lineForm.kind))"></label>
+      <label>规则类型<select v-model="lineForm.kind" :disabled="busy || editingGroupName || fixedSystemCondition"><option v-for="kind in editorRuleKinds" :key="kind">{{ kind }}</option></select></label>
+      <label>匹配内容<input v-model="lineForm.value" placeholder="域名、网段或端口" :disabled="busy || editingGroupName || Boolean(editSystem && ['AND', 'MATCH', 'PROCESS-NAME'].includes(lineForm.kind))"></label>
       <p v-if="editSystem && lineForm.kind === 'GEOSITE'" class="system-rule-hint">小火箭通过地域规则集转换，规则数据可能与 Clash 略有差异。</p>
+      <p v-if="editSystem && lineForm.kind === 'PROCESS-NAME'" class="system-rule-hint">仅适用于能识别 ssh 进程的 Mihomo 客户端。</p>
       <label>分流去向<select v-model="lineForm.target" :disabled="busy || editingGroupName">
         <option v-if="!(editSystem ? systemTargets : targets).includes(lineForm.target)" :value="lineForm.target" disabled>{{ displayTarget(lineForm.target) }}（当前模板不可用）</option>
         <option v-for="target in editSystem ? systemTargets : targets" :key="target" :value="target">{{ targetLabel(target) }}</option>

@@ -45,6 +45,36 @@ fn edit(row: &Value, target: &str) -> Value {
 }
 
 #[test]
+fn ssh_process_is_direct_before_other_rules_in_each_clash_base() {
+    for (base, managed) in [("standard", false), ("standard", true), ("independent", true)] {
+        let policy = json!({"base":base,"ai_outbound":"proxy","rules":"","managed":managed});
+        let config = build(&settings(), &user(), &[], false, &policy).unwrap();
+        assert_eq!(
+            config["rules"][0], "PROCESS-NAME,ssh,DIRECT",
+            "{base}: managed={managed}"
+        );
+    }
+}
+
+#[test]
+fn ssh_process_system_rule_can_be_redirected_or_disabled() {
+    let rows = system_rules_preview("panel.example.com", "standard").unwrap();
+    let row = &rows[0];
+    assert_eq!(row["kind"], "PROCESS-NAME");
+    assert_eq!(row["value"], "ssh");
+    assert_eq!(row["target"], "DIRECT");
+    let id = row["id"].as_str().unwrap();
+    let mut policy = json!({"base":"standard","ai_outbound":"proxy","rules":"","managed":true});
+    policy["system_overrides"] = json!({(id):edit(row, "PROXY")});
+    let config = build(&settings(), &user(), &[], false, &policy).unwrap();
+    assert_eq!(config["rules"][0], "PROCESS-NAME,ssh,PROXY");
+
+    policy["system_overrides"] = json!({(id):null});
+    let config = build(&settings(), &user(), &[], false, &policy).unwrap();
+    assert!(!config["rules"].as_array().unwrap().contains(&json!("PROCESS-NAME,ssh,DIRECT")));
+}
+
+#[test]
 fn system_overrides_change_the_original_rule_and_dns_without_reordering_others() {
     let rows = system_rules_preview("panel.example.com", "independent").unwrap();
     let google = rows

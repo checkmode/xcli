@@ -619,6 +619,10 @@ fn categorized_profile(
     let mut in_tail = false;
     for item in list(config, "rules")? {
         let rule = item.as_str().ok_or_else(invalid)?;
+        // Mihomo desktop process rules do not apply to Shadowrocket profiles.
+        if rule.starts_with("PROCESS-NAME,") {
+            continue;
+        }
         if !in_tail && (rule.starts_with("GEOSITE,") || (tail_mode && (rule.starts_with("GEOIP,private,") || rule.starts_with("GEOIP,CN,") || rule.starts_with("MATCH,")))) {
             if !tail_mode { break; }
             in_tail = true;

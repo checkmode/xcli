@@ -341,6 +341,7 @@ fn build_with_outbound(
         "https://1.12.12.12/dns-query#DIRECT"
     ]);
     let mut rules = vec![
+        json!("PROCESS-NAME,ssh,DIRECT"),
         json!(format!("DOMAIN,{domain},DIRECT")),
         json!("IP-CIDR,127.0.0.0/8,DIRECT,no-resolve"),
         json!("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"),
