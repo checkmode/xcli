@@ -155,6 +155,7 @@ struct SavedUser {
     download: i64,
     created: i64,
     deleted: i64,
+    external_proxy_only: bool,
 }
 impl Drop for SavedUser {
     fn drop(&mut self) {
@@ -641,7 +642,7 @@ impl BackupStore {
         }
         let mut users = Vec::new();
         {
-            let mut statement=copy.prepare("SELECT id,name,uuid,token,enabled,quota,expires,upload,download,created,deleted FROM users").map_err(|_|BackupError::Invalid)?;
+            let mut statement=copy.prepare("SELECT id,name,uuid,token,enabled,quota,expires,upload,download,created,deleted, EXISTS(SELECT 1 FROM metadata WHERE key='external_proxy_only:' || users.id) FROM users").map_err(|_|BackupError::Invalid)?;
             let mut rows = statement.query([]).map_err(|_| BackupError::Invalid)?;
             while let Some(row) = rows.next().map_err(|_| BackupError::Invalid)? {
                 if users.len() >= 100_000 {
@@ -663,6 +664,7 @@ impl BackupStore {
                     deleted: i64::from(
                         row.get::<_, i64>(10).map_err(|_| BackupError::Invalid)? != 0,
                     ),
+                    external_proxy_only: row.get(11).map_err(|_| BackupError::Invalid)?,
                 };
                 if user.quota < 0
                     || user.expires < 0
@@ -737,6 +739,7 @@ impl BackupStore {
                         download,
                         created: row.get(6).map_err(|_| BackupError::Unavailable)?,
                         deleted: 1,
+                        external_proxy_only: false,
                     });
                 }
                 usage.insert(id, (upload, download));
@@ -749,6 +752,15 @@ impl BackupStore {
             tx.execute("INSERT INTO users(id,name,uuid,token,enabled,quota,expires,upload,download,created,deleted) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 rusqlite::params![user.id,user.name,user.uuid,user.token,user.enabled,user.quota,user.expires,
                     user.upload.max(previous.0),user.download.max(previous.1),user.created,user.deleted]).map_err(|_|BackupError::Unavailable)?;
+        }
+        // A user-data restore must not lift a currently enforced restriction.
+        // Also restore restrictions present in the saved database.
+        for user in plan.users.iter().filter(|user| user.external_proxy_only) {
+            tx.execute(
+                "INSERT OR IGNORE INTO metadata(key,value) VALUES('external_proxy_only:' || ?, '1')",
+                [&user.id],
+            )
+            .map_err(|_| BackupError::Unavailable)?;
         }
         for user in &retired {
             tx.execute("INSERT INTO users(id,name,uuid,token,enabled,quota,expires,upload,download,created,deleted) VALUES(?,?,?,?,?,?,?,?,?,?,?)",

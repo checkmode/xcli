@@ -282,7 +282,7 @@ impl NodeSync {
             for selected_id in selected {
                 let id = selected_id.as_str().ok_or(SyncError::Unavailable)?;
                 let user:Option<(String,i64,i64,i64,i64,i64)>=tx.query_row(
-                    "SELECT uuid,enabled,quota,expires,upload,download FROM users WHERE id=? AND deleted=0",[id],
+                    "SELECT uuid,enabled,quota,expires,upload,download FROM users WHERE id=? AND deleted=0 AND NOT EXISTS(SELECT 1 FROM metadata WHERE key='external_proxy_only:' || users.id)",[id],
                     |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?)))
                     .optional().map_err(|_|SyncError::Unavailable)?;
                 if let Some((uuid, enabled, quota, expires, up, down)) = user {

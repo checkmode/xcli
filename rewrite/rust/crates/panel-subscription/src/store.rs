@@ -1,4 +1,4 @@
-use super::{build, Error, Links, User};
+use super::{build_with_access, Error, Links, User};
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
@@ -19,6 +19,7 @@ pub enum StoreError {
 type Result<T> = std::result::Result<T, StoreError>;
 struct Record {
     id: String,
+    external_proxy_only: bool,
     user: User,
 }
 
@@ -32,6 +33,7 @@ pub struct ClashInput {
     pub remote_nodes: Vec<Value>,
     pub dynamic_enabled: bool,
     pub userinfo: String,
+    pub external_proxy_only: bool,
 }
 
 /// A reader of an existing legacy database. The caller must authorize admin
@@ -104,12 +106,13 @@ impl SubscriptionStore {
     }
     fn lookup(tx: &Transaction<'_>, value: &str, by_token: bool) -> Result<Record> {
         let sql = if by_token {
-            "SELECT id,name,uuid,token,enabled,deleted,quota,expires,upload,download FROM users WHERE token=? AND deleted=0"
+            "SELECT id,name,uuid,token,enabled,deleted,quota,expires,upload,download, EXISTS(SELECT 1 FROM metadata WHERE key='external_proxy_only:' || users.id) FROM users WHERE token=? AND deleted=0"
         } else {
-            "SELECT id,name,uuid,token,enabled,deleted,quota,expires,upload,download FROM users WHERE id=? AND deleted=0"
+            "SELECT id,name,uuid,token,enabled,deleted,quota,expires,upload,download, EXISTS(SELECT 1 FROM metadata WHERE key='external_proxy_only:' || users.id) FROM users WHERE id=? AND deleted=0"
         };
         tx.query_row(sql, [value], |row| {
             Ok(Record {
+                external_proxy_only: row.get(10)?,
                 id: row.get(0)?,
                 user: User {
                     name: row.get(1)?,
@@ -129,6 +132,9 @@ impl SubscriptionStore {
         .ok_or(StoreError::NotFound)
     }
     fn remote(tx: &Transaction<'_>, record: &Record) -> Result<Vec<Value>> {
+        if record.external_proxy_only {
+            return Ok(Vec::new());
+        }
         let raw: Option<String> = tx
             .query_row(
                 "SELECT value FROM metadata WHERE key='remote_nodes_v1'",
@@ -191,7 +197,9 @@ impl SubscriptionStore {
             .map_err(|_| StoreError::Unavailable)?;
         let record = Self::lookup(&tx, value, by_token)?;
         let remote = Self::remote(&tx, &record)?;
-        let links = build(&self.settings, &record.user, &remote, dynamic)
+        let links = build_with_access(
+            &self.settings, &record.user, &remote, dynamic, record.external_proxy_only,
+        )
             .map_err(|_| StoreError::Unavailable)?;
         tx.commit().map_err(|_| StoreError::Unavailable)?;
         Ok((record.user, links))
@@ -277,6 +285,7 @@ impl SubscriptionStore {
         );
         tx.commit().map_err(|_| StoreError::Unavailable)?;
         Ok(ClashInput {
+            external_proxy_only: record.external_proxy_only,
             user_id: record.id,
             name: record.user.name,
             uuid: record.user.uuid,

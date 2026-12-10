@@ -39,6 +39,7 @@ fn main() {
                     uuid: input["uuid"].as_str().unwrap().into(),
                     enabled: true,
                     deleted: false,
+                    external_proxy_only: false,
                     quota: 0,
                     expires: 0,
                     upload: 0,

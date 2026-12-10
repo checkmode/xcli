@@ -1158,6 +1158,7 @@ async fn list_users(State(app): State<App>, headers: HeaderMap) -> Response {
                 "id":user.id,"name":user.name,"enabled":user.enabled!=0,"quota":user.quota.to_string(),
                 "upload":user.upload.to_string(),"download":user.download.to_string(),
                 "expires":user.expires,"created":user.created,"status":user.status,
+                "external_proxy_only":user.external_proxy_only,
             })).collect();
             Json(json!({ "users": users })).into_response()
         }
@@ -1250,7 +1251,7 @@ fn client_links_locked(app: &App, id: &str) -> Result<serde_json::Value, Subscri
         uuid: input.uuid,
         token: input.token,
     };
-    xcli_panel_shadowrocket::client_links(&input.settings, &user, &policy)
+    xcli_panel_shadowrocket::client_links_with_access(&input.settings, &user, &policy, input.external_proxy_only)
         .map_err(|_| SubscriptionError::Render)
 }
 fn subscription_error(value: SubscriptionError) -> Response {
@@ -1516,12 +1517,13 @@ async fn clash_subscription(State(app): State<App>, UrlPath(token): UrlPath<Stri
             id: input.user_id,
             uuid: input.uuid,
         };
-        let config = xcli_panel_clash::build(
+        let config = xcli_panel_clash::build_with_access(
             &input.settings,
             &user,
             &input.remote_nodes,
             input.dynamic_enabled,
             &policy,
+            input.external_proxy_only,
         )
         .map_err(ClashError::Render)?;
         let content = xcli_panel_clash::render(&config).map_err(ClashError::Render)?;
@@ -1616,14 +1618,15 @@ async fn shadowrocket(app: App, token: String, action: ShadowAction) -> Response
             token: input.token,
         };
         match action {
-            ShadowAction::Setup => xcli_panel_shadowrocket::setup(&input.settings, &user, &policy)
+            ShadowAction::Setup => xcli_panel_shadowrocket::setup_with_access(&input.settings, &user, &policy, input.external_proxy_only)
                 .map(ShadowResponse::Setup),
-            ShadowAction::Profile => xcli_panel_shadowrocket::profile(
+            ShadowAction::Profile => xcli_panel_shadowrocket::profile_with_access(
                 &input.settings,
                 &user,
                 &input.remote_nodes,
                 input.dynamic_enabled,
                 &policy,
+                input.external_proxy_only,
             )
             .map(ShadowResponse::Profile),
         }
@@ -1704,12 +1707,13 @@ fn validate_template_profile(
             RuleStoreError::Service(error.detail)
         }
     };
-    let config = xcli_panel_clash::build(
+    let config = xcli_panel_clash::build_with_access(
         &input.settings,
         &clash_user,
         &input.remote_nodes,
         input.dynamic_enabled,
         policy,
+        input.external_proxy_only,
     )
     .map_err(map_error)?;
     let independent = policy.get("base").and_then(serde_json::Value::as_str) == Some("independent");
@@ -1783,7 +1787,7 @@ fn validate_template_profile(
                 && exit.get("hysteria2").and_then(serde_json::Value::as_bool) == Some(true)
         }));
     if independent || has_rules || has_groups || defaults.is_some_and(|values| !values.is_empty())
-        || has_order || has_system || has_names || has_fixed
+        || has_order || has_system || has_names || has_fixed || input.external_proxy_only
     {
         let user = xcli_panel_shadowrocket::User {
             id: input.user_id,
@@ -1791,12 +1795,13 @@ fn validate_template_profile(
             uuid: input.uuid,
             token: input.token,
         };
-        xcli_panel_shadowrocket::profile(
+        xcli_panel_shadowrocket::profile_with_access(
             &input.settings,
             &user,
             &input.remote_nodes,
             input.dynamic_enabled,
             policy,
+            input.external_proxy_only,
         )
         .map_err(map_error)?;
     }
@@ -2785,6 +2790,7 @@ fn arguments() -> Result<Arguments, &'static str> {
                 uuid,
                 enabled: true,
                 deleted: false,
+                external_proxy_only: false,
                 quota: 0,
                 expires: 0,
                 upload: 0,

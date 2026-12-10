@@ -223,7 +223,7 @@ pub(super) fn catalogs(settings: &Value, remote: &[Value], dynamic_enabled: bool
     for base in ["standard", "independent"] {
         let policy = json!({"base":base,"ai_outbound":"proxy","rules":"","groups":[{"name":CUSTOM,"default":"PROXY"}],"managed":true});
         let (config, outbound) =
-            build_with_outbound(&settings, &user, remote, dynamic_enabled, &policy)?;
+            build_with_outbound(&settings, &user, remote, dynamic_enabled, &policy, false)?;
         let mut custom = BTreeSet::new();
         custom.insert(CUSTOM.to_owned());
         let mut groups = Map::new();

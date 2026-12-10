@@ -31,6 +31,7 @@ pub struct UserSummary {
     pub download: i64,
     pub created: i64,
     pub status: &'static str,
+    pub external_proxy_only: bool,
 }
 
 #[derive(Serialize)]
@@ -76,6 +77,19 @@ fn audit(tx: &Transaction<'_>, now: i64, action: &str, detail: &str) -> Result<(
     .map_err(|_| StoreError::Unavailable)?;
     Ok(())
 }
+fn write_node_access(tx: &Transaction<'_>, id: &str, restricted: Option<bool>) -> Result<()> {
+    match restricted {
+        Some(true) => tx.execute(
+            "INSERT OR IGNORE INTO metadata(key,value) VALUES('external_proxy_only:' || ?, '1')",
+            [id],
+        ),
+        Some(false) => tx.execute("DELETE FROM metadata WHERE key='external_proxy_only:' || ?", [id]),
+        None => return Ok(()),
+    }
+    .map_err(|_| StoreError::Unavailable)?;
+    Ok(())
+}
+
 fn existing_name(tx: &Transaction<'_>, id: &str) -> Result<String> {
     tx.query_row(
         "SELECT name FROM users WHERE id=? AND deleted=0",
@@ -172,7 +186,9 @@ impl Repository {
     }
 
     pub fn list(&self, now: i64) -> Result<Vec<UserSummary>> {
-        let mut statement = self.db.prepare("SELECT id,name,enabled,quota,expires,upload,download,created FROM users WHERE deleted=0 ORDER BY created")
+        let mut statement = self.db.prepare("SELECT id,name,enabled,quota,expires,upload,download,created,
+            EXISTS(SELECT 1 FROM metadata WHERE key='external_proxy_only:' || users.id)
+            FROM users WHERE deleted=0 ORDER BY created")
             .map_err(|_| StoreError::Unavailable)?;
         let users = statement
             .query_map([], |row| {
@@ -190,6 +206,7 @@ impl Repository {
                     upload,
                     download,
                     created: row.get(7)?,
+                    external_proxy_only: row.get(8)?,
                     status: status(enabled != 0, expires, quota, upload, download, now),
                 })
             })
@@ -300,6 +317,7 @@ impl Repository {
         tx.execute("INSERT INTO users(id,name,uuid,token,enabled,quota,expires,created) VALUES(?,?,?,?,?,?,?,?)",
             params![id, value.name, random_uuid()?, random_token()?, i64::from(value.enabled), value.quota, value.expires, now])
             .map_err(|_| StoreError::Unavailable)?;
+        write_node_access(&tx, &id, value.external_proxy_only)?;
         audit(&tx, now, "user_created", &value.name)?;
         tx.commit().map_err(|_| StoreError::Unavailable)?;
         Ok(id)
@@ -323,6 +341,7 @@ impl Repository {
             ],
         )
         .map_err(|_| StoreError::Unavailable)?;
+        write_node_access(&tx, id, value.external_proxy_only)?;
         audit(&tx, now, "user_updated", &value.name)?;
         tx.commit().map_err(|_| StoreError::Unavailable)
     }

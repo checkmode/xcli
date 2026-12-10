@@ -137,6 +137,16 @@ pub fn build(
     remote_nodes: &[Value],
     dynamic_enabled: bool,
 ) -> Result<Links> {
+    build_with_access(settings, user, remote_nodes, dynamic_enabled, false)
+}
+
+fn build_with_access(
+    settings: &Value,
+    user: &User,
+    remote_nodes: &[Value],
+    dynamic_enabled: bool,
+    external_proxy_only: bool,
+) -> Result<Links> {
     let address = field(settings, "public_ip")?;
     let domain = field(settings, "domain")?;
     let origin = field(settings, "origin")?;
@@ -249,6 +259,10 @@ pub fn build(
                     .encode(serde_json::to_vec(&vmess).map_err(|_| Error::InvalidConfiguration)?)
             ),
         ));
+    }
+    if external_proxy_only {
+        entries.retain(|(tag, _)| tag == "subscription");
+        inbound_tags.clear();
     }
     let exits: Vec<Value> = settings
         .get("residential_exits")

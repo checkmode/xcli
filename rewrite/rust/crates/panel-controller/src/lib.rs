@@ -26,6 +26,7 @@ pub struct User {
     pub uuid: String,
     pub enabled: bool,
     pub deleted: bool,
+    pub external_proxy_only: bool,
     pub quota: i64,
     pub expires: i64,
     pub upload: i64,
@@ -161,7 +162,9 @@ pub fn poll(
     let mut additions = Vec::new();
     for tag in tags {
         let mut desired = BTreeMap::new();
-        for user in users.iter().filter(|user| user.active(now)) {
+        for user in users.iter().filter(|user| {
+            user.active(now) && (!user.external_proxy_only || tag.starts_with("residential-"))
+        }) {
             let email = user.email(tag)?;
             if desired.insert(email, user).is_some() {
                 return Err(Error::InvalidState);

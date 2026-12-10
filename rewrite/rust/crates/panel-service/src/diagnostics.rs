@@ -106,12 +106,13 @@ pub(super) fn generate(
             id: input.user_id.clone(),
             uuid: input.uuid.clone(),
         };
-        result["formats"]["clash"] = xcli_panel_clash::build(
+        result["formats"]["clash"] = xcli_panel_clash::build_with_access(
             &input.settings,
             &user,
             &input.remote_nodes,
             input.dynamic_enabled,
             &policy,
+            input.external_proxy_only,
         )
         .ok()
         .and_then(|config| clash_result(&config))
@@ -122,12 +123,13 @@ pub(super) fn generate(
             uuid: input.uuid,
             token: input.token,
         };
-        result["formats"]["shadowrocket"] = match xcli_panel_shadowrocket::profile(
+        result["formats"]["shadowrocket"] = match xcli_panel_shadowrocket::profile_with_access(
             &input.settings,
             &user,
             &input.remote_nodes,
             input.dynamic_enabled,
             &policy,
+            input.external_proxy_only,
         ) {
             Ok(content) => shadow_result(&Zeroizing::new(content)),
             Err(error) if error.status == 404 => json!({"status":"unavailable"}),

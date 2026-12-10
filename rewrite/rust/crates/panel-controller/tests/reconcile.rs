@@ -14,6 +14,7 @@ fn user() -> User {
         uuid: UUID.into(),
         enabled: true,
         deleted: false,
+        external_proxy_only: false,
         quota: 0,
         expires: 0,
         upload: 0,
@@ -310,4 +311,23 @@ fn sqlite_sample_reaches_quota_before_revocation() {
         1
     );
     assert!(trace.borrow().iter().any(|item| item == "restart"));
+}
+
+#[test]
+fn external_proxy_only_revokes_local_accounts_and_keeps_third_party_accounts() {
+    let tags = ["reality", "websocket", "hysteria2", "hysteria2-brutal", "vmess",
+        "residential-41", "residential-41-hy2"].map(str::to_owned);
+    let (mut core, mut store, trace) = setup();
+    store.users[0].external_proxy_only = true;
+    let email = store.users[0].email("hysteria2").unwrap();
+    core.current.insert("hysteria2".into(), BTreeMap::from([(email, UUID.into())]));
+    assert_eq!(poll(&mut core, &mut store, &tags, 100), Ok(Outcome::Restarting));
+    assert!(trace.borrow().iter().any(|event| event == "restart"));
+
+    let (mut core, mut store, trace) = setup();
+    store.users[0].external_proxy_only = true;
+    assert_eq!(poll(&mut core, &mut store, &tags, 100), Ok(Outcome::Ready { added: 2 }));
+    let trace = trace.borrow();
+    let added: Vec<_> = trace.iter().filter_map(|entry| entry.strip_prefix("add:")).collect();
+    assert_eq!(added, ["residential-41", "residential-41-hy2"]);
 }

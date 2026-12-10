@@ -2,7 +2,7 @@
 import { onMounted, onUnmounted, reactive, ref } from 'vue';
 
 type User = { id: string; name: string; enabled: boolean; quota: string; upload: string; download: string;
-  expires: number; created: number; status: 'active' | 'disabled' | 'expired' | 'exhausted' };
+  expires: number; created: number; external_proxy_only?: boolean; status: 'active' | 'disabled' | 'expired' | 'exhausted' };
 type Pending = { action: 'delete' | 'rotate' | 'reset'; user: User };
 type LinkItem = { label: string; value: string; kind: string };
 type DiagnosticFormat = { status: 'ready' | 'inactive' | 'unavailable' | 'error'; node_count?: number;
@@ -37,7 +37,7 @@ const diagnostic = ref<Diagnostic | null>(null);
 const diagnosticLoading = ref(false);
 const diagnosticNotice = ref('');
 let diagnosticRequest = 0;
-const form = reactive({ name: '', quota: '0', expires: '', enabled: true });
+const form = reactive({ name: '', quota: '0', expires: '', enabled: true, externalProxyOnly: false });
 const statusLabel: Record<User['status'], string> = { active: '正常', disabled: '已停用', expired: '已到期', exhausted: '配额已用尽' };
 
 function parseUser(value: unknown): User | null {
@@ -166,6 +166,7 @@ function edit(user?: User) {
   editing.value = user?.id ?? null;
   form.name = user?.name ?? ''; form.quota = user ? quotaInput(user.quota) : '0';
   form.expires = user ? localDate(user.expires) : ''; form.enabled = user?.enabled ?? true;
+  form.externalProxyOnly = user?.external_proxy_only === true;
   originalDate.value = form.expires; originalExpires.value = user?.expires ?? 0;
   pending.value = null; message.value = ''; editor.value = true;
 }
@@ -178,7 +179,7 @@ async function save() {
   }
   // Insert the validated decimal string directly so large byte values never
   // pass through an imprecise JavaScript Number.
-  const body = `{"name":${JSON.stringify(form.name)},"enabled":${form.enabled},"quota":${quota},"expires":${expires}}`;
+  const body = `{"name":${JSON.stringify(form.name)},"enabled":${form.enabled},"quota":${quota},"expires":${expires},"external_proxy_only":${form.externalProxyOnly}}`;
   busy.value = true; message.value = '';
   try {
     const response = await request('/api/users' + (editing.value ? '/' + encodeURIComponent(editing.value) : ''), {
@@ -283,6 +284,8 @@ onUnmounted(() => { disposed = true; syncRequest++; if (syncTimer) clearTimeout(
         <label>流量配额（GB）<input v-model="form.quota" inputmode="decimal" maxlength="19" required><small>0 表示不限制</small></label>
         <label>到期时间<input v-model="form.expires" type="datetime-local"><small>留空表示不过期</small></label>
         <label class="checkbox"><input v-model="form.enabled" type="checkbox">允许连接</label>
+        <label class="checkbox"><input v-model="form.externalProxyOnly" type="checkbox">仅允许第三方代理出口</label>
+        <small>启用后将撤销本机出口和独立节点的访问权限，已连接的独立节点会在下次同步时撤销。</small>
       </div>
       <div class="editor-actions"><button type="button" @click="editor = false">取消</button><button class="primary" type="submit" :disabled="busy">保存用户</button></div>
     </form>
@@ -328,7 +331,7 @@ onUnmounted(() => { disposed = true; syncRequest++; if (syncTimer) clearTimeout(
     <div v-else class="table-wrap user-list"><table>
       <thead><tr><th>用户</th><th>状态</th><th>流量 / 配额</th><th>到期</th><th>操作</th></tr></thead>
       <tbody><tr v-for="user in users" :key="user.id">
-        <td>{{ user.name }}</td><td><span class="mobile-user-label" aria-hidden="true">状态：</span><span class="status-badge" :class="user.status">{{ statusLabel[user.status] }}</span></td>
+        <td>{{ user.name }}<br v-if="user.external_proxy_only"><small v-if="user.external_proxy_only">仅第三方代理</small></td><td><span class="mobile-user-label" aria-hidden="true">状态：</span><span class="status-badge" :class="user.status">{{ statusLabel[user.status] }}</span></td>
         <td><span class="mobile-user-label" aria-hidden="true">流量 / 配额：</span>{{ bytes(BigInt(user.upload) + BigInt(user.download)) }} / {{ user.quota === '0' ? '不限' : bytes(BigInt(user.quota)) }}</td>
         <td><span class="mobile-user-label" aria-hidden="true">到期：</span>{{ displayDate(user.expires) }}</td>
         <td class="user-actions"><button type="button" @click="showLinks(user)">客户端</button><button type="button" @click="showDiagnostic(user)">订阅诊断</button><button type="button" @click="edit(user)">编辑</button><button type="button" @click="pending = { action: 'rotate', user }; editor = false; closeDiagnostic()">重置凭据</button><button type="button" @click="pending = { action: 'reset', user }; editor = false; closeDiagnostic()">清零流量</button><button type="button" @click="pending = { action: 'delete', user }; editor = false; closeDiagnostic()">删除</button></td>

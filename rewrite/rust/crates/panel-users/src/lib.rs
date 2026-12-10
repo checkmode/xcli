@@ -23,6 +23,7 @@ pub struct UserInput {
     pub enabled: bool,
     pub quota: i64,
     pub expires: i64,
+    pub external_proxy_only: Option<bool>,
 }
 
 // Keep the legacy explicit set: Rust's Unicode whitespace predicate is not
@@ -37,7 +38,7 @@ pub fn validate(input: &Value) -> Result<UserInput, ValidationError> {
     if !object.contains_key("name")
         || object
             .keys()
-            .any(|key| !matches!(key.as_str(), "name" | "enabled" | "quota" | "expires"))
+            .any(|key| !matches!(key.as_str(), "name" | "enabled" | "quota" | "expires" | "external_proxy_only"))
     {
         return Err(ValidationError::Shape);
     }
@@ -66,7 +67,12 @@ pub fn validate(input: &Value) -> Result<UserInput, ValidationError> {
                 .ok_or(error),
         }
     }
+    let external_proxy_only = object
+        .get("external_proxy_only")
+        .map(|value| value.as_bool().ok_or(ValidationError::Shape))
+        .transpose()?;
     Ok(UserInput {
+        external_proxy_only,
         name: name.to_owned(),
         enabled,
         quota: integer(
@@ -112,7 +118,7 @@ mod tests {
         assert_eq!(
             validate(&json!({"name":"\u{2003} Alice \u{3000}"})).unwrap(),
             UserInput {
-                name: "Alice".into(),
+                external_proxy_only: None,                name: "Alice".into(),
                 enabled: true,
                 quota: 0,
                 expires: 0

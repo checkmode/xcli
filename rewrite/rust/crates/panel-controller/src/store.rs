@@ -69,7 +69,8 @@ impl Store for SqliteStore {
             .map_err(|_| Error::StorageUnavailable)?;
         let mut users = {
             let mut statement = tx
-                .prepare("SELECT id,uuid,enabled,deleted,quota,expires,upload,download FROM users")
+                .prepare("SELECT id,uuid,enabled,deleted,quota,expires,upload,download,
+                    EXISTS(SELECT 1 FROM metadata WHERE key='external_proxy_only:' || users.id) FROM users")
                 .map_err(|_| Error::StorageUnavailable)?;
             let result = statement
                 .query_map([], |row| {
@@ -82,6 +83,7 @@ impl Store for SqliteStore {
                         expires: row.get(5)?,
                         upload: row.get(6)?,
                         download: row.get(7)?,
+                        external_proxy_only: row.get(8)?,
                     })
                 })
                 .map_err(|_| Error::StorageUnavailable)?;

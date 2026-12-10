@@ -127,7 +127,11 @@ fn categorized(settings: &Value, policy: &Value) -> Result<bool> {
                 || defaults || order || system || names)))
 }
 pub fn setup(settings: &Value, user: &User, policy: &Value) -> Result<Value> {
-    let categorized = categorized(settings, policy)?;
+    setup_with_access(settings, user, policy, false)
+}
+
+pub fn setup_with_access(settings: &Value, user: &User, policy: &Value, external_proxy_only: bool) -> Result<Value> {
+    let categorized = external_proxy_only || categorized(settings, policy)?;
     let enabled = categorized
         || list(settings, "shadowrocket_service_users")?
             .iter()
@@ -142,10 +146,14 @@ pub fn setup(settings: &Value, user: &User, policy: &Value) -> Result<Value> {
 /// Links contain the user's subscription token and must only be returned to an
 /// authenticated administrator or encoded into a protected QR response.
 pub fn client_links(settings: &Value, user: &User, policy: &Value) -> Result<Value> {
+    client_links_with_access(settings, user, policy, false)
+}
+
+pub fn client_links_with_access(settings: &Value, user: &User, policy: &Value, external_proxy_only: bool) -> Result<Value> {
     let origin = field(settings, "origin")?;
     let module = format!("{origin}/shadowrocket-dns.sgmodule");
     let clash = format!("{origin}/s/{}/clash.yaml", user.token);
-    let enabled = setup(settings, user, policy)?["service_routing"]
+    let enabled = setup_with_access(settings, user, policy, external_proxy_only)?["service_routing"]
         .as_bool()
         .ok_or_else(invalid)?;
     let shadowrocket = if enabled {
@@ -710,10 +718,21 @@ pub fn profile(
     dynamic_enabled: bool,
     policy: &Value,
 ) -> Result<String> {
+    profile_with_access(settings, user, remote, dynamic_enabled, policy, false)
+}
+
+pub fn profile_with_access(
+    settings: &Value,
+    user: &User,
+    remote: &[Value],
+    dynamic_enabled: bool,
+    policy: &Value,
+    external_proxy_only: bool,
+) -> Result<String> {
     if user.id.len() < 8 || !user.id.is_ascii() {
         return Err(invalid());
     }
-    let is_categorized = categorized(settings, policy)?;
+    let is_categorized = external_proxy_only || categorized(settings, policy)?;
     if !is_categorized
         && !list(settings, "shadowrocket_service_users")?
             .iter()
@@ -727,10 +746,14 @@ pub fn profile(
     let fixed_names = xcli_panel_rules::residential::names(settings).map_err(|_| invalid())?;
     let origin = field(settings, "origin")?;
     let update = format!("{origin}/s/{}/shadowrocket.conf", user.token);
-    let base = settings
-        .get("shadowrocket_base_profiles")
-        .and_then(|v| v.get(&user.id))
-        .and_then(Value::as_str);
+    let base = if external_proxy_only {
+        None
+    } else {
+        settings.get("shadowrocket_base_profiles")
+            .and_then(|v| v.get(&user.id))
+            .and_then(Value::as_str)
+    };
+    let remote = if external_proxy_only { &[] } else { remote };
     if is_categorized {
         let mut legacy_names = BTreeMap::new();
         let mut nodes: BTreeMap<String, String> = [
@@ -749,6 +772,9 @@ pub fn profile(
         ]
         .into_iter()
         .collect();
+        if external_proxy_only {
+            nodes.clear();
+        }
         for exit in list(settings, "residential_exits")? {
             let dynamic = flag(exit, "dynamic", false)?;
             if dynamic && !dynamic_enabled {
@@ -799,19 +825,23 @@ pub fn profile(
             uuid: user.uuid.clone(),
         };
         let config =
-            xcli_panel_clash::build(settings, &clash_user, remote, dynamic_enabled, policy)?;
+            xcli_panel_clash::build_with_access(
+                settings, &clash_user, remote, dynamic_enabled, policy, external_proxy_only,
+            )?;
         let replace = flag(policy, "managed", false)?
             && field(policy, "base")? == "independent"
             && field(policy, "rules")? != factory_independent_rules();
         let base = renamed_residential_nodes(base.unwrap_or("[General]\ninclude = default.conf\n\n[Rule]\nFINAL,PROXY\n"), &legacy_names);
         let base = renamed_base(&base, policy);
         let result = categorized_profile(&config, &nodes, &base, &update, replace, policy, domain, origin)?;
-        return integrated_dns(
-            &result,
-            domain,
-            address,
-            nodes.get("HTTPS").ok_or_else(invalid)?,
-        );
+        let proxy_group = policy.get("group_names").and_then(|names| names.get("PROXY"))
+            .and_then(Value::as_str).unwrap_or("PROXY");
+        let lookup = if external_proxy_only {
+            policy_name(proxy_group, &nodes)
+        } else {
+            nodes.get("HTTPS").ok_or_else(invalid)?.clone()
+        };
+        return integrated_dns(&result, domain, address, &lookup);
     }
     let mut proxies = String::new();
     let mut groups = String::new();

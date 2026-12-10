@@ -88,7 +88,18 @@ pub fn build(
     dynamic_enabled: bool,
     policy: &Value,
 ) -> Result<Value> {
-    build_with_outbound(settings, user, remote_nodes, dynamic_enabled, policy)
+    build_with_access(settings, user, remote_nodes, dynamic_enabled, policy, false)
+}
+
+pub fn build_with_access(
+    settings: &Value,
+    user: &User,
+    remote_nodes: &[Value],
+    dynamic_enabled: bool,
+    policy: &Value,
+    external_proxy_only: bool,
+) -> Result<Value> {
+    build_with_outbound(settings, user, remote_nodes, dynamic_enabled, policy, external_proxy_only)
         .map(|(config, _)| config)
 }
 
@@ -98,6 +109,7 @@ fn build_with_outbound(
     remote_nodes: &[Value],
     dynamic_enabled: bool,
     policy: &Value,
+    external_proxy_only: bool,
 ) -> Result<(Value, BTreeMap<String, String>)> {
     let address = field(settings, "public_ip")?;
     let domain = field(settings, "domain")?;
@@ -176,6 +188,12 @@ fn build_with_outbound(
         "ws-opts":{"path":field(settings,"vmess_ws_path")?,"headers":{"Host":domain}}}),
         )?;
     }
+    if external_proxy_only {
+        proxies.clear();
+        names.clear();
+        outbound.clear();
+    }
+    let remote_nodes = if external_proxy_only { &[] } else { remote_nodes };
     for node in remote_nodes {
         let ep = node.get("endpoint").ok_or_else(invalid)?;
         let host = field(ep, "public_ip")?;
@@ -295,7 +313,7 @@ fn build_with_outbound(
         }
         outbound.insert(tag.to_owned(), name);
     }
-    if hy2_port > 0 {
+    if !external_proxy_only && hy2_port > 0 {
         outbound.insert("hysteria2".into(), "Hysteria 2".into());
         // Existing published rules may still reference the former Brutal
         // aliases. Resolve them to the single node without adding duplicate
@@ -305,7 +323,7 @@ fn build_with_outbound(
             outbound.insert("hysteria2-brutal-current".into(), "Hysteria 2".into());
         }
     }
-    if hy2_brutal_port > 0 {
+    if !external_proxy_only && hy2_brutal_port > 0 {
         outbound.insert(
             "hysteria2-brutal".into(),
             "Hysteria 2 Brutal 40 Mbps".into(),
@@ -315,10 +333,16 @@ fn build_with_outbound(
             "Hysteria 2 Brutal".into(),
         );
     }
-    if settings.get("vmess_ws_path").is_some() {
+    if !external_proxy_only && settings.get("vmess_ws_path").is_some() {
         outbound.insert("vmess".into(), "VMess TLS".into());
     }
-    names.swap(0, 1);
+    if external_proxy_only {
+        if names.is_empty() {
+            names.push(json!("REJECT"));
+        }
+    } else {
+        names.swap(0, 1);
+    }
     let mut groups = protocol_groups;
     for (country, nodes) in countries {
         let label = format!("住宅分组 · {}", country_label(&country));
@@ -334,6 +358,9 @@ fn build_with_outbound(
     stun.push(json!("REALITY"));
     if settings.get("vmess_ws_path").is_some() {
         stun.push(json!("VMess TLS"));
+    }
+    if external_proxy_only {
+        stun = vec![json!("REJECT")];
     }
     groups.push(selector("STUN", stun));
     let domestic = json!([

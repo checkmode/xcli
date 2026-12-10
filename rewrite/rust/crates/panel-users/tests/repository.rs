@@ -10,6 +10,7 @@ fn fixture(path: &Path) {
         token TEXT NOT NULL UNIQUE,enabled INTEGER NOT NULL DEFAULT 1,quota INTEGER NOT NULL DEFAULT 0,
         expires INTEGER NOT NULL DEFAULT 0,upload INTEGER NOT NULL DEFAULT 0,download INTEGER NOT NULL DEFAULT 0,
         created INTEGER NOT NULL,deleted INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
         CREATE TABLE events(id INTEGER PRIMARY KEY,ts INTEGER NOT NULL,action TEXT NOT NULL,detail TEXT NOT NULL);").unwrap();
 }
 
@@ -153,4 +154,17 @@ fn rejects_symlink_database() {
         Repository::open(&link),
         Err(StoreError::Unavailable)
     ));
+}
+
+#[test]
+fn omitted_node_access_preserves_the_existing_restriction() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.sqlite");
+    fixture(&path);
+    let mut repo = Repository::open(&path).unwrap();
+    let id = repo.create(&json!({"name":"test","external_proxy_only":true}), 100).unwrap();
+    repo.update(&id, &json!({"name":"renamed"}), 101).unwrap();
+    assert!(repo.list(101).unwrap()[0].external_proxy_only);
+    repo.update(&id, &json!({"name":"renamed","external_proxy_only":false}), 102).unwrap();
+    assert!(!repo.list(102).unwrap()[0].external_proxy_only);
 }

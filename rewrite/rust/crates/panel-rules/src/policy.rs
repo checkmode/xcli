@@ -119,7 +119,7 @@ pub fn apply_client_policy(
         }
         if group_name == "STUN" {
             item["name"] = json!("独立 · STUN");
-            item["proxies"] = json!(servers);
+            item["proxies"] = if servers.is_empty() { json!(["REJECT"]) } else { json!(servers) };
         }
         let selectable = item.get("type").and_then(Value::as_str) == Some("select");
         let members = item
@@ -153,7 +153,12 @@ pub fn apply_client_policy(
     top.push(group("PROXY", main.clone()));
     top.push(group("直连", vec![json!("DIRECT")]));
     for (label, kind) in [("故障转移", "fallback"), ("自动选择", "url-test")] {
-        let mut item = json!({"name":label,"type":kind,"proxies":servers,"url":"https://www.gstatic.com/generate_204",
+        let candidates = if servers.is_empty() { &residential } else { &servers };
+        if candidates.is_empty() {
+            top.push(group(label, vec![json!("REJECT")]));
+            continue;
+        }
+        let mut item = json!({"name":label,"type":kind,"proxies":candidates,"url":"https://www.gstatic.com/generate_204",
             "interval":120,"timeout":5000,"lazy":true});
         if kind == "url-test" {
             item["tolerance"] = json!(100);

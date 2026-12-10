@@ -184,3 +184,20 @@ fn concurrent_duplicate_reports_are_counted_once() {
     assert!(workers.into_iter().all(|worker| worker.join().unwrap()));
     assert_eq!(usage(&path, ONE), (100, 200));
 }
+
+#[test]
+fn third_party_only_user_is_removed_from_an_independent_node_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.sqlite");
+    fixture(&path);
+    let mut sync = NodeSync::open(&path).unwrap();
+    let original = sync.sync(&auth(), &json!({"revision":"","counters":[]}), 1000).unwrap();
+    assert_eq!(original["users"].as_array().unwrap().len(), 2);
+    Connection::open(&path).unwrap().execute(
+        "INSERT INTO metadata VALUES('external_proxy_only:' || ?, '1')", [ONE],
+    ).unwrap();
+    let next = sync.sync(&auth(), &json!({"revision":original["revision"],"counters":[]}), 1001).unwrap();
+    assert_ne!(next["revision"], original["revision"]);
+    assert_eq!(next["users"].as_array().unwrap().len(), 1);
+    assert_eq!(next["users"][0]["id"], TWO);
+}

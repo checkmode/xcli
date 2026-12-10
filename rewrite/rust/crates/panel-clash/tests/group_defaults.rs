@@ -370,3 +370,23 @@ fn builtin_names_update_groups_rules_and_dns_without_changing_priority() {
     collision["group_names"]["独立 · AI"] = json!("REALITY");
     assert!(build(&settings(), &user(), &[], false, &collision).is_err());
 }
+
+#[test]
+fn third_party_only_subscription_uses_fixed_exits_for_automatic_groups() {
+    let mut policy = factory_spec("independent").unwrap();
+    policy["managed"] = json!(true);
+    let mut settings = settings();
+    let config = xcli_panel_clash::build_with_access(&settings, &user(), &[], false, &policy, true).unwrap();
+    let nodes = config["proxies"].as_array().unwrap();
+    assert_eq!(nodes.len(), 2);
+    assert!(nodes.iter().all(|node| node["name"].as_str().unwrap().starts_with("美国 01 · ")));
+    assert_eq!(first(&config, "故障转移"), "美国 01");
+    assert_eq!(first(&config, "自动选择"), "美国 01");
+    assert_eq!(first(&config, "独立 · STUN"), "REJECT");
+
+    settings["residential_exits"] = json!([]);
+    let config = xcli_panel_clash::build_with_access(&settings, &user(), &[], false, &policy, true).unwrap();
+    assert!(config["proxies"].as_array().unwrap().is_empty());
+    assert_eq!(first(&config, "故障转移"), "REJECT");
+    assert_eq!(first(&config, "自动选择"), "REJECT");
+}
