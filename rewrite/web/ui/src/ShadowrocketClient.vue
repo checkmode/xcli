@@ -14,6 +14,9 @@ const resource = computed(() => serviceRouting.value ? `${subscription.value}/sh
 const nodeImportLink = computed(() => subscriptionTitle.value
   ? `shadowrocket://add/sub://${btoa(subscription.value)}?remark=${encodeURIComponent(subscriptionTitle.value)}`
   : `shadowrocket://add/${subscription.value}`);
+const nodeShareLink = computed(() => subscriptionTitle.value
+  ? `sub://${btoa(subscription.value)}#${encodeURIComponent(subscriptionTitle.value)}`
+  : subscription.value);
 const profileImportLink = computed(() => `shadowrocket://config/add/${resource.value}`);
 const dnsLink = computed(() => `shadowrocket://install?module=${encodeURIComponent(resource.value)}`);
 let checkGeneration = 0;
@@ -69,7 +72,7 @@ onBeforeUnmount(() => { checkGeneration++; window.removeEventListener('hashchang
       <ol v-if="stage === 'ready'" class="client-steps" role="list">
         <li><span class="client-step-number" aria-hidden="true">1</span><h2>导入节点订阅</h2>
           <p>在小火箭中确认添加订阅，完成后返回此页。已添加的订阅可在小火箭首页更新。</p>
-          <div class="client-actions"><a class="primary-link" :href="nodeImportLink">导入节点</a><button type="button" @click="copy(subscription, '订阅地址')">复制订阅地址</button></div>
+          <div class="client-actions"><a class="primary-link" :href="nodeImportLink">导入节点</a><button type="button" @click="copy(nodeShareLink, '订阅地址')">复制订阅地址</button></div>
         </li>
         <li v-if="serviceRouting"><span class="client-step-number" aria-hidden="true">2</span><h2>安装或更新远程配置</h2>
           <p>在小火箭中使用此配置，并将「全局路由」设为「配置」。</p>
