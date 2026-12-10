@@ -237,7 +237,6 @@ async function showLinks(user: User) {
     };
     add(nodes, 'subscription', '通用订阅');
     add(clients, 'clash', 'Clash 配置');
-    add(clients, 'shadowrocket_subscribe', '小火箭订阅');
     add(clients, 'shadowrocket_setup', '小火箭连接页', 'shadowrocket');
     add(clients, 'dns_install', '小火箭 DNS 模块', 'dns');
     for (const [key, label] of [['reality','REALITY'],['websocket','HTTPS'],['hysteria2','Hysteria 2'],['hysteria2-brutal-current','Hysteria 2 Brutal'],['hysteria2-brutal','Hysteria 2 Brutal 40 Mbps（旧名称）'],['vmess','VMess']]) add(nodes, key!, label!);
@@ -300,7 +299,8 @@ onUnmounted(() => { disposed = true; syncRequest++; if (syncTimer) clearTimeout(
       <div v-for="item in links" :key="item.label" class="client-link">
         <label>{{ item.label }}<input :value="item.value" readonly @focus="($event.target as HTMLInputElement).select()"></label>
         <button type="button" @click="copyLink(item)">复制</button>
-        <details><summary>{{ item.kind === 'shadowrocket' ? '用 iPhone 相机扫码' : item.kind === 'shadowrocket_subscribe' ? '用小火箭扫码' : '二维码' }}</summary><img :src="'/api/users/' + encodeURIComponent(linksUser.id) + '/qr/' + encodeURIComponent(item.kind)" :alt="item.label + '二维码'"></details>
+        <details><summary>{{ item.kind === 'shadowrocket' ? '用 iPhone 相机扫码' : item.kind === 'subscription' ? '用小火箭扫码' : '二维码' }}</summary><img :src="'/api/users/' + encodeURIComponent(linksUser.id) + '/qr/' + encodeURIComponent(item.kind)" :alt="item.label + '二维码'"></details>
+        <details v-if="item.kind === 'subscription'"><summary>其他客户端二维码</summary><img :src="'/api/users/' + encodeURIComponent(linksUser.id) + '/qr/subscription_url'" alt="HTTPS 通用订阅二维码"></details>
       </div>
       <p v-if="linksNotice" class="notice" role="status">{{ linksNotice }}</p>
     </div>

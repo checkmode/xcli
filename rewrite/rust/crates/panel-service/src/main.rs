@@ -1314,11 +1314,14 @@ async fn user_qr(
             .map_err(|_| SubscriptionError::Auth(AuthError::Unavailable))?;
         auth.session(&cookie, None, now().map_err(SubscriptionError::Auth)?)
             .map_err(SubscriptionError::Auth)?;
-        let link = if ["shadowrocket", "shadowrocket_subscribe", "dns", "clash"].contains(&kind.as_str()) {
+        let link = if ["subscription", "shadowrocket", "shadowrocket_subscribe", "dns", "clash"]
+            .contains(&kind.as_str())
+        {
             let clients = client_links_locked(&app, &id)?;
             let key = match kind.as_str() {
                 "dns" => "dns_install",
                 "shadowrocket" => "shadowrocket_setup",
+                "subscription" => "shadowrocket_subscribe",
                 _ => &kind,
             };
             clients
@@ -1334,11 +1337,12 @@ async fn user_qr(
                 ))?
                 .lock()
                 .map_err(|_| SubscriptionError::Store(SubscriptionStoreError::Unavailable))?;
+            let key = if kind == "subscription_url" { "subscription" } else { &kind };
             store
                 .links_for_id(&id)
                 .map_err(SubscriptionError::Store)?
                 .into_iter()
-                .find_map(|(key, value)| (key == kind).then_some(value))
+                .find_map(|(link_kind, value)| (link_kind == key).then_some(value))
         }
         .ok_or(SubscriptionError::Store(SubscriptionStoreError::NotFound))?;
         qr_png(&Zeroizing::new(link)).map_err(SubscriptionError::Auth)
