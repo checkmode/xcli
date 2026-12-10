@@ -300,7 +300,14 @@ class PanelHttpIntegration(unittest.TestCase):
                 token = links['subscription'].rsplit('/', 1)[1]
                 self.assertEqual(request(port,'/api/users/'+user_id+'/shadowrocket')[0],401)
                 status,_,data=request(port,'/api/users/'+user_id+'/shadowrocket',cookie=cookie)
-                self.assertEqual(status,200);clash_link=json.loads(data)['clash'];self.assertTrue(clash_link.endswith('/clash.yaml'))
+                self.assertEqual(status,200);client_links=json.loads(data)
+                clash_link=client_links['clash'];self.assertTrue(clash_link.endswith('/clash.yaml'))
+                setup_link='https://testserver/client/shadowrocket#'+token
+                self.assertEqual(client_links['shadowrocket_setup'],setup_link)
+                self.assertTrue(client_links['shadowrocket'].startswith('shadowrocket://config/add/'))
+                self.assertEqual(request(port,'/api/users/'+user_id+'/qr/shadowrocket')[0],401)
+                status,qr_headers,shadow_qr=request(port,'/api/users/'+user_id+'/qr/shadowrocket',cookie=cookie)
+                self.assertEqual(status,200);self.assertEqual(qr_headers['content-type'],'image/png')
                 self.assertEqual(request(port,'/api/users/'+user_id+'/qr/clash')[0],401)
                 status,qr_headers,qr=request(port,'/api/users/'+user_id+'/qr/clash',cookie=cookie)
                 self.assertEqual(status,200);self.assertEqual(qr_headers['content-type'],'image/png');self.assertTrue(qr.startswith(b'\x89PNG\r\n\x1a\n'))
@@ -308,6 +315,8 @@ class PanelHttpIntegration(unittest.TestCase):
                     from test_panel_security_compat import decode_qr
                     qr_file=root/'synthetic-clash.png';qr_file.write_bytes(qr)
                     self.assertEqual(decode_qr(qr_file),clash_link)
+                    qr_file=root/'synthetic-shadowrocket.png';qr_file.write_bytes(shadow_qr)
+                    self.assertEqual(decode_qr(qr_file),setup_link)
                 status,dns_headers,dns=request(port,'/shadowrocket-dns.sgmodule')
                 self.assertEqual(status,200);self.assertIn(b'testserver = 203.0.113.2',dns)
                 status, sub_headers, data = request(port, '/s/'+token)

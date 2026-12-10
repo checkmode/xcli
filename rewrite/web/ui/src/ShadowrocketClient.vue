@@ -10,7 +10,8 @@ const copied = ref('');
 const fallback = ref('');
 const subscription = computed(() => token.value ? `${window.location.origin}/s/${token.value}` : '');
 const resource = computed(() => serviceRouting.value ? `${subscription.value}/shadowrocket.conf` : `${window.location.origin}/shadowrocket-dns.sgmodule`);
-const importLink = computed(() => serviceRouting.value ? `shadowrocket://config/add/${resource.value}` : `shadowrocket://add/${subscription.value}`);
+const nodeImportLink = computed(() => `shadowrocket://add/${subscription.value}`);
+const profileImportLink = computed(() => `shadowrocket://config/add/${resource.value}`);
 const dnsLink = computed(() => `shadowrocket://install?module=${encodeURIComponent(resource.value)}`);
 let checkGeneration = 0;
 
@@ -55,14 +56,17 @@ onBeforeUnmount(() => { checkGeneration++; window.removeEventListener('hashchang
     <header><strong>XCLI</strong><span>Shadowrocket</span></header>
     <main class="client-setup">
       <p class="eyebrow">连接设置</p><h1>配置小火箭连接</h1>
-      <p class="intro">{{ serviceRouting ? '安装或更新专属远程配置。' : '按顺序导入节点与 DNS 模块。' }}</p>
+      <p class="intro">{{ serviceRouting ? '先导入节点，再安装分流规则。' : '按顺序导入节点与 DNS 模块。' }}</p>
       <p class="client-status" role="status" aria-live="polite">{{ message }}</p>
       <button v-if="stage === 'error'" type="button" @click="check">重新检查</button>
       <ol v-if="stage === 'ready'" class="client-steps" role="list">
-        <li><span class="client-step-number" aria-hidden="true">1</span><h2>{{ serviceRouting ? '安装或更新专属配置' : '导入节点订阅' }}</h2>
-          <p v-if="serviceRouting">先更新首页节点订阅，再更新并使用此配置；全局路由保持「配置」。节点订阅和远程配置需要分别更新。</p>
-          <p v-else>在小火箭中确认添加订阅，完成后返回此页。</p>
-          <div class="client-actions"><a class="primary-link" :href="importLink">{{ serviceRouting ? '安装或更新配置' : '导入节点' }}</a><button type="button" @click="copy(serviceRouting ? resource : subscription, serviceRouting ? '配置地址' : '订阅地址')">复制地址</button></div>
+        <li><span class="client-step-number" aria-hidden="true">1</span><h2>导入节点订阅</h2>
+          <p>在小火箭中确认添加订阅，完成后返回此页。已添加的订阅可在小火箭首页更新。</p>
+          <div class="client-actions"><a class="primary-link" :href="nodeImportLink">导入节点</a><button type="button" @click="copy(subscription, '订阅地址')">复制订阅地址</button></div>
+        </li>
+        <li v-if="serviceRouting"><span class="client-step-number" aria-hidden="true">2</span><h2>安装或更新远程配置</h2>
+          <p>在小火箭中使用此配置，并将「全局路由」设为「配置」。</p>
+          <div class="client-actions"><a class="primary-link" :href="profileImportLink">安装或更新配置</a><button type="button" @click="copy(resource, '配置地址')">复制配置地址</button></div>
         </li>
         <li v-if="!serviceRouting"><span class="client-step-number" aria-hidden="true">2</span><h2>安装 DNS 模块</h2><p>在「配置 → 模块」启用「Xcli DNS 随所选节点」。</p>
           <div class="client-actions"><a class="primary-link" :href="dnsLink">安装 DNS 模块</a><button type="button" @click="copy(resource, '模块地址')">复制模块地址</button></div>

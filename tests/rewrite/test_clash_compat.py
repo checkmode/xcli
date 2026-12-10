@@ -196,12 +196,13 @@ class ClashCompatibility(unittest.TestCase):
                                 new_status,_,new_clients=get_from(rust_port,client_path,cookie)
                                 self.assertEqual(new_status,old_status)
                                 previous_clients,client=json.loads(old_clients),json.loads(new_clients)
-                                for entry_name in client:
+                                self.assertEqual(client['shadowrocket_setup'],settings['origin']+'/client/shadowrocket#'+token)
+                                for entry_name in previous_clients:
                                     if entry_name!='shadowrocket' or old_setup['service_routing']:
                                         self.assertEqual(client[entry_name],previous_clients[entry_name])
                                 self.assertTrue(client['shadowrocket'].startswith('shadowrocket://config/add/'))
                                 if not checked_qr:
-                                    for kind,expected in [('shadowrocket',client['shadowrocket']),('dns',client['dns_install']),('clash',client['clash'])]:
+                                    for kind,expected in [('shadowrocket',client['shadowrocket_setup']),('dns',client['dns_install']),('clash',client['clash'])]:
                                         qr_path='/api/users/'+user_id+'/qr/'+kind
                                         self.assertEqual(get_from(rust_port,qr_path)[0],401)
                                         old_status,old_headers,old_qr=get_from(listen,qr_path,cookie)

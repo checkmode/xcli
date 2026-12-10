@@ -156,13 +156,14 @@ pub fn client_links_with_access(settings: &Value, user: &User, policy: &Value, e
     let enabled = setup_with_access(settings, user, policy, external_proxy_only)?["service_routing"]
         .as_bool()
         .ok_or_else(invalid)?;
+    let shadowrocket_setup = format!("{origin}/client/shadowrocket#{}", user.token);
     let shadowrocket = if enabled {
         format!(
             "shadowrocket://config/add/{origin}/s/{}/shadowrocket.conf",
             user.token
         )
     } else {
-        format!("{origin}/client/shadowrocket#{}", user.token)
+        shadowrocket_setup.clone()
     };
     let dns_install = format!("shadowrocket://install?module={}", quote(&module));
     let clash_install = format!(
@@ -171,7 +172,7 @@ pub fn client_links_with_access(settings: &Value, user: &User, policy: &Value, e
         quote(&format!("Xdistribute · {}", user.name))
     );
     Ok(
-        json!({"shadowrocket":shadowrocket,"dns":module,"dns_install":dns_install,"clash":clash,"clash_install":clash_install}),
+        json!({"shadowrocket":shadowrocket,"shadowrocket_setup":shadowrocket_setup,"dns":module,"dns_install":dns_install,"clash":clash,"clash_install":clash_install}),
     )
 }
 

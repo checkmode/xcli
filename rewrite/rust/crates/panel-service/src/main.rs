@@ -1310,7 +1310,11 @@ async fn user_qr(
             .map_err(SubscriptionError::Auth)?;
         let link = if ["shadowrocket", "dns", "clash"].contains(&kind.as_str()) {
             let clients = client_links_locked(&app, &id)?;
-            let key = if kind == "dns" { "dns_install" } else { &kind };
+            let key = match kind.as_str() {
+                "dns" => "dns_install",
+                "shadowrocket" => "shadowrocket_setup",
+                _ => &kind,
+            };
             clients
                 .get(key)
                 .and_then(serde_json::Value::as_str)
