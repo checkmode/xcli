@@ -45,6 +45,7 @@ use xcli_panel_webshare::{
 };
 use xcli_panel_xray::ManagedCore;
 use zeroize::{Zeroize, Zeroizing};
+mod connections;
 mod diagnostics;
 mod geosite;
 mod settings;
@@ -2638,6 +2639,7 @@ fn app(state: App) -> Router {
         .route("/api/security/recovery", post(regenerate_recovery))
         .route("/api/users", get(list_users).post(create_user))
         .route("/api/activity", get(user_activity))
+        .route("/api/users/{id}/connections", get(connections::user_connections))
         .route("/api/events", get(recent_events))
         .route("/api/users/{id}", put(update_user).delete(delete_user))
         .route("/api/users/{id}/rotate", post(rotate_user))

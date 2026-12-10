@@ -67,9 +67,18 @@ def panel(source, domain, address, sni, key_output, port, resolvers,
           panel_uid, panel_gid, probe_uid, probe_gid, ipv6=False):
     settings = settings_for(domain, address, sni, key_output, port)
     core = _core(settings, '/etc/xcli/hysteria-tls', ipv6)
+    core['policy']['levels']['0']['statsUserOnline'] = True
+    websocket = next(entry for entry in core['inbounds'] if entry['tag'] == 'websocket')
+    websocket['streamSettings']['sockopt'] = {'trustedXForwardedFor': ['X-XCLI-Verified-Peer']}
     nginx = render_nginx(source, settings, '/etc/xcli/hysteria-tls/bundle.pem',
                          '/etc/xcli/hysteria-tls/bundle.pem')
     nginx = _dualstack_nginx(nginx, port, ipv6)
+    websocket_header = '            proxy_set_header Host $host;'
+    if nginx.count(websocket_header) != 1:
+        raise ValueError('Nginx 模板缺少 WebSocket 转发入口')
+    nginx = nginx.replace(websocket_header, websocket_header
+                          + '\n            proxy_set_header X-Forwarded-For $remote_addr;'
+                          + '\n            proxy_set_header X-XCLI-Verified-Peer 1;')
     marker = '        location = /api/login {'
     if nginx.count(marker) != 1:
         raise ValueError('Nginx 模板缺少固定代理入口')

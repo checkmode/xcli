@@ -6,5 +6,5 @@ mod generated {
 }
 mod grpc;
 mod identity;
-pub use grpc::ManagedCore;
+pub use grpc::{online_sources, ManagedCore};
 pub use identity::ProcessIdentity;

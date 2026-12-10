@@ -242,12 +242,30 @@ impl Repository {
     /// Read local sampled activity only. These records identify an account
     /// and transport, not individual physical devices or remote-node activity.
     pub fn activity(&self, now: i64) -> Result<Value> {
+        self.activity_snapshot(None, now)
+    }
+
+    pub fn connection_identity(&self, id: &str) -> Result<(String, bool)> {
+        self.db.query_row(
+            "SELECT uuid, EXISTS(SELECT 1 FROM metadata WHERE key='external_proxy_only:' || users.id)
+             FROM users WHERE id=? AND deleted=0",
+            [id], |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+            .optional().map_err(|_| StoreError::Unavailable)?.ok_or(StoreError::NotFound)
+    }
+
+    pub fn activity_for_user(&self, id: &str, now: i64) -> Result<Value> {
+        Ok(self.activity_snapshot(Some(id), now)?.as_object_mut()
+            .and_then(|users| users.remove(id)).unwrap_or_else(|| serde_json::json!({})))
+    }
+
+    fn activity_snapshot(&self, id: Option<&str>, now: i64) -> Result<Value> {
         if now < 0 {
             return Err(StoreError::Unavailable);
         }
-        let mut statement = self.db.prepare("SELECT user_id,transport,last_seen,sampled,upload_delta,download_delta,interval_seconds FROM device_activity WHERE user_id IN (SELECT id FROM users WHERE deleted=0) LIMIT 10001")
+        let mut statement = self.db.prepare("SELECT user_id,transport,last_seen,sampled,upload_delta,download_delta,interval_seconds FROM device_activity WHERE user_id IN (SELECT id FROM users WHERE deleted=0 AND (?1 IS NULL OR id=?1)) LIMIT 10001")
             .map_err(|_| StoreError::Unavailable)?;
-        let mut rows = statement.query([]).map_err(|_| StoreError::Unavailable)?;
+        let mut rows = statement.query([id]).map_err(|_| StoreError::Unavailable)?;
         let mut result = serde_json::Map::new();
         let mut count = 0;
         while let Some(row) = rows.next().map_err(|_| StoreError::Unavailable)? {

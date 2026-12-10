@@ -66,7 +66,7 @@ function closeMobileNavigation() {
 function navigate(next: Page) {
   closeMobileNavigation();
   if (page.value === next) return;
-  if (page.value === 'users') usersPanel.value?.closeLinks();
+  if (page.value === 'users') { usersPanel.value?.closeLinks(); usersPanel.value?.closeConnections(); }
   if (page.value === 'imports') importsPanel.value?.leave();
   page.value = next;
   if (next === 'users') {

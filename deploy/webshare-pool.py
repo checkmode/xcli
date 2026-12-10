@@ -91,7 +91,8 @@ def configure(settings, core, nginx, firewall, expand=False):
                 'exit_ip': '', 'ws_path': path, 'port': port, 'dynamic': True})
             core['inbounds'].append({'tag': tag, 'listen': '127.0.0.1', 'port': port, 'protocol': 'vless',
                 'settings': {'clients': [], 'decryption': 'none'},
-                'streamSettings': {'network': 'ws', 'wsSettings': {'path': path}}})
+                'streamSettings': {'network': 'ws', 'wsSettings': {'path': path},
+                                   'sockopt': {'trustedXForwardedFor': ['X-XCLI-Verified-Peer']}}})
             core['outbounds'].append({'tag': tag + '-exit', 'protocol': 'socks',
                 'settings': {'servers': [{'address': '127.0.0.1', 'port': upstream}]}})
             added.append(tag)
@@ -101,6 +102,8 @@ def configure(settings, core, nginx, firewall, expand=False):
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection $connection_upgrade;
     proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-XCLI-Verified-Peer 1;
     proxy_read_timeout 600s;
     proxy_send_timeout 600s;
     proxy_buffering off;

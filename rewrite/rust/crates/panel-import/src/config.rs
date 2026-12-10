@@ -569,7 +569,7 @@ fn add_prepared(
         ensure_array(files.settings.value_mut(), "residential_exits")?.push(entry.clone());
         ensure_array(files.monitor.value_mut(), "residential_exits")?.push(entry.clone());
         array_mut(files.core.value_mut(),"inbounds")?.push(json!({"tag":tag,"listen":"127.0.0.1","port":port,"protocol":"vless",
-            "settings":{"clients":[],"decryption":"none"},"streamSettings":{"network":"ws","wsSettings":{"path":entry_path}}}));
+            "settings":{"clients":[],"decryption":"none"},"streamSettings":{"network":"ws","wsSettings":{"path":entry_path},"sockopt":{"trustedXForwardedFor":["X-XCLI-Verified-Peer"]}}}));
         let mut outbound = SecretJson::new(input.outbound.as_value().clone());
         outbound.value_mut()["tag"] = json!(format!("{tag}-exit"));
         array_mut(files.core.value_mut(), "outbounds")?.push(std::mem::take(outbound.value_mut()));
@@ -584,7 +584,7 @@ fn add_prepared(
             record.value_mut()["server_ip"] = json!(ip.to_string());
         }
         array_mut(files.pool.value_mut(), "proxies")?.push(std::mem::take(record.value_mut()));
-        files.locations.push_str(&format!("\nlocation = {entry_path} {{\n    proxy_pass http://127.0.0.1:{port};\n    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection $connection_upgrade;\n    proxy_set_header Host $host;\n    proxy_read_timeout 600s;\n    proxy_send_timeout 600s;\n    proxy_buffering off;\n}}\n"));
+        files.locations.push_str(&format!("\nlocation = {entry_path} {{\n    proxy_pass http://127.0.0.1:{port};\n    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection $connection_upgrade;\n    proxy_set_header Host $host;\n    proxy_set_header X-Forwarded-For $remote_addr;\n    proxy_set_header X-XCLI-Verified-Peer 1;\n    proxy_read_timeout 600s;\n    proxy_send_timeout 600s;\n    proxy_buffering off;\n}}\n"));
         entries.push(entry);
     }
     let rules = files
@@ -712,7 +712,7 @@ pub fn enable_vmess(mut files: Files) -> Result<(Files, Vec<Value>), ImportError
             updated,
         )));
     }
-    let block = format!("location = {vmess_path} {{\n            proxy_pass http://127.0.0.1:10081;\n            proxy_http_version 1.1;\n            proxy_set_header Upgrade $http_upgrade;\n            proxy_set_header Connection $connection_upgrade;\n            proxy_set_header Host $host;\n            proxy_read_timeout 600s;\n            proxy_send_timeout 600s;\n            proxy_buffering off;\n        }}\n        ");
+    let block = format!("location = {vmess_path} {{\n            proxy_pass http://127.0.0.1:10081;\n            proxy_http_version 1.1;\n            proxy_set_header Upgrade $http_upgrade;\n            proxy_set_header Connection $connection_upgrade;\n            proxy_set_header Host $host;\n            proxy_set_header X-Forwarded-For $remote_addr;\n            proxy_set_header X-XCLI-Verified-Peer 1;\n            proxy_read_timeout 600s;\n            proxy_send_timeout 600s;\n            proxy_buffering off;\n        }}\n        ");
     let updated = files.nginx.replace(&marker, &format!("{block}{marker}"));
     drop(Zeroizing::new(std::mem::replace(
         &mut *files.nginx,
@@ -722,7 +722,7 @@ pub fn enable_vmess(mut files: Files) -> Result<(Files, Vec<Value>), ImportError
     files.settings.value_mut()["vmess_port"] = json!(10081);
     files.monitor.value_mut()["vmess_ws_path"] = json!(vmess_path);
     array_mut(files.core.value_mut(), "inbounds")?.push(json!({"tag":"vmess","listen":"127.0.0.1","port":10081,"protocol":"vmess",
-        "settings":{"clients":[]},"streamSettings":{"network":"ws","wsSettings":{"path":vmess_path}}}));
+        "settings":{"clients":[]},"streamSettings":{"network":"ws","wsSettings":{"path":vmess_path},"sockopt":{"trustedXForwardedFor":["X-XCLI-Verified-Peer"]}}}));
     Ok((files, vec![json!({"tag":"vmess","port":10081})]))
 }
 
@@ -954,7 +954,7 @@ fn location(entry: &Value) -> Result<String, ImportError> {
         .and_then(Value::as_u64)
         .filter(|port| (10450..10550).contains(port))
         .ok_or(ImportError("已保存的入口无效"))?;
-    Ok(format!("\nlocation = {path} {{\n    proxy_pass http://127.0.0.1:{port};\n    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection $connection_upgrade;\n    proxy_set_header Host $host;\n    proxy_read_timeout 600s;\n    proxy_send_timeout 600s;\n    proxy_buffering off;\n}}\n"))
+    Ok(format!("\nlocation = {path} {{\n    proxy_pass http://127.0.0.1:{port};\n    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection $connection_upgrade;\n    proxy_set_header Host $host;\n    proxy_set_header X-Forwarded-For $remote_addr;\n    proxy_set_header X-XCLI-Verified-Peer 1;\n    proxy_read_timeout 600s;\n    proxy_send_timeout 600s;\n    proxy_buffering off;\n}}\n"))
 }
 
 /// Build a candidate for one existing manual residential proxy.
@@ -1268,7 +1268,7 @@ pub fn manage(
     *rules = retained;
     if active {
         array_mut(files.core.value_mut(),"inbounds")?.push(json!({"tag":tag,"listen":"127.0.0.1","port":entry["port"],"protocol":"vless",
-            "settings":{"clients":[],"decryption":"none"},"streamSettings":{"network":"ws","wsSettings":{"path":entry["ws_path"]}}}));
+            "settings":{"clients":[],"decryption":"none"},"streamSettings":{"network":"ws","wsSettings":{"path":entry["ws_path"]},"sockopt":{"trustedXForwardedFor":["X-XCLI-Verified-Peer"]}}}));
         outbound.value_mut()["tag"] = json!(format!("{tag}-exit"));
         array_mut(files.core.value_mut(), "outbounds")?.push(std::mem::take(outbound.value_mut()));
         let rules = files

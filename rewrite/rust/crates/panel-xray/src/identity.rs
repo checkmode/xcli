@@ -101,6 +101,33 @@ impl ProcessIdentity {
         Err(Error::CoreUnavailable)
     }
 
+    /// Read the single JSON configuration named by the verified core.
+    #[cfg(target_os = "linux")]
+    pub fn configuration(&self) -> Result<(String, Vec<u8>), Error> {
+        use std::os::unix::ffi::OsStrExt;
+        let generation = self.generation()?;
+        let pid = generation.split(':').next().ok_or(Error::CoreUnavailable)?;
+        let cmd = read_limited(&PathBuf::from("/proc").join(pid).join("cmdline"), 65536)?;
+        let args: Vec<_> = cmd.split(|byte| *byte == 0).filter(|arg| !arg.is_empty()).collect();
+        let [_, b"run", b"-config" | b"--config" | b"-c", config] = args.as_slice() else {
+            return Err(Error::CoreUnavailable);
+        };
+        let path = Path::new(std::ffi::OsStr::from_bytes(config));
+        if !path.is_absolute() || !std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+            return Err(Error::CoreUnavailable);
+        }
+        let data = read_limited(path, 1 << 20)?;
+        if self.generation()? != generation {
+            return Err(Error::CoreChanged);
+        }
+        Ok((generation, data))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn configuration(&self) -> Result<(String, Vec<u8>), Error> {
+        Err(Error::CoreUnavailable)
+    }
+
     #[cfg(target_os = "linux")]
     pub fn restart(&self, expected: &str) -> Result<(), Error> {
         use std::os::fd::{FromRawFd, OwnedFd};

@@ -3,7 +3,7 @@ use super::generated::xray::{
         handler_service_client::HandlerServiceClient, AddUserOperation, AlterInboundRequest,
         GetInboundUserRequest,
     },
-    app::stats::command::{stats_service_client::StatsServiceClient, QueryStatsRequest},
+    app::stats::command::{stats_service_client::StatsServiceClient, GetAllOnlineUsersRequest, GetStatsRequest, QueryStatsRequest},
     common::{protocol, serial::TypedMessage},
     proxy::{hysteria, vless, vmess},
 };
@@ -52,6 +52,54 @@ fn timeout<T>(input: T) -> tonic::Request<T> {
     request.set_timeout(DEADLINE);
     request
 }
+/// One source IP for a user and logical inlet, as observed by Xray.
+pub struct OnlineSource {
+    pub transport: String,
+    pub ip: IpAddr,
+    pub last_seen: i64,
+}
+
+pub async fn online_sources(api: &str, mut names: BTreeMap<String, String>) -> Result<Vec<OnlineSource>> {
+    let address: SocketAddr = api.parse().map_err(|_| Error::InvalidState)?;
+    if !address.ip().is_loopback() || address.port() == 0 {
+        return Err(Error::InvalidState);
+    }
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    tokio::time::timeout(DEADLINE, async move {
+        let endpoint = Endpoint::from_shared(format!("http://{address}")).map_err(|_| Error::InvalidState)?;
+        let channel = endpoint.connect().await.map_err(|_| Error::CoreUnavailable)?;
+        let mut stats = StatsServiceClient::new(channel).max_decoding_message_size(MAX_RESPONSE);
+        let online = stats.get_all_online_users(timeout(GetAllOnlineUsersRequest {}))
+            .await.map_err(|_| Error::CoreUnavailable)?.into_inner();
+        let mut pending = tokio::task::JoinSet::new();
+        for name in online.users {
+            let Some(transport) = names.remove(&name) else { continue };
+            let mut stats = stats.clone();
+            pending.spawn(async move {
+                let ips = match stats.get_stats_online_ip_list(timeout(GetStatsRequest { name, reset: false })).await {
+                    Ok(response) => response.into_inner().ips,
+                    Err(status) if status.code() == tonic::Code::NotFound => return Ok(Vec::new()),
+                    Err(_) => return Err(Error::CoreUnavailable),
+                };
+                Ok::<_, Error>(ips.into_iter().filter_map(|(source, last_seen)| {
+                    let ip: IpAddr = source.trim_start_matches('[').trim_end_matches(']').parse().ok()?;
+                    (!ip.is_loopback() && !ip.is_unspecified()).then(|| OnlineSource {
+                        transport: transport.clone(), ip, last_seen,
+                    })
+                }).collect::<Vec<_>>())
+            });
+        }
+        let mut sources = Vec::new();
+        while let Some(result) = pending.join_next().await {
+            sources.extend(result.map_err(|_| Error::CoreUnavailable)??);
+        }
+        sources.sort_unstable_by(|a,b| (&a.transport,a.ip).cmp(&(&b.transport,b.ip)));
+        Ok(sources)
+    }).await.map_err(|_| Error::CoreUnavailable)?
+}
+
 async fn counters(client: &mut StatsServiceClient<Channel>) -> Result<Vec<Counter>> {
     let request = timeout(QueryStatsRequest {
         pattern: "user>>>".into(),

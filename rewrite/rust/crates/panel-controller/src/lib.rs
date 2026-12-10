@@ -45,24 +45,24 @@ impl User {
             ) == "active"
     }
     pub fn email(&self, tag: &str) -> Result<String> {
-        let id_ok = self.id == "health-probe"
-            || (self.id.len() == 32
-                && self
-                    .id
-                    .bytes()
-                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
-        let bytes = self.uuid.as_bytes();
-        if !id_ok
-            || bytes.len() != 36
-            || ![8, 13, 18, 23].into_iter().all(|i| bytes[i] == b'-')
-            || bytes.iter().enumerate().any(|(i, c)| {
-                ![8, 13, 18, 23].contains(&i) && !(c.is_ascii_digit() || (b'a'..=b'f').contains(c))
-            })
-        {
-            return Err(Error::InvalidState);
-        }
-        Ok(format!("{}.{}@{}", self.id, &self.uuid[..8], tag))
+        user_email(&self.id, &self.uuid, tag)
     }
+}
+
+pub fn user_email(id: &str, uuid: &str, tag: &str) -> Result<String> {
+    let id_ok = id == "health-probe"
+        || (id.len() == 32 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
+    let bytes = uuid.as_bytes();
+    if !id_ok
+        || bytes.len() != 36
+        || ![8, 13, 18, 23].into_iter().all(|i| bytes[i] == b'-')
+        || bytes.iter().enumerate().any(|(i, c)| {
+            ![8, 13, 18, 23].contains(&i) && !(c.is_ascii_digit() || (b'a'..=b'f').contains(c))
+        })
+    {
+        return Err(Error::InvalidState);
+    }
+    Ok(format!("{id}.{}@{tag}", &uuid[..8]))
 }
 
 pub trait Core {

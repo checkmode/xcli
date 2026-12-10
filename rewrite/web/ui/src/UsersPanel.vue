@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, reactive, ref } from 'vue';
+import UserConnections from './UserConnections.vue';
 
 type User = { id: string; name: string; enabled: boolean; quota: string; upload: string; download: string;
   expires: number; created: number; external_proxy_only?: boolean; status: 'active' | 'disabled' | 'expired' | 'exhausted' };
@@ -28,6 +29,7 @@ const originalDate = ref('');
 const originalExpires = ref(0);
 const pending = ref<Pending | null>(null);
 const linksUser = ref<User | null>(null);
+const connectionsUser = ref<User | null>(null);
 const links = ref<LinkItem[]>([]);
 const linksLoading = ref(false);
 const linksNotice = ref('');
@@ -161,7 +163,7 @@ async function refresh() {
   finally { loading.value = false; }
 }
 function edit(user?: User) {
-  closeLinks();
+  closeLinks(); closeConnections();
   closeDiagnostic();
   editing.value = user?.id ?? null;
   form.name = user?.name ?? ''; form.quota = user ? quotaInput(user.quota) : '0';
@@ -216,9 +218,14 @@ async function confirmAction() {
 function closeLinks() { linksRequest++; linksUser.value = null; links.value = []; linksNotice.value = ''; }
 function closeDiagnostic() { diagnosticRequest++; diagnosticUser.value = null; diagnostic.value = null; diagnosticNotice.value = ''; }
 function refreshLinks() { if (linksUser.value) void showLinks(linksUser.value); }
-defineExpose({ refreshLinks, refresh, closeLinks });
+function closeConnections() { connectionsUser.value = null; }
+function showConnections(user: User) {
+  closeLinks(); closeDiagnostic(); editor.value = false; pending.value = null;
+  connectionsUser.value = user;
+}
+defineExpose({ refreshLinks, refresh, closeLinks, closeConnections });
 async function showLinks(user: User) {
-  closeDiagnostic();
+  closeDiagnostic(); closeConnections();
   const serial = ++linksRequest;
   linksUser.value = user; links.value = []; linksNotice.value = ''; linksLoading.value = true;
   try {
@@ -247,7 +254,7 @@ async function showLinks(user: User) {
   finally { if (serial === linksRequest) linksLoading.value = false; }
 }
 async function showDiagnostic(user: User) {
-  closeLinks(); editor.value = false; pending.value = null;
+  closeLinks(); closeConnections(); editor.value = false; pending.value = null;
   const serial = ++diagnosticRequest;
   diagnosticUser.value = user; diagnostic.value = null; diagnosticNotice.value = ''; diagnosticLoading.value = true;
   try {
@@ -294,6 +301,8 @@ onUnmounted(() => { disposed = true; syncRequest++; if (syncTimer) clearTimeout(
       <p>{{ pending.action === 'delete' ? '确定删除' : pending.action === 'rotate' ? '确定重置凭据：' : '确定清零流量：' }}{{ pending.user.name }}？{{ pending.action === 'rotate' ? '订阅凭据会失效；核心同步完成前，旧连接可能仍可用。' : pending.action === 'reset' ? '已用尽配额的用户可能恢复连接。' : '订阅会失效；核心同步完成前，旧连接可能仍可用。' }}{{ pending.action !== 'reset' ? '独立节点需另行检查。' : '' }}</p>
       <div class="editor-actions"><button type="button" @click="pending = null">取消</button><button type="button" class="danger" :disabled="busy" @click="confirmAction">确认{{ pending.action === 'delete' ? '删除' : pending.action === 'reset' ? '清零' : '重置' }}</button></div>
     </div>
+    <UserConnections v-if="connectionsUser" :key="connectionsUser.id" :id="connectionsUser.id"
+      :name="connectionsUser.name" @close="closeConnections" @expired="emit('expired')" />
     <div v-if="linksUser" class="user-editor client-links">
       <div class="users-heading"><div><h3>{{ linksUser.name }} · 客户端链接</h3><p>链接包含个人凭据，请只分享给该用户。</p></div><button type="button" @click="closeLinks">关闭</button></div>
       <p v-if="linksLoading">正在读取链接…</p>
@@ -332,7 +341,7 @@ onUnmounted(() => { disposed = true; syncRequest++; if (syncTimer) clearTimeout(
     <div v-else class="table-wrap user-list"><table>
       <thead><tr><th>用户</th><th>状态</th><th>流量 / 配额</th><th>到期</th><th>操作</th></tr></thead>
       <tbody><tr v-for="user in users" :key="user.id">
-        <td>{{ user.name }}<br v-if="user.external_proxy_only"><small v-if="user.external_proxy_only">仅第三方代理</small></td><td><span class="mobile-user-label" aria-hidden="true">状态：</span><span class="status-badge" :class="user.status">{{ statusLabel[user.status] }}</span></td>
+        <td><button type="button" class="user-name" @click="showConnections(user)">{{ user.name }}</button><br v-if="user.external_proxy_only"><small v-if="user.external_proxy_only">仅第三方代理</small></td><td><span class="mobile-user-label" aria-hidden="true">状态：</span><span class="status-badge" :class="user.status">{{ statusLabel[user.status] }}</span></td>
         <td><span class="mobile-user-label" aria-hidden="true">流量 / 配额：</span>{{ bytes(BigInt(user.upload) + BigInt(user.download)) }} / {{ user.quota === '0' ? '不限' : bytes(BigInt(user.quota)) }}</td>
         <td><span class="mobile-user-label" aria-hidden="true">到期：</span>{{ displayDate(user.expires) }}</td>
         <td class="user-actions"><button type="button" @click="showLinks(user)">客户端</button><button type="button" @click="showDiagnostic(user)">订阅诊断</button><button type="button" @click="edit(user)">编辑</button><button type="button" @click="pending = { action: 'rotate', user }; editor = false; closeDiagnostic()">重置凭据</button><button type="button" @click="pending = { action: 'reset', user }; editor = false; closeDiagnostic()">清零流量</button><button type="button" @click="pending = { action: 'delete', user }; editor = false; closeDiagnostic()">删除</button></td>
