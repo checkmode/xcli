@@ -67,6 +67,20 @@ pub(super) fn apply(config: &mut Value, policy: &Value) -> Result<()> {
         if let Some(name) = names.get(current.as_str()) {
             group["name"] = Value::String((*name).into());
         }
+    }
+    retarget(config, &names)
+}
+
+pub(super) fn omit_easelian(config: &mut Value) -> Result<()> {
+    config["proxy-groups"]
+        .as_array_mut()
+        .ok_or_else(invalid)?
+        .retain(|group| group["name"] != "EaseLian");
+    retarget(config, &BTreeMap::from([("EaseLian", "PROXY")]))
+}
+
+fn retarget(config: &mut Value, names: &BTreeMap<&str, &str>) -> Result<()> {
+    for group in config["proxy-groups"].as_array_mut().ok_or_else(invalid)? {
         for member in group["proxies"].as_array_mut().ok_or_else(invalid)? {
             if let Some(name) = member.as_str().and_then(|v| names.get(v)) {
                 *member = Value::String((*name).into());
@@ -83,6 +97,6 @@ pub(super) fn apply(config: &mut Value, policy: &Value) -> Result<()> {
             *rule = Value::String(format!("{condition},{name}{option}"));
         }
     }
-    rename_dns(&mut config["dns"], &names);
+    rename_dns(&mut config["dns"], names);
     Ok(())
 }

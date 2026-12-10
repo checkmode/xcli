@@ -506,9 +506,9 @@ fn build_with_outbound(
     }
     if managed {
         let mut spec = policy.clone();
-        spec.as_object_mut()
-            .ok_or_else(invalid)?
-            .shift_remove("managed");
+        let fields = spec.as_object_mut().ok_or_else(invalid)?;
+        fields.shift_remove("managed");
+        fields.shift_remove("hide_easelian_group");
         apply_template_rules(&mut result, &spec, &baseline, factory_independent_rules())?;
         group_defaults::apply(&mut result, settings, &outbound, &spec)?;
     }
@@ -519,6 +519,11 @@ fn build_with_outbound(
     if managed {
         system_overrides::apply(&mut result, policy, domain)?;
         group_defaults::order(&mut result, policy, &outbound)?;
+    }
+    if independent && flag(policy, "hide_easelian_group", false)? {
+        group_names::omit_easelian(&mut result)?;
+    }
+    if managed {
         group_names::apply(&mut result, policy)?;
     }
     Ok((result, outbound))

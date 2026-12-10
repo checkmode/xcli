@@ -390,3 +390,22 @@ fn third_party_only_subscription_uses_fixed_exits_for_automatic_groups() {
     assert_eq!(first(&config, "故障转移"), "REJECT");
     assert_eq!(first(&config, "自动选择"), "REJECT");
 }
+
+#[test]
+fn per_user_easelian_opt_out_retargets_rules_and_dns() {
+    let mut policy = factory_spec("independent").unwrap();
+    policy["managed"] = json!(true);
+    let full = build(&settings(), &user(), &[], false, &policy).unwrap();
+    assert!(full["proxy-groups"].as_array().unwrap().iter()
+        .any(|group| group["name"] == "独立 · EaseLian"));
+
+    policy["hide_easelian_group"] = json!(true);
+    let limited = build(&settings(), &user(), &[], false, &policy).unwrap();
+    assert!(!limited["proxy-groups"].as_array().unwrap().iter()
+        .any(|group| matches!(group["name"].as_str(), Some("EaseLian" | "独立 · EaseLian"))));
+    assert!(limited["rules"].as_array().unwrap()
+        .contains(&json!("DOMAIN-SUFFIX,easelian.com,PROXY")));
+    assert!(limited["dns"]["nameserver-policy"]["+.easelian.com"].as_array().unwrap()
+        .iter().all(|server| server.as_str().unwrap().ends_with("#PROXY")));
+    assert_eq!(full["proxies"], limited["proxies"]);
+}

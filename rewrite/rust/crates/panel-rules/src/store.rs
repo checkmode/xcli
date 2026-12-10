@@ -608,7 +608,7 @@ impl RuleStore {
             .map_err(|_| RuleStoreError::Unavailable)?;
         let registry = registry(&tx)?;
         let choice = field(&registry, "assignments")?.get(user_id);
-        let result = if let Some(choice) = choice {
+        let mut result = if let Some(choice) = choice {
             let choice = choice.as_str().ok_or(RuleStoreError::Unavailable)?;
             let mut spec = selected(&registry, choice)?;
             spec["managed"] = json!(true);
@@ -627,6 +627,13 @@ impl RuleStore {
             };
             json!({"base":if independent {"independent"} else {"standard"},"ai_outbound":ai,"rules":"","managed":false})
         };
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='hide_easelian_group:' || ?)",
+            [user_id],
+            |row| row.get::<_, bool>(0),
+        ).map_err(|_| RuleStoreError::Unavailable)? {
+            result["hide_easelian_group"] = json!(true);
+        }
         tx.commit().map_err(|_| RuleStoreError::Unavailable)?;
         Ok(result)
     }
