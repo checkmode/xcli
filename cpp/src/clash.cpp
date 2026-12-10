@@ -208,11 +208,11 @@ Json Backend::clash_configuration_for(const User& user,const Json& policy) const
 Json Backend::clash_configuration(const User& user) const {
   auto database=db();return clash_configuration_for(user,effective_rule_policy(database,user.id));
 }
-std::pair<std::string,std::string> Backend::clash_subscription(const std::string& token) {
+std::tuple<std::string,std::string,std::string> Backend::clash_subscription(const std::string& token) {
   auto database=db();auto row=database.one("SELECT * FROM users WHERE token=? AND deleted=0",{token});
   if(!row)throw HttpError(404,"Not Found");
   auto user=User::from(*row);if(!user.active())throw HttpError(403,"Subscription inactive");
   return {"# Xdistribute — Clash Verge Rev / Mihomo\n# China/private destinations use DIRECT; other traffic uses PROXY.\n# Domestic DNS uses direct DoH; overseas DNS follows PROXY. Residential exits support TCP only.\n# Listed Google/Cloudflare STUN UDP endpoints use STUN (server egress, not residential egress).\n# Requires UDP capture and DNS metadata, e.g. TUN + fake-IP. Other/custom STUN endpoints are not covered.\n"+yaml(clash_configuration(user)),
-    "upload="+std::to_string(user.upload)+"; download="+std::to_string(user.download)+"; total="+std::to_string(user.quota)+"; expire="+std::to_string(user.expires)};
+    "upload="+std::to_string(user.upload)+"; download="+std::to_string(user.download)+"; total="+std::to_string(user.quota)+"; expire="+std::to_string(user.expires),user.name};
 }
 }

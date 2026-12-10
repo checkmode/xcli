@@ -19,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <variant>
 #include <vector>
 
@@ -184,7 +185,7 @@ class Backend {
   Json clash_configuration(const User& user) const;
   Json clash_configuration_for(const User& user, const Json& policy) const;
   std::string categorized_shadowrocket_profile(const User& user, const Json& policy) const;
-  std::pair<std::string, std::string> clash_subscription(const std::string& token);
+  std::tuple<std::string, std::string, std::string> clash_subscription(const std::string& token);
   Json links_for(const User& user) const;
   Json shadowrocket_links_for(const User& user) const;
   Json remote_nodes(const std::string& token);

@@ -7,6 +7,33 @@
 #include <sys/socket.h>
 
 namespace xg {
+namespace {
+std::string clash_content_disposition(std::string_view username) {
+  constexpr std::string_view hex = "0123456789ABCDEF";
+  std::string encoded;
+  encoded.reserve(username.size());
+  bool needs_encoding = false;
+  for (char character : username) {
+    auto byte = static_cast<unsigned char>(character);
+    if (byte == '/' || byte == '\\' || byte < 32 || byte == 127) {
+      encoded += '-';
+    } else if ((byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') ||
+               (byte >= '0' && byte <= '9') || byte == '.' || byte == '_' || byte == '-') {
+      encoded += character;
+    } else {
+      needs_encoding = true;
+      encoded += '%';
+      encoded += hex[byte >> 4];
+      encoded += hex[byte & 0x0f];
+    }
+  }
+  if (needs_encoding) {
+    return "attachment; filename=online; filename*=UTF-8''online-" + encoded;
+  }
+  return "attachment; filename=online-" + encoded;
+}
+}  // namespace
+
 void HttpServer::json(Response& response,const Json& value,int status) {response.status=status;response.set_content(value.dump(),"application/json");}
 void HttpServer::security_headers(Response& response) {
   response.set_header("X-Content-Type-Options","nosniff");
@@ -135,8 +162,8 @@ HttpServer::HttpServer(Backend& backend) : backend_(backend) {
     response.set_content(backend_.shadowrocket_profile(request.matches[1].str()),"text/plain; charset=utf-8");
   }));
   server_.Get(R"(/s/([^/]+)/clash\.yaml)",wrap([this](const Request& request,Response& response) {
-    auto [content,info]=backend_.clash_subscription(request.matches[1].str());response.set_content(content,"application/yaml; charset=utf-8");
-    response.set_header("subscription-userinfo",info);response.set_header("profile-update-interval","6");response.set_header("Content-Disposition","attachment; filename=\"xdistribute-clash.yaml\"");
+    auto [content,info,username]=backend_.clash_subscription(request.matches[1].str());response.set_content(content,"application/yaml; charset=utf-8");
+    response.set_header("subscription-userinfo",info);response.set_header("profile-update-interval","6");response.set_header("Content-Disposition",clash_content_disposition(username));
   }));
   server_.Get(R"(/s/([^/]+))",wrap([this](const Request& request,Response& response) {
     auto [content,info]=backend_.subscription(request.matches[1].str());response.set_content(content,"text/plain; charset=utf-8");

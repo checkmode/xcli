@@ -13,6 +13,10 @@ def test_clash_export_and_revocation(fixture):
     assert links['clash_install'].startswith('clash://install-config?url=')
     status, headers, content = Client(c.port).call(path)
     assert status == 200 and 'yaml' in headers['content-type']
+    assert headers['content-disposition'] == (
+        "attachment; filename=online; filename*=UTF-8''"
+        "online-%E6%97%A7%E7%94%A8%E6%88%B7%20-%20A%2B%E7%A9%BA%20%E6%A0%BC"
+    )
     assert headers['subscription-userinfo'] == 'upload=123; download=456; total=0; expire=0'
     (fixture['tmp'] / 'clash.yaml').write_bytes(content)
     value = yaml.safe_load(content)
@@ -32,6 +36,10 @@ def test_clash_export_and_revocation(fixture):
     assert value['proxies'][1]['ws-opts'] == {'path': '/connect/test', 'headers': {'Host': 'testserver'}}
     assert value['proxies'][1]['skip-cert-verify'] is False
     assert value['dns']['nameserver'][0].endswith('#PROXY')
+    c.json('/api/users/' + fixture['uid'], 'PUT', {'name': 'main', 'enabled': True})
+    status, headers, _ = Client(c.port).call(path)
+    assert status == 200
+    assert headers['content-disposition'] == 'attachment; filename=online-main'
     c.json('/api/users/' + fixture['uid'], 'PUT', {'name': 'disabled', 'enabled': False})
     assert c.call(path)[0] == 403
     c.json('/api/users/' + fixture['uid'] + '/rotate', 'POST', {})
