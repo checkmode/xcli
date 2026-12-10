@@ -1,6 +1,7 @@
 """Compare synthetic Clash configurations to the real legacy HTTP service."""
 import http.client
 from contextlib import closing
+import base64
 import json
 import os
 from pathlib import Path
@@ -197,6 +198,8 @@ class ClashCompatibility(unittest.TestCase):
                                 self.assertEqual(new_status,old_status)
                                 previous_clients,client=json.loads(old_clients),json.loads(new_clients)
                                 self.assertEqual(client['shadowrocket_setup'],settings['origin']+'/client/shadowrocket#'+token)
+                                encoded = base64.b64encode((settings['origin']+'/s/'+token).encode()).decode()
+                                self.assertTrue(client['shadowrocket_subscribe'].startswith('sub://'+encoded+'#online-'))
                                 for entry_name in previous_clients:
                                     if entry_name!='shadowrocket' or old_setup['service_routing']:
                                         self.assertEqual(client[entry_name],previous_clients[entry_name])

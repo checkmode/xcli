@@ -1251,8 +1251,14 @@ fn client_links_locked(app: &App, id: &str) -> Result<serde_json::Value, Subscri
         uuid: input.uuid,
         token: input.token,
     };
-    xcli_panel_shadowrocket::client_links_with_access(&input.settings, &user, &policy, input.external_proxy_only)
-        .map_err(|_| SubscriptionError::Render)
+    let mut links = xcli_panel_shadowrocket::client_links_with_access(
+        &input.settings, &user, &policy, input.external_proxy_only,
+    ).map_err(|_| SubscriptionError::Render)?;
+    let origin = input.settings["origin"].as_str().ok_or(SubscriptionError::Render)?;
+    let subscription = STANDARD.encode(format!("{origin}/s/{}", user.token));
+    let title = quote_uri(&format!("online-{}", user.name));
+    links["shadowrocket_subscribe"] = json!(format!("sub://{subscription}#{title}"));
+    Ok(links)
 }
 fn subscription_error(value: SubscriptionError) -> Response {
     match value {
@@ -1308,7 +1314,7 @@ async fn user_qr(
             .map_err(|_| SubscriptionError::Auth(AuthError::Unavailable))?;
         auth.session(&cookie, None, now().map_err(SubscriptionError::Auth)?)
             .map_err(SubscriptionError::Auth)?;
-        let link = if ["shadowrocket", "dns", "clash"].contains(&kind.as_str()) {
+        let link = if ["shadowrocket", "shadowrocket_subscribe", "dns", "clash"].contains(&kind.as_str()) {
             let clients = client_links_locked(&app, &id)?;
             let key = match kind.as_str() {
                 "dns" => "dns_install",
@@ -1449,28 +1455,37 @@ async fn generic_subscription(State(app): State<App>, UrlPath(token): UrlPath<St
         let mut store = store
             .lock()
             .map_err(|_| SubscriptionStoreError::Unavailable)?;
-        store.generic(
+        store.generic_with_name(
             &token,
             now().map_err(|_| SubscriptionStoreError::Unavailable)?,
         )
     })
     .await;
     match result {
-        Ok(Ok((body, info))) => {
-            let Ok(info) = HeaderValue::from_str(&info) else {
+        Ok(Ok((body, info, name))) => {
+            let title = format!("online-{name}");
+            let title = if title.bytes().all(|byte| (32..=126).contains(&byte)) {
+                title
+            } else {
+                format!("base64:{}", STANDARD.encode(title))
+            };
+            let disposition = subscription_content_disposition(&name);
+            let (Ok(info), Ok(title), Ok(disposition)) = (
+                HeaderValue::from_str(&info),
+                HeaderValue::from_str(&title),
+                HeaderValue::from_str(&disposition),
+            ) else {
                 return auth_error(AuthError::Unavailable);
             };
             let mut response = (
                 [
-                    (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
-                    (
-                        header::CONTENT_DISPOSITION,
-                        "attachment; filename=\"xdistribute.txt\"",
-                    ),
+                    (header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8")),
+                    (header::CONTENT_DISPOSITION, disposition),
                 ],
                 body,
             )
                 .into_response();
+            response.headers_mut().insert("profile-title", title);
             response.headers_mut().insert("subscription-userinfo", info);
             response
                 .headers_mut()
@@ -1490,7 +1505,7 @@ enum ClashError {
     Rules(RuleStoreError),
     Render(xcli_panel_rules::ApplyError),
 }
-fn clash_content_disposition(username: &str) -> String {
+fn subscription_content_disposition(username: &str) -> String {
     const HEX: &[u8] = b"0123456789ABCDEF";
     let mut encoded = String::with_capacity(username.len());
     let mut needs_encoding = false;
@@ -1556,7 +1571,7 @@ async fn clash_subscription(State(app): State<App>, UrlPath(token): UrlPath<Stri
         )
         .map_err(ClashError::Render)?;
         let content = xcli_panel_clash::render(&config).map_err(ClashError::Render)?;
-        let disposition = clash_content_disposition(&input.name);
+        let disposition = subscription_content_disposition(&input.name);
         Ok::<_, ClashError>((content, input.userinfo, disposition))
     })
     .await;

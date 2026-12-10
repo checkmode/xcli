@@ -6,11 +6,14 @@ const message = ref('正在检查连接地址…');
 const serviceRouting = ref(false);
 const integrated = ref(false);
 const token = ref('');
+const subscriptionTitle = ref('');
 const copied = ref('');
 const fallback = ref('');
 const subscription = computed(() => token.value ? `${window.location.origin}/s/${token.value}` : '');
 const resource = computed(() => serviceRouting.value ? `${subscription.value}/shadowrocket.conf` : `${window.location.origin}/shadowrocket-dns.sgmodule`);
-const nodeImportLink = computed(() => `shadowrocket://add/${subscription.value}`);
+const nodeImportLink = computed(() => subscriptionTitle.value
+  ? `shadowrocket://add/sub://${btoa(subscription.value)}?remark=${encodeURIComponent(subscriptionTitle.value)}`
+  : `shadowrocket://add/${subscription.value}`);
 const profileImportLink = computed(() => `shadowrocket://config/add/${resource.value}`);
 const dnsLink = computed(() => `shadowrocket://install?module=${encodeURIComponent(resource.value)}`);
 let checkGeneration = 0;
@@ -26,6 +29,10 @@ async function check() {
     if (response.status === 403) { stage.value = 'error'; message.value = '此订阅已停用、到期或达到配额，请联系管理员。'; return; }
     if (response.status === 404) { stage.value = 'error'; message.value = '连接地址已失效，请向管理员重新获取。'; return; }
     if (!response.ok) throw new Error('subscription unavailable');
+    const title = response.headers.get('Profile-Title') ?? '';
+    subscriptionTitle.value = title.startsWith('base64:')
+      ? new TextDecoder().decode(Uint8Array.from(atob(title.slice(7)), char => char.charCodeAt(0)))
+      : title;
     await response.text();
     const next = await fetch(`${subscription.value}/shadowrocket.json`, options);
     if (!next.ok) throw new Error('setup unavailable');

@@ -297,6 +297,10 @@ impl SubscriptionStore {
         })
     }
     pub fn generic(&mut self, token: &str, now: i64) -> Result<(String, String)> {
+        self.generic_with_name(token, now).map(|(body, info, _)| (body, info))
+    }
+
+    pub fn generic_with_name(&mut self, token: &str, now: i64) -> Result<(String, String, String)> {
         if token.len() != 43
             || !token
                 .bytes()
@@ -307,6 +311,7 @@ impl SubscriptionStore {
         let (user, links) = self.resolve(token, true)?;
         links
             .generic_subscription(&user, now)
+            .map(|(body, info)| (body, info, user.name))
             .map_err(|error| match error {
                 Error::Inactive => StoreError::Inactive,
                 Error::InvalidConfiguration => StoreError::Unavailable,

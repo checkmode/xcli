@@ -129,8 +129,10 @@ class SubscriptionLinksCompatibility(unittest.TestCase):
                         old_status,old_headers,old_body=request('/s/'+user['token'])
                         new_status,new_headers,new_body=request('/s/'+user['token'],port=rust_port)
                         self.assertEqual((old_status,new_status),(200,200));self.compare_body(old_body,new_body,replacements)
-                        for header in ('subscription-userinfo','profile-update-interval','content-type','content-disposition'):
+                        for header in ('subscription-userinfo','profile-update-interval','content-type'):
                             self.assertEqual(old_headers[header],new_headers[header])
+                        self.assertTrue(new_headers['profile-title'].startswith(('online-', 'base64:')))
+                        self.assertTrue(new_headers['content-disposition'].startswith('attachment; filename=online'))
                     self.assertEqual(request('/api/users/'+user_id+'/links',port=rust_port)[0],401)
                     compare()
                     nonce=bytes(range(12));ciphertext=AESGCM(bytes(range(32))).encrypt(nonce,b'{"enabled":true}',b'xcli:webshare:config:v1')
