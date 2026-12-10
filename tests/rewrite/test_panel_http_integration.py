@@ -319,9 +319,17 @@ class PanelHttpIntegration(unittest.TestCase):
                 self.assertEqual(request(port, '/s/invalid')[0], 404)
                 status,clash_headers,clash=request(port,'/s/'+token+'/clash.yaml')
                 self.assertEqual(status,200);self.assertEqual(clash_headers['content-type'],'application/yaml; charset=utf-8')
+                self.assertEqual(clash_headers['content-disposition'], 'attachment; filename=online-fixture')
                 self.assertEqual(clash_headers['subscription-userinfo'],sub_headers['subscription-userinfo'])
                 self.assertIn(b'oracle-cloud',clash);self.assertIn(b'"PROXY"',clash)
                 self.assertIn('独立 · Google'.encode(),clash)
+                renamed = json.dumps({'name':'测试 / A+空 格'}).encode()
+                self.assertEqual(request(port, '/api/users/'+user_id, 'PUT', renamed, cookie, csrf)[0], 200)
+                status,clash_headers,clash=request(port,'/s/'+token+'/clash.yaml')
+                self.assertEqual(status, 200)
+                self.assertEqual(clash_headers['content-disposition'],
+                    "attachment; filename=online; filename*=UTF-8''"
+                    "online-%E6%B5%8B%E8%AF%95%20-%20A%2B%E7%A9%BA%20%E6%A0%BC")
                 status,_,data=request(port,'/s/'+token+'/shadowrocket.json')
                 self.assertEqual(status,200);self.assertTrue(json.loads(data)['service_routing'])
                 status,_,data=request(port,'/s/'+token+'/shadowrocket.conf')

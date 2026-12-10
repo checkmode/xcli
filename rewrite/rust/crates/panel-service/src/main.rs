@@ -1486,6 +1486,31 @@ enum ClashError {
     Rules(RuleStoreError),
     Render(xcli_panel_rules::ApplyError),
 }
+fn clash_content_disposition(username: &str) -> String {
+    const HEX: &[u8] = b"0123456789ABCDEF";
+    let mut encoded = String::with_capacity(username.len());
+    let mut needs_encoding = false;
+    for byte in username.bytes() {
+        match byte {
+            b'/' | b'\\' | 0..=31 | 127 => encoded.push('-'),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-' => {
+                encoded.push(char::from(byte));
+            }
+            _ => {
+                needs_encoding = true;
+                encoded.push('%');
+                encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+                encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
+            }
+        }
+    }
+    if needs_encoding {
+        format!("attachment; filename=online; filename*=UTF-8''online-{encoded}")
+    } else {
+        format!("attachment; filename=online-{encoded}")
+    }
+}
+
 async fn clash_subscription(State(app): State<App>, UrlPath(token): UrlPath<String>) -> Response {
     let token = Zeroizing::new(token);
     let result = tokio::task::spawn_blocking(move || {
@@ -1527,21 +1552,25 @@ async fn clash_subscription(State(app): State<App>, UrlPath(token): UrlPath<Stri
         )
         .map_err(ClashError::Render)?;
         let content = xcli_panel_clash::render(&config).map_err(ClashError::Render)?;
-        Ok::<_, ClashError>((content, input.userinfo))
+        let disposition = clash_content_disposition(&input.name);
+        Ok::<_, ClashError>((content, input.userinfo, disposition))
     })
     .await;
     match result {
-        Ok(Ok((body, info))) => {
-            let Ok(info) = HeaderValue::from_str(&info) else {
+        Ok(Ok((body, info, disposition))) => {
+            let (Ok(info), Ok(disposition)) = (
+                HeaderValue::from_str(&info),
+                HeaderValue::from_str(&disposition),
+            ) else {
                 return auth_error(AuthError::Unavailable);
             };
             let mut response = (
                 [
-                    (header::CONTENT_TYPE, "application/yaml; charset=utf-8"),
                     (
-                        header::CONTENT_DISPOSITION,
-                        "attachment; filename=\"xdistribute-clash.yaml\"",
+                        header::CONTENT_TYPE,
+                        HeaderValue::from_static("application/yaml; charset=utf-8"),
                     ),
+                    (header::CONTENT_DISPOSITION, disposition),
                 ],
                 body,
             )
