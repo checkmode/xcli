@@ -900,3 +900,26 @@ socket release after 35 seconds without requests, followed by ten
 verified new echoes. The idle run omits the fault relay, which has
 its own eight-second timeout. All timing tests use monotonic clocks.
 Missing payloads, timeouts or mismatches abort the affected trial.
+
+### Directional TCP loss
+
+Use Linux with TCP_RTO_MIN_US, iproute2 netem seed support, USER_HZ 100
+and Xray with integer customSockopt. The downlink trial requires Nginx
+inherited listening socket support. Run on an isolated test host.
+
+```sh
+for direction in up down; do
+    sh tests/rewrite/benchmark_edge.sh "rto-$direction" > "$direction.jsonl" || exit 1
+    python3 tests/rewrite/check_rto.py "$direction" "$direction.jsonl" || exit 1
+done
+```
+
+Each direction uses three seeded pairs, alternating stock and 60 ms
+minimum RTO. Only packets to or from the front listener in the chosen
+direction see 3% random loss. Each trial verifies 108 sequential echoes
+on a single carrier. The checker excludes eight warmups, verifies both
+socket timers, and reports dispatch and scheduled timing separately.
+Kernel event deltas cover the entire private namespace from the previous
+response to this response, including the idle gap. They cannot identify
+which exact packet triggered a loss probe. The seed fixes the random
+sequence, not application packetization or the number of drops.

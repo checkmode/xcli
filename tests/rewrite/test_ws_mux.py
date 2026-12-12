@@ -47,6 +47,39 @@ def fixture():
 
 
 class MuxClient(unittest.TestCase):
+    def test_linux_rto_only_on_interactive_clone(self):
+        source = fixture()
+        del source["routing"]
+        stream = source["outbounds"][0]["streamSettings"]
+        stream["sockopt"] = dict(tcpNoDelay=True)
+        plain = ws_mux.interactive(source, 1081, early=True)
+        result = ws_mux.interactive(source, 1081, early=True, linux_rto=True)
+        options = result["outbounds"][1]["streamSettings"]["sockopt"]
+        self.assertEqual(options.pop("customSockopt"), [
+            dict(system="linux", network="tcp", level="6", opt="45",
+                 type="int", value="60000")])
+        self.assertEqual(result, plain)
+        self.assertEqual(result["outbounds"][0], source["outbounds"][0])
+        for key in ("customSockopt", "customSockOpt"):
+            stream["sockopt"] = {key: []}
+            with self.assertRaises(ValueError):
+                ws_mux.interactive(source, 1081, linux_rto=True)
+
+    def test_linux_timer_cli(self):
+        source = fixture()
+        del source["routing"]
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "source.json"
+            path.write_text(json.dumps(source))
+            out = Path(temp) / "result.json"
+            cmd = [sys.executable, ws_mux.__file__, path, out, "--linux-rto-60ms"]
+            for flags in ([], ["--interactive-port", "1081", "--bulk-xhttp-path", "/h/"]):
+                self.assertEqual(subprocess.run(cmd + flags, capture_output=True).returncode, 2)
+                self.assertFalse(out.exists())
+            subprocess.run(cmd + ["--interactive-port", "1081"], check=True)
+            self.assertEqual(json.loads(out.read_text()),
+                             ws_mux.interactive(source, 1081, linux_rto=True))
+
     def test_only_mux_changes(self):
         source = fixture()
         result = ws_mux.enable(source)

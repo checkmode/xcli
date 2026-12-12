@@ -140,6 +140,8 @@ SECONDARY = os.getenv("BENCH_SECONDARY", "off")
 CYCLES = int(os.getenv("BENCH_CYCLES", "1"))
 DELAY = os.getenv("BENCH_DELAY", "off")
 BACKUP = os.getenv("BENCH_BACKUP") == "1"
+RTO = os.getenv("BENCH_RTO", "off")
+FLOOR = int(os.getenv("BENCH_FLOOR", "0"))
 ROLLOVER = int(os.getenv("BENCH_ROLLOVER", "0"))
 NATIVE = int(os.getenv("BENCH_NATIVE", "0"))
 REQUESTS = int(os.getenv("BENCH_REQUESTS", "390"))
@@ -162,6 +164,12 @@ if ROLLOVER and (
     or not EXIT_EDGE or DUAL != "off" or GATE or FAST != "off"
 ):
     raise ValueError("rollover needs the split early idle-reuse profile")
+if RTO != "off" and (
+    RTO not in ("up", "down") or FLOOR not in (0, 60000) or ROLLOVER != 4
+    or not MIXED or NATIVE or MIHOMO or LAYER != "websocket"
+    or os.getenv("BENCH_LOSS") != "3%" or os.getenv("BENCH_SEED") not in ("17", "43", "77")
+):
+    raise ValueError("unexpected directional TCP profile")
 JITTER = os.getenv("BENCH_JITTER", "off")
 SPIKES = int(os.getenv("BENCH_SPIKES", "1"))
 if SPIKES not in (1, 2) or (SPIKES == 2 and JITTER == "off"):
@@ -334,8 +342,8 @@ def port():
 
 
 @contextlib.contextmanager
-def process(cmd, env=None):
-    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, env=env)
+def process(cmd, env=None, *, pass_fds=()):
+    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, env=env, pass_fds=pass_fds)
     try:
         time.sleep(0.16)
         if p.poll() is not None:
@@ -573,6 +581,49 @@ def measure_crossload(core, connect, bulk_connect, processes):
     )), flush=True)
 
 
+def tcp_events():
+    events = {}
+    for path in ("netstat", "snmp"):
+        lines = Path("/proc/net", path).read_text().splitlines()
+        for header, values in zip(lines[::2], lines[1::2]):
+            if header.startswith(("TcpExt:", "Tcp:")):
+                for key, value in zip(header.split()[1:], values.split()[1:]):
+                    if key in ("TCPTimeouts", "TCPLossProbes", "TCPSpuriousRTOs",
+                               "TCPLossProbeRecovery", "RetransSegs"):
+                        events[key] = int(value)
+    return events
+
+
+def socket_timers():
+    result = {}
+    front = f"0100007F:{19443:04X}"
+    for row in Path("/proc/net/tcp").read_text().splitlines()[1:]:
+        fields = row.split()
+        if fields[3] == "01" and front in fields[1:3]:
+            side = "down" if fields[1] == front else "up"
+            result.setdefault(side, []).append(int(fields[12]))
+    return result
+
+
+@contextlib.contextmanager
+def frontend(cmd):
+    if RTO != "down":
+        with process(cmd) as child:
+            yield child
+        return
+    # Same inherited listener for both arms. No host-wide timer changes.
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if FLOOR:
+            listener.setsockopt(socket.IPPROTO_TCP, 45, FLOOR)
+        listener.bind(("127.0.0.1", 19443))
+        listener.listen(511)
+        fd = listener.fileno()
+        with process(cmd, dict(os.environ, NGINX=f"{fd};"), pass_fds=(fd,)) as child:
+            listener.close()
+            yield child
+
+
 def measure_rollover(core, connect, processes):
     check_fixture_child(core)
     before = throttles()
@@ -580,7 +631,11 @@ def measure_rollover(core, connect, processes):
     samples = []
     origin = time.monotonic()
     resources = []
-    for i in range(REQUESTS):
+    diagnostic = RTO != "off"
+    if diagnostic:
+        resources.append(counters(processes))
+        previous = tcp_events()
+    for i in range(108 if diagnostic else REQUESTS):
         if NATIVE and i % 20 == 0:
             resources.append(counters(processes))
         scheduled = origin + i/ROLLOVER
@@ -597,7 +652,16 @@ def measure_rollover(core, connect, processes):
         samples.append(dict(seq=i+1, lag_ms=round((start-scheduled)*1000, 3),
                             ms=round(duration*1000, 3),
                             carriers=sorted(ids.setdefault(k, len(ids)+1) for k in live)))
+        if diagnostic:
+            current = tcp_events()
+            samples[-1].update(timers=socket_timers(),
+                               events={k: v-previous[k] for k, v in current.items()})
+            previous = current
     extra = {}
+    if diagnostic:
+        resources.append(counters(processes))
+        extra.update(direction=RTO, floor_us=FLOOR, seed=int(os.environ["BENCH_SEED"]),
+                     hz=os.sysconf("SC_CLK_TCK"), resources=resources)
     if NATIVE:
         time.sleep(max(0, origin + REQUESTS/ROLLOVER - time.monotonic()))
         resources.append(counters(processes))
@@ -1520,7 +1584,10 @@ def run():
             elif SECONDARY == "reuse":
                 client = ws_mux.idle_reuse(client, early=EARLY)
             elif MUX and MIXED:
-                client = ws_mux.interactive(client, interactive_ports[0], early=EARLY)
+                client = ws_mux.interactive(
+                    client, interactive_ports[0], early=EARLY,
+                    linux_rto=RTO == "up" and FLOOR == 60000,
+                )
             elif MUX:
                 client = ws_mux.enable(client, MUX)
             else:
@@ -1790,7 +1857,7 @@ http {{
                 with (
                     contextlib.nullcontext(None)
                     if LAYER == "hysteria"
-                    else process(
+                    else frontend(
                         [
                             "/usr/sbin/nginx",
                             "-e",

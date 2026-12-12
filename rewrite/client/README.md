@@ -256,3 +256,24 @@ option. Roll back by discarding the experiment binary and using the
 original Xray client. Omit the variable for the original lifetime in
 the test build. Existing installed clients, Clash and Shadowrocket
 do not read this switch.
+
+### Experimental Linux timer for interactive connections
+
+Upstream trials reduced pooled P99 but increased P95 and retransmissions.
+Keep this disabled outside controlled experiments. For a dedicated
+Xray Linux client on a stable low-RTT path with sporadic
+upstream loss, test a separate profile on a spare port.
+
+```sh
+python3 rewrite/client/ws_mux.py client.json client-rto.json --interactive-port 1081 --linux-rto-60ms
+```
+
+This adds TCP_RTO_MIN_US=60000 only to the interactive WebSocket dialer.
+Existing custom socket options on that dialer are incompatible. Use only
+with a target kernel and Xray supporting this option. Generation is offline
+and cannot verify those capabilities. Check actual timers on the target.
+A lower minimum can cause extra retransmissions on variable-delay paths.
+The original port and downstream server are unchanged. Revert by using
+the original profile. No subscription or mobile client changes are needed.
+See the [directional trials](../../tests/rewrite/forwarding-rto-20261213.md)
+for measured conditions and limitations.

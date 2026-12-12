@@ -26,6 +26,7 @@ requests=390
 spikes=1
 jitter=off
 rollover=0
+rto=off floor=0 seed=0
 backup=0
 delay=off
 cycles=1
@@ -48,6 +49,7 @@ run_case() {
             --setenv="XRAY=${XRAY:-/usr/local/lib/xcli/xray}" \
             --setenv="BENCH_NATIVE_CLIENT=${BENCH_NATIVE_CLIENT:-}" --setenv="BENCH_NATIVE_DIGEST=${BENCH_NATIVE_DIGEST:-}" \
             --setenv="BENCH_AGED=$aged" --setenv="BENCH_CROSSLOAD=$crossload" --setenv="BENCH_NATIVE=$native" --setenv="BENCH_REQUESTS=$requests" \
+            --setenv="BENCH_RTO=$rto" --setenv="BENCH_FLOOR=$floor" --setenv="BENCH_SEED=$seed" \
             --setenv=BENCH_EDGE=1 --setenv=BENCH_PROFILE=1 \
             --setenv="BENCH_LAYER=$layer" --setenv="BENCH_STREAMS=$streams" \
             --setenv="BENCH_LOSS=$loss" --setenv="BENCH_WS_MUX=$mux" \
@@ -85,10 +87,22 @@ run_case() {
                 fi
                 ip link set dev lo mtu 1500
                 cat /proc/sys/net/ipv4/tcp_congestion_control >&2
-                tc qdisc add dev lo root handle 1: prio bands 3 priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
-                tc qdisc add dev lo parent 1:2 handle 20: netem delay 20ms loss "$BENCH_LOSS"
-                tc filter add dev lo parent 1: protocol ip prio 1 u32 match ip dport 19443 0xffff flowid 1:2
-                tc filter add dev lo parent 1: protocol ip prio 2 u32 match ip sport 19443 0xffff flowid 1:2
+                bands=3 up=2 down=2
+                case "$BENCH_RTO" in
+                    up) bands=4 down=4 ;;
+                    down) bands=4 up=4 ;;
+                    off) ;;
+                    *) exit 2 ;;
+                esac
+                tc qdisc add dev lo root handle 1: prio bands "$bands" priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+                if [ "$bands" = 4 ]; then
+                    tc qdisc add dev lo parent 1:4 handle 40: netem delay 20ms
+                    tc qdisc add dev lo parent 1:2 handle 20: netem delay 20ms loss "$BENCH_LOSS" seed "$BENCH_SEED"
+                else
+                    tc qdisc add dev lo parent 1:2 handle 20: netem delay 20ms loss "$BENCH_LOSS"
+                fi
+                tc filter add dev lo parent 1: protocol ip prio 1 u32 match ip dport 19443 0xffff flowid 1:$up
+                tc filter add dev lo parent 1: protocol ip prio 2 u32 match ip sport 19443 0xffff flowid 1:$down
                 case "$BENCH_EXIT_EDGE" in 0|1) ;; *) exit 2 ;; esac
                 if [ "$BENCH_EXIT_EDGE" = 1 ]; then
                     tc qdisc add dev lo parent 1:3 handle 30: netem delay 10ms
@@ -164,6 +178,15 @@ case "${1:-baseline}" in
                 run_case 4 websocket 0 "$loss" 0 1
             done
         fi ;;
+    rto-up|rto-down)
+        mixed=1 exit_edge=1 burst=1 rollover=4 rto=${1##*-}
+        for seed in 17 43 77; do
+            order="0 60000"
+            if [ "$seed" = 43 ]; then order="60000 0"; fi
+            for floor in $order; do
+                run_case 4 websocket 1 3% 0 1
+            done
+        done ;;
     rollover-3|rollover-4)
         mixed=1
         exit_edge=1

@@ -73,7 +73,7 @@ def idle_reuse(config, *, early=False):
     return enable(early_data(config) if early else config, 1)
 
 
-def interactive(config, port, *, early=False):
+def interactive(config, port, *, early=False, linux_rto=False):
     """Keep the default path intact and opt a second loopback port into reuse."""
     candidate = idle_reuse(config, early=early)
     inbound = candidate["inbounds"][0]
@@ -97,6 +97,18 @@ def interactive(config, port, *, early=False):
         raise ValueError("requires a distinct port and a single unrouted path")
     inbound.update(tag="interactive-in", port=port)
     outbound.update(tag="interactive-out")
+    if linux_rto:
+        stream = outbound["streamSettings"]
+        if any(key.lower() == "sockopt" and key != "sockopt" for key in stream):
+            raise ValueError("ambiguous socket options")
+        options = stream.setdefault("sockopt", {})
+        if any(key.lower() == "customsockopt" for key in options):
+            raise ValueError("cannot combine with existing custom socket options")
+        # Linux TCP_RTO_MIN_US. Only the cloned interactive dialer is changed.
+        options["customSockopt"] = [
+            dict(system="linux", network="tcp", level="6", opt="45",
+                 type="int", value="60000")
+        ]
     result = copy.deepcopy(config)
     result["inbounds"].append(inbound)
     result["outbounds"].append(outbound)
@@ -165,6 +177,11 @@ def main():
         help="experimental XHTTP path on the same TLS endpoint for the original "
         "port. Requires --interactive-port and a matching server route",
     )
+    parser.add_argument(
+        "--linux-rto-60ms", action="store_true",
+        help="experimental Linux TCP_RTO_MIN_US for interactive dials only. "
+        "Requires a compatible target kernel and no custom socket options",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--idle-reuse", action="store_true",
@@ -184,6 +201,8 @@ def main():
     args = parser.parse_args()
     if args.bulk_xhttp_path is not None and (args.interactive_port is None or args.early_data):
         parser.error("--bulk-xhttp-path requires --interactive-port without early data")
+    if args.linux_rto_60ms and (args.interactive_port is None or args.bulk_xhttp_path is not None):
+        parser.error("--linux-rto-60ms requires --interactive-port without hybrid mode")
     if args.early_data and args.concurrency is not None:
         parser.error("--early-data conflicts with --concurrency")
     try:
@@ -191,7 +210,8 @@ def main():
         if args.bulk_xhttp_path is not None:
             result = hybrid(source, args.interactive_port, args.bulk_xhttp_path)
         elif args.interactive_port is not None:
-            result = interactive(source, args.interactive_port, early=args.early_data)
+            result = interactive(source, args.interactive_port, early=args.early_data,
+                                 linux_rto=args.linux_rto_60ms)
         elif args.idle_reuse:
             result = idle_reuse(source, early=args.early_data)
         elif args.early_data:
