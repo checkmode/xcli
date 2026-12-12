@@ -27,7 +27,7 @@ def trial(row, profile, protocol):
               and times[1]-due <= 100_000_000 and times[-1] < due+1_000_000_000
               and times[1] >= due and all(b > a for a, b in zip(times[1:], times[2:])),
               "bad schedule or phase sequence")
-        phases = {name: round((b-a)/1e6, 6) for name, a, b in zip(STEPS, times[:-1], times[1:], strict=True)}
+        phases = {name: round((b-a)/1e6, 6) for name, a, b in zip(STEPS, times[:-1], times[1:])}
         values.append(dict(phases, ttfb=round((times[-1]-times[1])/1e6, 6),
                            scheduled=round((times[-1]-due)/1e6, 6)))
     return dict(exit=protocol, usage=usage, values=values)
