@@ -22,3 +22,21 @@ for setup. A stalled or closed carrier can affect multiple streams, so
 compare long downloads, network loss and tail latency before adopting it.
 This profile is specific to Xray clients. Do not import it as a Clash or
 Shadowrocket subscription. See [test methodology](../../tests/rewrite/benchmark_edge.md).
+
+## Mihomo fixed exits
+
+The Rust panel accepts the optional boolean `clash_fixed_ws_early_data`
+in its settings. It defaults to false. When true, newly rendered Clash
+profiles add `max-early-data: 2048` and
+`early-data-header-name: Sec-WebSocket-Protocol` only to the WebSocket
+leg of fixed VLESS exits. The Hysteria2 preference, destination, node
+names and user permissions stay unchanged. No changes are needed to the
+Shadowrocket or generic subscription.
+
+Validate the complete TLS termination path before enabling this setting.
+The WebSocket upgrade header can carry the first protocol bytes, including
+authentication data. Use only with trusted intermediaries that forward this
+header unchanged and exclude it from logs. Clients or intermediaries without
+support can fail to connect. To roll back, remove the key or set it to false,
+reload panel settings and refresh the client subscription. The test runner
+uses only synthetic profiles. See [Mihomo comparisons](../../tests/rewrite/benchmark_edge.md).

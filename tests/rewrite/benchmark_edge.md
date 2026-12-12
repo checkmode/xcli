@@ -58,3 +58,19 @@ inbound tag, user and TCP routing rule. The default route rejects traffic.
 Never compare the earlier default loopback MTU and hard CPU quota runs
 directly to these results. Pair on the same host, transport, payload and
 RTT. Use first_ms separately from new_ms to expose cold carrier startup.
+
+## Mihomo WebSocket and Hysteria2
+
+Set `BENCH_MIHOMO` to an absolute executable path accessible to nobody
+outside /tmp and /home. Run `sh tests/rewrite/benchmark_edge.sh mihomo`
+or `sh tests/rewrite/benchmark_edge.sh mihomo-weak`. Each command runs three
+four-worker WebSocket pairs in off/on, on/off, off/on order, followed by
+a Hysteria2 control. The weak mode applies 0.25% loss per direction.
+Only compare pairs from the same client. The Mihomo timing includes a
+local SOCKS handshake. The fixture uses the local ephemeral CA certificate,
+checks the normal server certificate and verifies initial payloads of
+512, 2048, 8192 and 65536 bytes before bulk transfers.
+
+The WebSocket candidate matches the optional fixed-exit fields in the
+Clash renderer. Use the original client mode for Xray Mux tests. Mux and
+early data are independent mechanisms and these trials never combine them.

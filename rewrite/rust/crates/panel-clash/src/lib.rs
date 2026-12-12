@@ -246,6 +246,7 @@ fn build_with_outbound(
     let fixed_names = residential::names(settings).map_err(|_| invalid())?;
     let mut countries: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut protocol_groups = Vec::new();
+    let early_data = flag(settings, "clash_fixed_ws_early_data", false)?;
     for exit in exits {
         let dynamic = flag(exit, "dynamic", false)?;
         if dynamic && !dynamic_enabled {
@@ -258,6 +259,17 @@ fn build_with_outbound(
         } else {
             fixed_names.get(tag).ok_or_else(invalid)?.clone()
         };
+        let exit_path = field(exit, "ws_path")?;
+        let exit_ws = |label: &str| {
+            let mut proxy = websocket(label, address, public_port, &user.uuid, domain, exit_path, false);
+            // Only opt in on managed fixed exits. Independent nodes may use
+            // different WebSocket implementations or header policies.
+            if early_data && !dynamic {
+                proxy["ws-opts"]["max-early-data"] = json!(2048);
+                proxy["ws-opts"]["early-data-header-name"] = json!("Sec-WebSocket-Protocol");
+            }
+            proxy
+        };
         if flag(exit, "hysteria2", false)? {
             let hy2 = format!("{name} · Hysteria2");
             let https = format!("{name} · HTTPS");
@@ -266,19 +278,7 @@ fn build_with_outbound(
                 &mut names,
                 json!({"name":hy2,"type":"hysteria2","server":address,"port":hy2_port,"password":format!("{}.{tag}-hy2",user.uuid),"sni":domain,"skip-cert-verify":false,"udp":false}),
             )?;
-            add(
-                &mut proxies,
-                &mut names,
-                websocket(
-                    &https,
-                    address,
-                    public_port,
-                    &user.uuid,
-                    domain,
-                    field(exit, "ws_path")?,
-                    false,
-                ),
-            )?;
+            add(&mut proxies, &mut names, exit_ws(&https))?;
             names.truncate(names.len() - 2);
             names.push(json!(name));
             if dynamic {
@@ -289,19 +289,7 @@ fn build_with_outbound(
                     "expected-status":"204","lazy":false,"hidden":true}));
             }
         } else {
-            add(
-                &mut proxies,
-                &mut names,
-                websocket(
-                    &name,
-                    address,
-                    public_port,
-                    &user.uuid,
-                    domain,
-                    field(exit, "ws_path")?,
-                    false,
-                ),
-            )?;
+            add(&mut proxies, &mut names, exit_ws(&name))?;
         }
         let nodes = countries
             .entry(field(exit, "country")?.to_owned())

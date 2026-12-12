@@ -409,3 +409,30 @@ fn per_user_easelian_opt_out_retargets_rules_and_dns() {
         .iter().all(|server| server.as_str().unwrap().ends_with("#PROXY")));
     assert_eq!(full["proxies"], limited["proxies"]);
 }
+
+#[test]
+fn early_data_is_opt_in_and_scoped_to_fixed_websockets() {
+    for base in ["standard", "independent"] {
+        for dual in [true, false] {
+            let policy = json!({"base":base,"ai_outbound":"proxy","rules":"","managed":true});
+            let mut input = settings();
+            input["residential_exits"][0]["hysteria2"] = json!(dual);
+            let render = |s: &Value| build(s, &user(), &[], true, &policy);
+            let mut expected = render(&input).unwrap();
+            input["clash_fixed_ws_early_data"] = json!(false);
+            assert_eq!(render(&input).unwrap(), expected);
+            let opts = &mut expected["proxies"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|p| p["ws-opts"]["path"] == "/connect/test/residential-41")
+                .unwrap()["ws-opts"];
+            opts["max-early-data"] = json!(2048);
+            opts["early-data-header-name"] = json!("Sec-WebSocket-Protocol");
+            input["clash_fixed_ws_early_data"] = json!(true);
+            assert_eq!(render(&input).unwrap(), expected);
+            input["clash_fixed_ws_early_data"] = json!("true");
+            assert!(render(&input).is_err());
+        }
+    }
+}

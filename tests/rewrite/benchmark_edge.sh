@@ -3,6 +3,7 @@
 # namespace. Only its isolated loopback is shaped. The workload runs as nobody.
 set -eu
 cd "$(dirname "$0")"
+mihomo=
 run_case() {
         streams=$1 layer=$2 mux=$3 loss=$4 soak=$5
         systemd-run --quiet --wait --collect --pipe \
@@ -21,9 +22,9 @@ run_case() {
                 tc filter add dev lo parent 1: protocol ip prio 2 u32 match ip sport 19443 0xffff flowid 1:2
                 exec setpriv --reuid=nobody --regid=nogroup --clear-groups \
                     env BENCH_EDGE=1 BENCH_PROFILE=1 XRAY="$1" BENCH_STREAMS="$2" BENCH_LAYER="$3" \
-                    BENCH_WS_MUX="$4" BENCH_SOAK_SECONDS="$6" \
+                    BENCH_WS_MUX="$4" BENCH_SOAK_SECONDS="$6" BENCH_MIHOMO="$7" BENCH_EARLY="$8" \
                     python3 -Bu benchmark_forward.py
-            ' sh "${XRAY:-/usr/local/lib/xcli/xray}" "$streams" "$layer" "$mux" "$loss" "$soak"
+            ' sh "${XRAY:-/usr/local/lib/xcli/xray}" "$streams" "$layer" "$mux" "$loss" "$soak" "$mihomo" "${6:-0}"
 }
 case "${1:-baseline}" in
     baseline)
@@ -42,7 +43,15 @@ case "${1:-baseline}" in
         for mux in $order; do
             run_case 4 websocket "$mux" "$loss" 0
         done ;;
+    mihomo|mihomo-weak)
+        mihomo=${BENCH_MIHOMO:?pass an absolute path to the Mihomo binary}
+        loss=0%
+        if [ "$1" = mihomo-weak ]; then loss=0.25%; fi
+        for early in 0 1 1 0 0 1; do
+            run_case 4 websocket 0 "$loss" 0 "$early"
+        done
+        run_case 4 hysteria 0 "$loss" 0 ;;
     soak-base) run_case 4 websocket 0 0% 1800 ;;
     soak-mux) run_case 4 websocket 4 0% 1800 ;;
-    *) echo "usage: $0 [baseline|mux|weak|soak-base|soak-mux]" >&2; exit 2 ;;
+    *) echo "usage: $0 [baseline|mux|weak|mihomo|mihomo-weak|soak-base|soak-mux]" >&2; exit 2 ;;
 esac

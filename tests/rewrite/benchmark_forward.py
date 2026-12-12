@@ -10,6 +10,8 @@ Offsets are from fixture readiness, not from process creation.
 Set BENCH_PROFILE=1 for a single JSON report using direct Reality or
 authenticated SOCKS via WebSocket/Hysteria2 (BENCH_LAYER=hysteria).
 BENCH_BRUTAL_MBPS defaults to 60 for profile Hysteria2, 0 selects BBR.
+BENCH_MIHOMO selects a Mihomo binary for WebSocket/Hysteria profiles.
+BENCH_EARLY=1 tests WebSocket early data with Mihomo.
 BENCH_WS_MUX=4 enables an experimental Xray client with four streams per
 WebSocket carrier in profile mode. The default is 0 (no multiplexing).
 BENCH_SOAK_SECONDS adds a persistent echo and recurring short connections.
@@ -34,6 +36,12 @@ PROFILE = os.getenv("BENCH_PROFILE") == "1"
 MUX = int(os.getenv("BENCH_WS_MUX", "0"))
 if MUX not in (0, 4) or MUX and not (PROFILE and LAYER == "websocket"):
     raise ValueError("BENCH_WS_MUX=4 requires a WebSocket profile")
+MIHOMO = os.getenv("BENCH_MIHOMO")
+EARLY = os.getenv("BENCH_EARLY") == "1"
+if MIHOMO and (not PROFILE or LAYER not in ("websocket", "hysteria") or MUX):
+    raise ValueError("Mihomo requires a WebSocket or Hysteria profile without Xray mux")
+if EARLY and not (MIHOMO and LAYER == "websocket"):
+    raise ValueError("BENCH_EARLY requires a Mihomo WebSocket profile")
 SOAK = int(os.getenv("BENCH_SOAK_SECONDS", "0"))
 if not 0 <= SOAK <= 3600 or SOAK and not PROFILE:
     raise ValueError("BENCH_SOAK_SECONDS requires profile mode and 0..3600 seconds")
@@ -238,6 +246,8 @@ def measure(connect, core, nginx):
     report = dict(
         layer=LAYER,
         ws_mux=MUX,
+        client="mihomo" if MIHOMO else "xray",
+        early=EARLY,
         streams=PARALLEL,
         exit="direct" if DIRECT else "socks-auth",
         brutal_mbps=RATE if LAYER == "hysteria" else None,
@@ -245,6 +255,12 @@ def measure(connect, core, nginx):
     )
     with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
         report["new_ms"] = percentiles(list(pool.map(first, range(100))))
+        if MIHOMO:
+            # Include frames on both sides of the WebSocket early-data limit.
+            for length in (512, 2048, 8192, 65536):
+                with connect() as sock:
+                    sock.sendall(b"e" + CHUNK[:length])
+                    assert receive(sock, length) == CHUNK[:length]
         with connect() as s:
             s.sendall(b"eX")
             assert receive(s, 1) == b"X"
@@ -289,6 +305,57 @@ def measure(connect, core, nginx):
         if SOAK:
             report["soak"] = soak(connect, pool, first, processes)
         print(json.dumps(report), flush=True)
+
+
+def mihomo_profile(local, front, ws, client_id):
+    proxy = {"name": "fixture", "server": HOST, "udp": False, "skip-cert-verify": False}
+    if LAYER == "websocket":
+        opts = {"path": "/bench", "headers": {"Host": "localhost"}}
+        if EARLY:
+            opts.update(
+                {
+                    "max-early-data": 2048,
+                    "early-data-header-name": "Sec-WebSocket-Protocol",
+                }
+            )
+        proxy.update(
+            {
+                "type": "vless",
+                "port": front,
+                "uuid": client_id,
+                "tls": True,
+                "servername": "localhost",
+                "client-fingerprint": "chrome",
+                "network": "ws",
+                "ws-opts": opts,
+            }
+        )
+    else:
+        proxy.update(
+            {"type": "hysteria2", "port": ws, "password": client_id, "sni": "localhost"}
+        )
+    return {
+        "socks-port": local,
+        "allow-lan": False,
+        "mode": "rule",
+        "log-level": "error",
+        "proxies": [proxy],
+        "rules": ["MATCH,fixture"],
+    }
+
+
+def mihomo_connect(sock):
+    try:
+        sock.sendall(bytes([5, 1, 0]))
+        assert receive(sock, 2) == bytes([5, 0])
+        sock.sendall(bytes([5, 1, 0, 1, 192, 0, 2, 1, 1, 187]))
+        reply = receive(sock, 4)
+        assert reply[:3] == bytes([5, 0, 0])
+        receive(sock, {1: 4, 4: 16}[reply[3]] + 2)
+        return sock
+    except BaseException:
+        sock.close()
+        raise
 
 
 def run():
@@ -520,6 +587,8 @@ def run():
                     )
                 ]
             )
+        if MIHOMO:
+            client = mihomo_profile(local, front, ws, client_id)
         for name, config in [("server", server), ("client", client)]:
             Path(name + ".json").write_text(json.dumps(config))
         env = dict(os.environ, SSL_CERT_FILE=root + "/cert.pem", GOMAXPROCS="2")
@@ -529,7 +598,12 @@ def run():
                 server_proc = stack.enter_context(
                     process([XRAY, "run", "-c", "server.json"], env)
                 )
-                stack.enter_context(process([XRAY, "run", "-c", "client.json"], env))
+                command = (
+                    [MIHOMO, "-d", root, "-f", root + "/client.json"]
+                    if MIHOMO
+                    else [XRAY, "run", "-c", "client.json"]
+                )
+                stack.enter_context(process(command, env))
                 return server_proc
 
             if COLD != "target-first":
@@ -609,7 +683,8 @@ http {{
                 ) as nginx:
 
                     def connect():
-                        return socket.create_connection((HOST, local), timeout=10)
+                        sock = socket.create_connection((HOST, local), timeout=10)
+                        return mihomo_connect(sock) if MIHOMO else sock
 
                     if COLD:
                         if COLD == "target-first":
