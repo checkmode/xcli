@@ -108,3 +108,75 @@ class MuxClient(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn(b"synthetic", result.stderr)
             self.assertEqual(dest.read_bytes(), saved)
+
+    def test_interactive_preserves_default_and_uses_same_exit(self):
+        source = fixture()
+        del source["routing"]
+        source["inbounds"][0]["settings"].update(
+            auth="password", accounts=[{"user": "fixture", "pass": "local"}]
+        )
+        result = ws_mux.interactive(source, 1081)
+        original, extra = result["inbounds"]
+        self.assertEqual(original, source["inbounds"][0])
+        self.assertEqual(extra, dict(original, port=1081, tag="interactive-in"))
+        default, short = result["outbounds"]
+        self.assertEqual(default, source["outbounds"][0])
+        self.assertEqual(
+            short,
+            dict(default, tag="interactive-out", mux=dict(enabled=True, concurrency=1)),
+        )
+        self.assertEqual(
+            result["routing"]["rules"],
+            [
+                dict(
+                    type="field",
+                    inboundTag=[extra["tag"]],
+                    network="tcp",
+                    outboundTag=short["tag"],
+                )
+            ],
+        )
+        self.assertNotIn("routing", source)
+        self.assertEqual(len(source["inbounds"]), 1)
+        self.assertEqual(len(source["outbounds"]), 1)
+
+    def test_interactive_refuses_ambiguous_routes_and_ports(self):
+        source = fixture()
+        with self.assertRaises(ValueError):
+            ws_mux.interactive(source, 1081)
+        del source["routing"]
+        for port in (0, -1, True, "1081", 1080, 65536):
+            with self.assertRaises(ValueError):
+                ws_mux.interactive(source, port)
+        for key, value in [
+            ("inbounds", dict(tag="interactive-in")),
+            ("inbounds", dict(port="1080-1090")),
+            ("outbounds", dict(tag="interactive-out")),
+            ("outbounds", dict(proxySettings=dict(tag="chain"))),
+        ]:
+            data = fixture()
+            del data["routing"]
+            data[key][0].update(value)
+            with self.assertRaises(ValueError):
+                ws_mux.interactive(data, 1081)
+
+    def test_separate_port_cli(self):
+        with tempfile.TemporaryDirectory() as root:
+            source, dest = Path(root) / "source.json", Path(root) / "candidate.json"
+            data = fixture()
+            del data["routing"]
+            source.write_text(json.dumps(data))
+            command = [
+                sys.executable,
+                str(CLIENT / "ws_mux.py"),
+                str(source),
+                str(dest),
+                "--interactive-port",
+                "1081",
+            ]
+            conflict = subprocess.run(command + ["--concurrency", "2"], capture_output=True)
+            self.assertNotEqual(conflict.returncode, 0)
+            self.assertFalse(dest.exists())
+            subprocess.run(command, check=True)
+            self.assertEqual(dest.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(dest.read_text()), ws_mux.interactive(data, 1081))

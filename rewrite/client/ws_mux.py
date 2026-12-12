@@ -42,11 +42,57 @@ def enable(config, concurrency=1):
     return result
 
 
+def interactive(config, port):
+    """Keep the default path intact and opt a second loopback port into reuse."""
+    candidate = enable(config, 1)
+    inbound = candidate["inbounds"][0]
+    outbound = candidate["outbounds"][0]
+    if (
+        type(port) is not int
+        or not 1 <= port <= 65535
+        or type(inbound.get("port")) is not int
+        or not 1 <= inbound["port"] <= 65535
+        or inbound["port"] == port
+        or "allocate" in inbound
+        or "routing" in config
+        or "reverse" in config
+        or "api" in config
+        or "proxySettings" in outbound
+        or inbound.get("settings", {}).get("followRedirect")
+        or outbound["streamSettings"].get("sockopt", {}).get("dialerProxy")
+        or inbound.get("tag") == "interactive-in"
+        or outbound.get("tag") == "interactive-out"
+    ):
+        raise ValueError("requires a distinct port and a single unrouted path")
+    inbound.update(tag="interactive-in", port=port)
+    outbound.update(tag="interactive-out")
+    result = copy.deepcopy(config)
+    result["inbounds"].append(inbound)
+    result["outbounds"].append(outbound)
+    result["routing"] = dict(
+        rules=[
+            dict(
+                type="field",
+                inboundTag=["interactive-in"],
+                network="tcp",
+                outboundTag="interactive-out",
+            )
+        ]
+    )
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("destination", type=Path)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--interactive-port",
+        type=int,
+        help="add a separate loopback port for idle reuse, keeping the original port",
+    )
+    mode.add_argument(
         "--concurrency",
         type=int,
         choices=(1, 2, 4),
@@ -55,16 +101,19 @@ def main():
     )
     args = parser.parse_args()
     try:
+        source = json.loads(args.source.read_text(encoding="utf-8"))
         payload = json.dumps(
-            enable(
-                json.loads(args.source.read_text(encoding="utf-8")), args.concurrency
-            ),
+            interactive(source, args.interactive_port)
+            if args.interactive_port is not None
+            else enable(source, args.concurrency),
             allow_nan=False,
             indent=2,
         )
     except (ValueError, TypeError, AttributeError, KeyError, OSError):
         parser.error(
-            "expected a dedicated loopback TCP Xray client with one TLS VLESS WebSocket outbound and no mux policy"
+            "expected a dedicated loopback TCP Xray client with one TLS VLESS "
+            "WebSocket outbound and no mux policy. A separate port requires "
+            "an unrouted profile"
         )
     try:
         with open(

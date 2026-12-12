@@ -16,7 +16,7 @@ xray run -test -config client-mux.json
 
 The output is a new private file. It contains the same account material as
 the input. Keep both outside version control. The tool makes no network
-requests, does not start services and refuses existing output files. Only
+requests, does not start services and refuses existing output files. With the default command only
 the outbound mux setting changes. Existing mux policies, multiple upstreams,
 UDP, Reality and Vision are unsupported. Use the original client file to
 roll back. No subscription or server changes are required.
@@ -30,6 +30,32 @@ replays lost writes. Compare long downloads, network loss and tail latency
 before adopting it.
 This profile is specific to Xray clients. Do not import it as a Clash or
 Shadowrocket subscription. See [test methodology](../../tests/rewrite/benchmark_edge.md).
+
+## Separate loopback port for short requests
+
+When one client handles both workloads, keep the existing port for uploads,
+downloads and unknown traffic. For an otherwise unrouted profile, create
+a second port for applications that explicitly opt into idle reuse.
+
+```sh
+python3 rewrite/client/ws_mux.py client.json client-split.json --interactive-port 1081
+xray run -test -config client-split.json
+```
+
+Choose an unused local port. The output retains the first inbound and
+default outbound, copies the inbound authentication and TLS settings, and
+routes TCP from the second loopback port to a copy of the same fixed exit
+with concurrency 1. Point only short-request applications at the new port.
+For example, a TCP-only SOCKS client can use 1081 for API requests and
+keep its existing port for file transfers. A dokodemo-door profile keeps
+its original destination on both ports.
+
+This mode has no automatic traffic classification. A large transfer sent
+to the new port still incurs Mux buffering. Existing routing policies,
+chained outbounds, transparent redirection, a second concurrency option
+and port ranges are unsupported. The check cannot reserve a port. Test the
+profile locally before switching applications. Roll back by returning
+applications to the original port and using the original configuration.
 
 ## Mihomo fixed exits
 
