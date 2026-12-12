@@ -77,6 +77,20 @@ if DRAIN and PACED != 60:
 EXIT_EDGE = os.getenv("BENCH_EXIT_EDGE") == "1"
 if EXIT_EDGE and (not PROFILE or LAYER == "reality"):
     raise ValueError("BENCH_EXIT_EDGE needs a fixed exit")
+FAST = os.getenv("BENCH_FAST", "off")
+FAST_CLIENT = os.getenv("BENCH_FAST_CLIENT") == "1"
+if FAST not in ("off", "exit", "access", "both", "fallback") or (
+    FAST_CLIENT and FAST == "off"
+):
+    raise ValueError("invalid Fast Open mode")
+if FAST != "off" and (
+    not EXIT_EDGE
+    or MIHOMO
+    or os.getenv("BENCH_EDGE") != "1"
+    or os.getenv("BENCH_HTTP_EXIT") == "1"
+    or (LAYER != "websocket" and not (LAYER == "hysteria" and FAST == "exit"))
+):
+    raise ValueError("Fast Open tests require an isolated two-leg profile")
 DIRECT = PROFILE and LAYER == "reality"
 HTTP_EXIT = os.getenv("BENCH_HTTP_EXIT") == "1"
 if HTTP_EXIT and (not PROFILE or DIRECT):
@@ -134,6 +148,12 @@ def accept_fixture_connect(s):
 
 
 class ExitServer(socketserver.ThreadingTCPServer):
+    def server_activate(self):
+        self.phases = []
+        if FAST in ("exit", "both"):
+            self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_FASTOPEN, 128)
+        super().server_activate()
+
     # Eight simultaneous opens exceed Python 3.14's default queue of five.
     request_queue_size = int(os.getenv("BENCH_EXIT_BACKLOG", "128"))
     if request_queue_size not in (5, 128):
@@ -151,16 +171,28 @@ class Target(socketserver.BaseRequestHandler):
             methods = receive(s, n)
             method = 2 if PROFILE else 0
             assert version == 5 and method in methods
+            if FAST != "off":
+                method_at = time.monotonic()
             s.sendall(bytes([5, method]))
             if PROFILE:
                 assert receive(s, 2) == bytes([1, 7])
                 assert receive(s, 7) == b"fixture"
                 assert receive(s, 1) == bytes([5])
                 assert receive(s, 5) == b"local"
+                if FAST != "off":
+                    auth_at = time.monotonic()
                 s.sendall(bytes([1, 0]))
             assert receive(s, 10) == bytes([5, 1, 0, 1, 192, 0, 2, 1, 1, 187])
+            if FAST != "off":
+                connect_at = time.monotonic()
             s.sendall(bytes([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]))
         op = s.recv(1)
+        if FAST != "off" and op == b"e" and len(self.server.phases) < 101:
+            self.server.phases.append((
+                (auth_at - method_at) * 1000,
+                (connect_at - auth_at) * 1000,
+                (time.monotonic() - connect_at) * 1000,
+            ))
         if op == b"d":
             s.sendall(BLOCKS)
         elif op == b"u":
@@ -352,8 +384,20 @@ def burst(connect, processes):
     print(json.dumps(report), flush=True)
 
 
-def measure(connect, core, nginx, client_proc, bulk_connect):
+def fast_counts():
+    lines = Path("/proc/net/netstat").read_text().splitlines()
+    headers, values = [line.split() for line in lines if line.startswith("TcpExt:")]
+    return {
+        key: int(value)
+        for key, value in zip(headers, values)
+        if key.startswith("TCPFastOpen")
+    }
+
+
+def measure(connect, core, nginx, client_proc, bulk_connect, target):
     start_throttles = throttles()
+    if FAST != "off":
+        initial = fast_counts()
 
     def first(_):
         start = time.perf_counter()
@@ -391,6 +435,25 @@ def measure(connect, core, nginx, client_proc, bulk_connect):
     ):
         mixed = []
         report["new_ms"] = percentiles(list(pool.map(first, range(100))))
+        if FAST != "off":
+            if len(target.phases) != 101:
+                raise RuntimeError("incorrect SOCKS handshake count")
+            report["exit_phases_ms"] = {
+                key: percentiles(values)
+                for key, values in zip(
+                    ("method_to_auth", "auth_to_connect", "connect_to_data"),
+                    zip(*target.phases),
+                )
+            }
+            now = fast_counts()
+            report["fast_leg"] = FAST
+            report["fast_client"] = FAST_CLIENT
+            report["fast_counts"] = {k: now[k] - initial[k] for k in now}
+            active = report["fast_counts"]["TCPFastOpenActive"]
+            passive = report["fast_counts"]["TCPFastOpenPassive"]
+            expected = FAST_CLIENT and FAST != "fallback"
+            if active != passive or (active > 0) != expected:
+                raise RuntimeError("unexpected TCP Fast Open negotiation")
         if MIHOMO or os.getenv("BENCH_FRAME_CHECK") == "1":
             # Include frames on both sides of the WebSocket early-data limit.
             for length in (512, 2048, 8192, 65536):
@@ -493,6 +556,8 @@ def measure(connect, core, nginx, client_proc, bulk_connect):
             )
             for key, proc in processes.items()
         }
+        if FAST != "off":
+            report["fast_total"] = {k: v - initial[k] for k, v in fast_counts().items()}
         end_throttles = throttles()
         if start_throttles is not None and end_throttles is not None:
             report["throttles"] = end_throttles - start_throttles
@@ -594,6 +659,9 @@ class Carrier(socketserver.BaseRequestHandler):
 
 
 def interrupt_carrier(connect, bridge, bulk_connect):
+    if FAST != "off":
+        initial = fast_counts()
+
     def exchange(sock, seq, first=False):
         payload = seq.to_bytes(8, "big")
         sock.sendall((b"e" if first else b"") + payload)
@@ -649,6 +717,11 @@ def interrupt_carrier(connect, bridge, bulk_connect):
                     interrupted=lost,
                     healthy_after_loss=4 - lost,
                     early=EARLY,
+                    fast_client=FAST_CLIENT,
+                    fast_active=(
+                        fast_counts()["TCPFastOpenActive"] - initial["TCPFastOpenActive"]
+                        if FAST != "off" else None
+                    ),
                     verified_new=len(times),
                     first_new_ms=round(times[0], 3),
                     fault_to_verified_ms=round(recovered, 3),
@@ -665,7 +738,8 @@ def run():
     if not os.getuid():
         raise RuntimeError("run as unprivileged user")
     with tempfile.TemporaryDirectory() as root, ExitServer(
-        (HOST, 19444 if EXIT_EDGE else 0), Target
+        # Separate destinations keep the two legs' TCP metrics independent.
+        ("127.0.0.2" if FAST != "off" else HOST, 19444 if EXIT_EDGE else 0), Target
     ) as target:
         os.chdir(root)
         threading.Thread(target=target.serve_forever, daemon=True).start()
@@ -733,7 +807,9 @@ def run():
                 dict(
                     protocol="http" if HTTP_EXIT else "socks",
                     settings=dict(
-                        servers=[dict(address=HOST, port=target.server_address[1])]
+                        servers=[
+                            dict(address=target.server_address[0], port=target.server_address[1])
+                        ]
                     ),
                 )
             ],
@@ -882,6 +958,8 @@ def run():
                     finalmask=dict(quicParams=dict(congestion="bbr")),
                 ),
             )
+        if FAST_CLIENT and FAST in ("access", "both"):
+            client["outbounds"][-1]["streamSettings"]["sockopt"] = dict(tcpFastOpen=True)
         if PROFILE and not DIRECT:
             # Do not let the default route hide loss of inbound or user context.
             server["inbounds"][0]["tag"] = "fixed-in"
@@ -898,6 +976,14 @@ def run():
                     )
                 ]
             )
+        if FAST_CLIENT and FAST in ("exit", "both", "fallback"):
+            import importlib.util
+
+            module = Path(__file__).resolve().parents[2] / "rewrite/deploy/fast_open.py"
+            spec = importlib.util.spec_from_file_location("fast_open", module)
+            fast_open = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(fast_open)
+            server = fast_open.candidate(server, "fixed-out")
         if MIHOMO:
             client = mihomo_profile(local, front, ws, client_id)
         for name, config in [("server", server), ("client", client)]:
@@ -990,7 +1076,7 @@ error_log stderr error;
 events {{ worker_connections 512; }}
 stream {{
  map $ssl_preread_server_name $backend {{ localhost 127.0.0.1:{ws if LAYER=="reality" else tls}; default 127.0.0.1:9; }}
- server {{ listen 127.0.0.1:{front}; ssl_preread on; {tcp} proxy_pass $backend; proxy_protocol on; }}
+ server {{ listen 127.0.0.1:{front}{" fastopen=128" if FAST in ("access", "both") else ""}; ssl_preread on; {tcp} proxy_pass $backend; proxy_protocol on; }}
 }}
 http {{
  access_log off;
@@ -1087,6 +1173,7 @@ http {{
                             nginx,
                             client_proc,
                             bulk_connect if MIXED else connect,
+                            target,
                         )
                         continue
                     times = []

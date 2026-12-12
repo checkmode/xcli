@@ -247,8 +247,8 @@ python3 tests/rewrite/run_edge_remote.py lab-host cold-split > cold-split.jsonl
 python3 tests/rewrite/run_edge_remote.py lab-host cold-fault > cold-fault.jsonl
 ```
 
-The local runner sends only the shell runner, Python fixture and client
-helper over SSH. It uses a fresh temporary directory and removes it on
+The local runner sends only the shell runner, Python fixture and the
+client and fixed-exit helpers over SSH. It uses a fresh temporary directory and removes it on
 normal completion. It does not transfer a checkout or account data.
 Inspect the exit code and retain stderr separately. A lost SSH connection
 does not establish whether a transient unit finished. The same modes also
@@ -279,3 +279,69 @@ python3 tests/rewrite/check_mixed.py --early-long off.jsonl on.jsonl
 
 The reported P95 comparison is over 2880 warm short requests per profile.
 Inspect the first exchange and separate cold burst trials for setup cost.
+
+## TCP Fast Open on separate legs
+
+Run only in the isolated Linux runner. The systemd unit must have a
+different network namespace from its caller and only a loopback interface.
+The Fast Open modes set the
+[client and listener bits](https://docs.kernel.org/networking/ip-sysctl.html#tcp-variables)
+inside this namespace.
+The host sysctl and live listeners are not modified. The client-facing
+listener uses 127.0.0.1 and the authenticated SOCKS fixture uses 127.0.0.2
+so the two destinations cannot share a cached Fast Open cookie. All pairs
+use 40 ms access RTT and 20 ms exit RTT, backlog 128 and zero added loss.
+
+```sh
+python3 tests/rewrite/run_edge_remote.py lab-host fast-exit > exit.jsonl
+python3 tests/rewrite/run_edge_remote.py lab-host fast-hy2 > hy2.jsonl
+python3 tests/rewrite/run_edge_remote.py lab-host fast-fallback > fallback.jsonl
+python3 tests/rewrite/run_edge_remote.py lab-host fast-access > access.jsonl
+python3 tests/rewrite/run_edge_remote.py lab-host fast-both > both.jsonl
+python3 tests/rewrite/run_edge_remote.py lab-host fast-stack > stack.jsonl
+python3 tests/rewrite/run_edge_remote.py lab-host fast-fault > fault.jsonl
+python3 tests/rewrite/run_edge_remote.py lab-host fast-base > base.jsonl
+python3 tests/rewrite/run_edge_remote.py lab-host fast-soak > soak.jsonl
+python3 tests/rewrite/check_mixed.py --fast-long base.jsonl soak.jsonl
+```
+
+The first six commands each compare the dialing socket option off/on,
+on/off and off/on with listeners held constant. The first connection
+primes kernel state. Check the 100 new requests separately from this
+cold sample. Require three pairs, confirmed active and passive kernel
+counts, zero throttles and exit status zero. With a single supporting
+leg expect 100 successful opens on each side when enabled, 200 with both
+legs and zero for disabled or unsupported cases. The method-to-auth,
+auth-to-CONNECT and CONNECT-to-first-data intervals are measured on the
+synthetic exit for the initial and 100 subsequent requests. They include
+scheduling and do not measure the prior TCP setup.
+
+* `fast-exit` uses idle-only WebSocket reuse and tests the fixed SOCKS
+  dial. `fast-hy2` tests the same exit with Hysteria2. `fast-fallback`
+  leaves the SOCKS listener without the Fast Open option.
+* `fast-access` and `fast-both` use ordinary WebSocket with no Mux.
+  `fast-stack` also enables WebSocket early data in both arms.
+* `fast-fault` cuts either an interactive or ordinary carrier with exit
+  Fast Open disabled then enabled. Verify three survivors and ten new
+  exchanges for each of four cases.
+* `fast-base` and `fast-soak` differ only in the SOCKS outbound option.
+  Both use the split profile without early data. The 30-minute check
+  requires 5862 successful active and passive opens on the enabled arm
+  after priming. This includes 100 new requests, a reusable echo, the
+  sentinel and 360 batches of eight short requests plus eight transfers.
+
+These trials do not test a real provider, middlebox packet loss, or TCP
+Fast Open support beyond the local kernel. Verify support separately
+before considering an opt-in. The per-tag helper creates a new private
+file. It never replaces a live file or reloads Xray.
+
+```sh
+python3 rewrite/deploy/fast_open.py core.json candidate.json --tag fixed-out
+xray run -test -config candidate.json
+```
+
+Use an existing unique fixed SOCKS outbound tag. Keep both files private
+and outside version control. The candidate is a snapshot. Subsequent
+changes to managed outbounds can replace its socket settings. Check the
+rendered file after edits. Keep the original file for rollback. This
+option is experimental and not part of any automatic installation.

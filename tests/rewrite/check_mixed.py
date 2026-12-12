@@ -6,10 +6,41 @@ from pathlib import Path
 from statistics import median
 
 
-def complete(rows, order, batches, *, early_pair=False):
+def check_fast_open(results):
+    for index, row in enumerate(results):
+        if (
+            row["fast_leg"] != "exit"
+            or row["fast_client"] is not bool(index)
+            or row["exit"] != "socks-auth"
+            or row["early"] is not False
+            or row["edge_loss"] != "0%"
+        ):
+            raise ValueError("expected isolated SOCKS Fast Open off then on")
+        # The first request primes the cookie. Then 100 setup probes, one
+        # echo, one sentinel and 360 batches of eight probes + eight transfers.
+        for field, count in (("fast_counts", 100), ("fast_total", 5862)):
+            stats = row[field]
+            expected = count if index else 0
+            if (
+                stats["TCPFastOpenActive"] != expected
+                or stats["TCPFastOpenPassive"] != expected
+                or stats["TCPFastOpenActiveFail"]
+                or stats["TCPFastOpenPassiveFail"]
+                or stats["TCPFastOpenListenOverflow"]
+            ):
+                raise ValueError("unexpected Fast Open negotiation totals")
+
+
+def complete(rows, order, batches, *, early_pair=False, fast_pair=False):
     results = [r for r in rows if "phase" not in r]
     if [r["ws_mux"] for r in results] != order:
         raise ValueError("missing, extra or out-of-order trial")
+    if fast_pair:
+        if early_pair or order != [1, 1] or batches != 360:
+            raise ValueError("Fast Open requires a matched idle-reuse soak pair")
+        check_fast_open(results)
+    elif any(r.get("fast_leg", "off") != "off" for r in results):
+        raise ValueError("unexpected Fast Open test")
     if early_pair:
         if (
             order != [1, 1]
@@ -97,6 +128,7 @@ def main():
     mode.add_argument("--long", action="store_true")
     mode.add_argument("--tail", action="store_true")
     mode.add_argument("--early-long", action="store_true")
+    mode.add_argument("--fast-long", action="store_true")
     args = parser.parse_args()
     try:
         rows = [
@@ -104,7 +136,9 @@ def main():
             for path in args.files
             for line in path.read_text().splitlines()
         ]
-        if args.early_long:
+        if args.fast_long:
+            trials = complete(rows, [1, 1], 360, fast_pair=True)
+        elif args.early_long:
             trials = complete(rows, [1, 1], 360, early_pair=True)
         elif args.long:
             trials = complete(rows, [0, 1], 360)

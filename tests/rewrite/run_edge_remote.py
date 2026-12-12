@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FILES = (
     "tests/rewrite/benchmark_edge.sh",
     "tests/rewrite/benchmark_forward.py",
-    "rewrite/client/ws_mux.py",
+    "rewrite/client/ws_mux.py", "rewrite/deploy/fast_open.py",
 )
 
 # Keep paths and contents on stdin. No remote checkout or account data needed.

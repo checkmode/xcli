@@ -13,6 +13,8 @@ mixed=0
 burst=0
 gate=0
 frames=0
+fast=off
+fast_client=0
 cut_bulk=0
 run_case() {
         streams=$1 layer=$2 mux=$3 loss=$4 soak=$5
@@ -22,6 +24,8 @@ run_case() {
             --setenv="BENCH_LAYER=$layer" --setenv="BENCH_STREAMS=$streams" \
             --setenv="BENCH_LOSS=$loss" --setenv="BENCH_WS_MUX=$mux" \
             --setenv="BENCH_SOAK_SECONDS=$soak" --setenv="BENCH_MIHOMO=$mihomo" \
+            --setenv="BENCH_FAST=$fast" --setenv="BENCH_FAST_CLIENT=$fast_client" \
+            --setenv="BENCH_PARENT_NET=$(readlink /proc/self/ns/net)" \
             --setenv="BENCH_FRAME_CHECK=$frames" \
             --setenv="BENCH_EARLY=${6:-0}" --setenv="BENCH_CARRIER_LOSS=$fault" \
             --setenv="BENCH_EXIT_EDGE=$exit_edge" --setenv="BENCH_PACED=$paced" \
@@ -36,6 +40,14 @@ run_case() {
             -p CPUWeight=5 -p MemoryMax=512M \
             -p "WorkingDirectory=$PWD" /bin/sh -ec '
                 test "$(ls /sys/class/net)" = lo
+                if [ "$BENCH_FAST" != off ]; then
+                    test -n "$BENCH_PARENT_NET"
+                    unit_net=$(readlink /proc/self/ns/net)
+                    test -n "$unit_net"
+                    test "$unit_net" != "$BENCH_PARENT_NET"
+                    # Only inside the transient network namespace.
+                    echo 3 > /proc/sys/net/ipv4/tcp_fastopen
+                fi
                 ip link set dev lo mtu 1500
                 cat /proc/sys/net/ipv4/tcp_congestion_control >&2
                 tc qdisc add dev lo root handle 1: prio bands 3 priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
@@ -53,6 +65,37 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
+    fast-fault)
+        fast=exit
+        mixed=1
+        exit_edge=1
+        fault=1
+        for fast_client in 0 1; do
+            for cut_bulk in 0 1; do
+                run_case 4 websocket 1 0% 0
+            done
+        done ;;
+    fast-base|fast-soak)
+        fast=exit
+        mixed=1
+        paced=1800
+        exit_edge=1
+        if [ "$1" = fast-soak ]; then fast_client=1; fi
+        run_case 4 websocket 1 0% 0 ;;
+    fast-both|fast-stack|fast-fallback|fast-exit|fast-access|fast-hy2)
+        exit_edge=1
+        fast=${1#fast-}
+        limit=1
+        protocol=websocket
+        ed=0
+        case "$fast" in
+            access|both) limit=0 ;;
+            stack) limit=0; ed=1; fast=both ;;
+            hy2) limit=0; protocol=hysteria; fast=exit ;;
+        esac
+        for fast_client in 0 1 1 0 0 1; do
+            run_case 4 "$protocol" "$limit" 0% 0 "$ed"
+        done ;;
     cold-fault)
         mixed=1
         exit_edge=1
@@ -167,5 +210,5 @@ case "${1:-baseline}" in
     soak-base) run_case 4 websocket 0 0% 1800 ;;
     soak-reuse) run_case 4 websocket 1 0% 1800 ;;
     soak-mux) run_case 4 websocket 4 0% 1800 ;;
-    *) echo "usage: $0 [baseline|cold-ws|cold-split|cold-weak|cold-fault|cold-soak|mux|weak|reuse|reuse-weak|mihomo|mihomo-weak|chain|chain-http|paced|mixed|mixed-weak|mixed-http|burst|burst-gate|burst-pairs|mixed-fault|mixed-base|mixed-reuse|tail-base|tail-reuse|sustained|drain|fault|soak-base|soak-reuse|soak-mux]" >&2; exit 2 ;;
+    *) echo "usage: $0 [baseline|fast-fault|fast-base|fast-soak|fast-exit|fast-access|fast-fallback|fast-both|fast-stack|fast-hy2|cold-ws|cold-split|cold-weak|cold-fault|cold-soak|mux|weak|reuse|reuse-weak|mihomo|mihomo-weak|chain|chain-http|paced|mixed|mixed-weak|mixed-http|burst|burst-gate|burst-pairs|mixed-fault|mixed-base|mixed-reuse|tail-base|tail-reuse|sustained|drain|fault|soak-base|soak-reuse|soak-mux]" >&2; exit 2 ;;
 esac

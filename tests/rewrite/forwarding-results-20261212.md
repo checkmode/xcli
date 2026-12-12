@@ -346,3 +346,81 @@ no measured warm-path benefit. The gain applies to new carriers only.
 These measurements do not cover a header-stripping intermediary, a
 public network or a mobile client. Keep early data off by default.
 Use the original client file to roll back.
+
+## 2026-12-13 TCP Fast Open on the fixed SOCKS leg
+
+The experimental [per-tag helper](../../rewrite/deploy/fast_open.py) opts
+one fixed SOCKS dial into Fast Open in a separate candidate file. Default
+installations and running services are unchanged. This requires a compatible
+upstream and path. No real provider or public route was tested. The access
+listener experiment is confined to the benchmark.
+
+Use the [Fast Open modes](benchmark_edge.md) on Linux. Xray 26.10.21 ran on
+Linux 7.0.0-43-generic with 40 ms simulated access RTT and 20 ms exit RTT.
+A new private namespace per trial isolates TCP state. Distinct loopback
+addresses separate the access and exit destinations. We discarded an
+earlier combined experiment that used one IP, where 201 of 202 connections
+negotiated Fast Open. The distinct-IP rerun produced 200, with two cold
+connections. No production sysctl was changed.
+
+Each pair reports off/on new-request P95 in ms after one initial exchange,
+100 requests with four workers. The order was off/on, on/off, off/on.
+Only the dialer option varied inside a pair. The first two rows use the
+fixed exit helper. The last four establish controls for the mechanism.
+
+| Mode | Pair 1 | Pair 2 | Pair 3 | Successful active opens per enabled run |
+| --- | ---: | ---: | ---: | ---: |
+| WebSocket idle reuse, SOCKS leg | 141.62 / 122.36 | 142.10 / 121.96 | 141.77 / 122.13 | 100 |
+| Hysteria2, SOCKS leg | 142.53 / 122.08 | 142.53 / 122.10 | 141.92 / 122.63 | 100 |
+| Ordinary WebSocket, access only | 264.75 / 264.76 | 265.34 / 265.22 | 265.80 / 265.54 | 100 |
+| Ordinary WebSocket, both legs | 265.60 / 245.35 | 265.57 / 245.54 | 264.96 / 244.98 | 200 |
+| WebSocket early data, both legs | 227.18 / 204.63 | 224.97 / 205.39 | 224.74 / 205.16 | 200 |
+| Idle reuse, unsupported SOCKS listener | 142.21 / 141.78 | 142.07 / 141.71 | 143.92 / 141.93 | 0 |
+
+The exit improvement was 13.60–14.17% with idle reuse and 13.59–14.35%
+with Hysteria2. Access-only negotiation saved at most 0.1% in these
+trials. Both kernel counters matched in each of 36 trials with no active
+or passive failures, listen overflows or CPU throttles. The no-support
+control verified that requests completed without successful Fast Open.
+It does not cover middleboxes that silently drop packets.
+
+In the idle reuse exit trials the median of six run medians for method
+selection to auth, auth to CONNECT, and CONNECT to first application data
+was 20.06, 20.06 and 20.11 ms. These three intervals remained in the
+path. About one exit RTT was saved before these exchanges once kernel
+state was warm. The first connection still took about 267 ms. Short
+WebSocket batch download ratios varied between 0.921 and 1.259, so a
+consistent bandwidth gain is unproven.
+
+Cutting either client port's carrier with the exit option on and off
+interrupted exactly one stream per trial. All three other streams survived
+and ten new requests per case succeeded. The first replacement took
+264.78 / 244.78 ms for the interactive port and 264.29 / 244.40 ms for
+the ordinary port. No interrupted writes were replayed.
+
+### Matched exit Fast Open soak
+
+Using the two-port Xray profile and backlog 128, both runs completed
+1800.061 seconds, 2880 short requests, 361 heartbeats and 1440 MiB per
+direction without observed errors, disconnects, CPU throttles or missed
+slots. Only the outbound Fast Open dial option changed.
+
+| Metric | Off | On |
+| --- | ---: | ---: |
+| First request ms | 267.47 | 267.21 |
+| Mixed P50 / P95 / P99 ms | 142.03 / 142.70 / 143.49 | 121.93 / 122.61 / 123.60 |
+| Heartbeat P95 ms | 61.49 | 61.20 |
+| Median down / up Mbps | 66.67 / 79.36 | 69.47 / 79.37 |
+| CPU seconds, core / Nginx / client | 10.53 / 10.57 / 12.61 | 10.72 / 10.54 / 12.52 |
+| Peak RSS KiB, core / Nginx / client | 37564 / 14056 / 40736 | 37408 / 13924 / 40920 |
+
+The enabled namespace recorded 5862 active and 5862 passive successes,
+matching every eligible dial after the initial exchange. Both failure
+counters and listen overflows were zero. Mixed P95 fell 14.08%. The
+download difference in this pair should be read alongside the short
+batch variability above. The sysctl read back as 1 on the host during
+and after the experiments. No live provider capability was inferred.
+
+Keep the option per tag and off by default. Revert by discarding the
+candidate and retaining the original configuration. Client, subscription,
+DNS and server deployment defaults remain unchanged.

@@ -106,3 +106,29 @@ class MixedResults(unittest.TestCase):
                 complete(pair, [1, 1], 360, early_pair=True)
         with self.assertRaises(ValueError):
             complete([dict(off, ws_mux=0), on], [0, 1], 360)
+
+    def test_fast_open_requires_complete_kernel_counts(self):
+        from check_mixed import check_fast_open
+
+        def counters(n):
+            return dict(
+                TCPFastOpenActive=n,
+                TCPFastOpenPassive=n,
+                TCPFastOpenActiveFail=0,
+                TCPFastOpenPassiveFail=0,
+                TCPFastOpenListenOverflow=0,
+            )
+
+        off = dict(
+            fast_leg="exit", fast_client=False, exit="socks-auth", early=False,
+            edge_loss="0%", fast_counts=counters(0), fast_total=counters(0),
+        )
+        on = dict(off, fast_client=True, fast_counts=counters(100), fast_total=counters(5862))
+        check_fast_open([off, on])
+        for change in (
+            dict(fast_leg="access"), dict(early=True), dict(fast_client=False),
+            dict(fast_counts=counters(0)), dict(fast_total=counters(5861)),
+            dict(fast_total=dict(counters(5862), TCPFastOpenActiveFail=1)),
+        ):
+            with self.assertRaises(ValueError):
+                check_fast_open([off, dict(on, **change)])

@@ -27,7 +27,7 @@ class RemoteRunner(unittest.TestCase):
         self.assertEqual(job["xray"], "/opt/custom/xray")
         self.assertEqual(set(job["files"]), {
             "tests/rewrite/benchmark_edge.sh", "tests/rewrite/benchmark_forward.py",
-            "rewrite/client/ws_mux.py",
+            "rewrite/client/ws_mux.py", "rewrite/deploy/fast_open.py",
         })
 
     def test_rejects_options_and_relative_paths_before_ssh(self):
