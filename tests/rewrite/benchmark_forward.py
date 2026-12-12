@@ -3,6 +3,7 @@
 Run as an unprivileged user on a test host with Xray, nginx stream and openssl.
 Set XRAY to the binary path and BENCH_STREAMS to 1 or 4. No production
 configuration is read. The in-process SOCKS fixture terminates all traffic.
+Set BENCH_LAYER=reality for a loopback Reality client with an ephemeral TLS target.
 Set BENCH_LAYER=stream to vary the outer TCP buffer while holding the
 WebSocket buffer at 16 KiB. The default varies the WebSocket buffer.
 0 KiB means nginx defaults. Speeds are decimal Mbit/s, CPU time is per
@@ -16,8 +17,8 @@ HOST = "127.0.0.1"
 XRAY = os.getenv("XRAY", "/usr/local/lib/xray-gateway/xray")
 CHUNK = bytes(range(256)) * 256
 LAYER = os.getenv("BENCH_LAYER", "websocket")
-if LAYER not in ("websocket", "stream"):
-    raise ValueError("BENCH_LAYER must be websocket or stream")
+if LAYER not in ("websocket", "stream", "reality"):
+    raise ValueError("BENCH_LAYER must be websocket, stream, or reality")
 PARALLEL = int(os.getenv("BENCH_STREAMS", "1"))
 if PARALLEL not in (1, 4):
     raise ValueError("BENCH_STREAMS must be 1 or 4")
@@ -191,6 +192,40 @@ def run():
                 )
             ],
         )
+        if LAYER == "reality":
+            key = subprocess.check_output([XRAY, "x25519"], text=True)
+            parts = [
+                line.split(":", 1)[1].strip()
+                for line in key.splitlines()
+                if ":" in line
+            ]
+            short_id = os.urandom(8).hex()
+            inbound = server["inbounds"][0]
+            outbound = client["outbounds"][0]
+            inbound["settings"]["clients"][0]["flow"] = "xtls-rprx-vision"
+            outbound["settings"]["vnext"][0]["users"][0]["flow"] = "xtls-rprx-vision"
+            inbound["streamSettings"] = dict(
+                network="tcp",
+                security="reality",
+                tcpSettings=dict(acceptProxyProtocol=True),
+                realitySettings=dict(
+                    target=f"{HOST}:{tls}",
+                    serverNames=["localhost"],
+                    privateKey=parts[0],
+                    shortIds=[short_id],
+                    xver=0,
+                ),
+            )
+            outbound["streamSettings"] = dict(
+                network="tcp",
+                security="reality",
+                realitySettings=dict(
+                    serverName="localhost",
+                    fingerprint="chrome",
+                    publicKey=parts[1],
+                    shortId=short_id,
+                ),
+            )
         for name, config in [("server", server), ("client", client)]:
             Path(name + ".json").write_text(json.dumps(config))
         env = dict(os.environ, SSL_CERT_FILE=root + "/cert.pem", GOMAXPROCS="2")
@@ -200,6 +235,8 @@ def run():
             trials = [0, 16, 8, 8, 16, 0, 16, 0, 8, 0, 8, 16]
             if LAYER == "stream":
                 trials = [0, 32, 32, 0, 32, 0, 0, 32]
+            if LAYER == "reality":
+                trials = [0]
             for size in trials:
                 ws_size = 16 if LAYER == "stream" else size
                 extra = (
@@ -220,7 +257,7 @@ pid {root}/nginx.pid;
 error_log stderr error;
 events {{ worker_connections 512; }}
 stream {{
- map $ssl_preread_server_name $backend {{ localhost 127.0.0.1:{tls}; default 127.0.0.1:9; }}
+ map $ssl_preread_server_name $backend {{ localhost 127.0.0.1:{ws if LAYER=="reality" else tls}; default 127.0.0.1:9; }}
  server {{ listen 127.0.0.1:{front}; ssl_preread on; {tcp} proxy_pass $backend; proxy_protocol on; }}
 }}
 http {{
@@ -231,7 +268,9 @@ http {{
  uwsgi_temp_path uwsgi;
  scgi_temp_path scgi;
  server {{
-  listen 127.0.0.1:{tls} ssl proxy_protocol;
+  listen 127.0.0.1:{tls} ssl {"" if LAYER=="reality" else "proxy_protocol"};
+  {"http2 on;" if LAYER=="reality" else ""}
+  ssl_protocols TLSv1.2 TLSv1.3;
   ssl_certificate cert.pem;
   ssl_certificate_key key.pem;
   ssl_session_cache shared:SSL:1m;
