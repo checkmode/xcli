@@ -3,6 +3,8 @@
 Run as an unprivileged user on a test host with Xray, nginx stream and openssl.
 Set XRAY to the binary path and BENCH_STREAMS to 1 or 4. No production
 configuration is read. The in-process SOCKS fixture terminates all traffic.
+Set BENCH_LAYER=stream to vary the outer TCP buffer while holding the
+WebSocket buffer at 16 KiB. The default varies the WebSocket buffer.
 0 KiB means nginx defaults. Speeds are decimal Mbit/s, CPU time is per
 256 MiB trial. First-byte and echo samples are sequential in both modes.
 """
@@ -13,6 +15,9 @@ from pathlib import Path
 HOST = "127.0.0.1"
 XRAY = os.getenv("XRAY", "/usr/local/lib/xray-gateway/xray")
 CHUNK = bytes(range(256)) * 256
+LAYER = os.getenv("BENCH_LAYER", "websocket")
+if LAYER not in ("websocket", "stream"):
+    raise ValueError("BENCH_LAYER must be websocket or stream")
 PARALLEL = int(os.getenv("BENCH_STREAMS", "1"))
 if PARALLEL not in (1, 4):
     raise ValueError("BENCH_STREAMS must be 1 or 4")
@@ -192,11 +197,18 @@ def run():
         with process([XRAY, "run", "-c", "server.json"], env) as core, process(
             [XRAY, "run", "-c", "client.json"], env
         ):
-            for size in [0, 16, 8, 8, 16, 0, 16, 0, 8, 0, 8, 16]:
+            trials = [0, 16, 8, 8, 16, 0, 16, 0, 8, 0, 8, 16]
+            if LAYER == "stream":
+                trials = [0, 32, 32, 0, 32, 0, 0, 32]
+            for size in trials:
+                ws_size = 16 if LAYER == "stream" else size
                 extra = (
-                    f"proxy_buffer_size {size}k; proxy_buffers 4 {size}k;"
-                    if size
+                    f"proxy_buffer_size {ws_size}k; proxy_buffers 4 {ws_size}k;"
+                    if ws_size
                     else ""
+                )
+                tcp = (
+                    f"proxy_buffer_size {size}k;" if LAYER == "stream" and size else ""
                 )
                 Path("nginx.conf").write_text(
                     f"""
@@ -209,7 +221,7 @@ error_log stderr error;
 events {{ worker_connections 512; }}
 stream {{
  map $ssl_preread_server_name $backend {{ localhost 127.0.0.1:{tls}; default 127.0.0.1:9; }}
- server {{ listen 127.0.0.1:{front}; ssl_preread on; proxy_pass $backend; proxy_protocol on; }}
+ server {{ listen 127.0.0.1:{front}; ssl_preread on; {tcp} proxy_pass $backend; proxy_protocol on; }}
 }}
 http {{
  access_log off;
@@ -296,6 +308,7 @@ http {{
                     print(
                         size,
                         "KiB",
+                        LAYER,
                         speeds,
                         "first/echo/p95 ms",
                         *[
