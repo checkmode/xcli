@@ -116,10 +116,13 @@ H2_PAIR = os.getenv("BENCH_H2_PAIR") == "1"
 H2_SINGLE = os.getenv("BENCH_H2_SINGLE") == "1"
 H2_SPLIT = os.getenv("BENCH_H2_SPLIT") == "1"
 H2_BOUND = int(os.getenv("BENCH_H2_BOUND", "0"))
+HYBRID = os.getenv("BENCH_HYBRID") == "1"
+if HYBRID and (not H2_SPLIT or H2_SINGLE or H2_BOUND or MUX or EARLY):
+    raise ValueError("hybrid requires a dedicated WebSocket probe path")
 if H2_BOUND and (H2_BOUND != 4 or not H2_SPLIT or H2_SINGLE):
     raise ValueError("bounded HTTP/2 requires a separate four-connection pool")
 if H2_SPLIT and not (
-    LAYER == "h2" and (H2_SINGLE or H2_BOUND) and (H2_PAIR or (MIXED and FAULT))
+    LAYER == "h2" and (H2_SINGLE or H2_BOUND or HYBRID) and (H2_PAIR or (MIXED and FAULT))
 ):
     raise ValueError("invalid HTTP/2 split profile")
 if H2_SINGLE and LAYER != "h2":
@@ -472,6 +475,7 @@ def measure(connect, core, nginx, client_proc, bulk_connect, target):
             report["h2_single"] = H2_SINGLE
             report["h2_split"] = H2_SPLIT
             report["h2_bound"] = H2_BOUND
+            report["hybrid"] = HYBRID
         if SYNC:
             report["client_ports"] = 2 if MUX or H2_SPLIT else 1
         report["new_ms"] = percentiles(list(pool.map(first, range(100))))
@@ -727,7 +731,7 @@ def interrupt_carrier(connect, bridge, bulk_connect):
 
     with contextlib.ExitStack() as stack:
         sockets = []
-        probes = 8 if H2_BOUND else 2
+        probes = 8 if H2_BOUND or HYBRID else 2
         total = probes + 4 if H2_SPLIT else 4
         cut_bulk = MIXED and os.getenv("BENCH_CUT_BULK") == "1"
         probe_carriers = 0
@@ -735,6 +739,8 @@ def interrupt_carrier(connect, bridge, bulk_connect):
             if MIXED and seq == probes:
                 with bridge.lock:
                     probe_carriers = len(bridge.connections)
+                    if HYBRID:
+                        assert probe_carriers == probes, probe_carriers
                     if H2_BOUND:
                         assert probe_carriers == H2_BOUND, probe_carriers
             factory = bulk_connect if MIXED and seq >= probes else connect
@@ -800,6 +806,7 @@ def interrupt_carrier(connect, bridge, bulk_connect):
                     healthy_after_loss=total - lost,
                     h2_split=H2_SPLIT,
                     h2_bound=H2_BOUND,
+                    hybrid=HYBRID,
                     survivors=status,
                     early=EARLY,
                     fast_client=FAST_CLIENT,
@@ -856,6 +863,10 @@ def run():
         while len(ports) < (6 if GATE else 5 if MIXED else 4):
             ports.add(port())
         front, tls, ws, local, *interactive_ports = ports
+        if HYBRID:
+            probe_port = port()
+            while probe_port in ports or probe_port == 19443:
+                probe_port = port()
         if PROFILE and os.getenv("BENCH_EDGE") == "1":
             if 19443 in ports or 19443 == target.server_address[1]:
                 raise RuntimeError("fixture port collision")
@@ -974,7 +985,7 @@ def run():
                     shortId=short_id,
                 ),
             )
-        if H2_SPLIT:
+        if H2_SPLIT and not HYBRID:
             # Separate client pools terminate at the same authenticated inbound.
             import copy
 
@@ -999,14 +1010,29 @@ def run():
                     hMaxReusableSecs="1800-3000",
                 ),
             )
-        if MUX or (EARLY and not MIHOMO):
+        if MUX or HYBRID or (EARLY and not MIHOMO):
             import importlib.util
 
             module = Path(__file__).resolve().parents[2] / "rewrite/client/ws_mux.py"
             spec = importlib.util.spec_from_file_location("ws_mux", module)
             ws_mux = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(ws_mux)
-            if MUX and MIXED:
+            if HYBRID:
+                # Build the probe route with the existing client helper. Keep
+                # the original XHTTP outbound for all bulk and unmatched TCP.
+                bulk_stream = client["outbounds"][0]["streamSettings"]
+                probe_stream = dict(network="ws", wsSettings=dict(path="/bench"))
+                client["outbounds"][0]["streamSettings"] = dict(
+                    **probe_stream, security="tls",
+                    tlsSettings=dict(bulk_stream["tlsSettings"], alpn=["http/1.1"]),
+                )
+                client = ws_mux.hybrid(client, interactive_ports[0], "/bench/")
+                assert client["outbounds"][0]["streamSettings"] == bulk_stream
+                server["inbounds"].append(dict(
+                    server["inbounds"][0], port=probe_port,
+                    streamSettings=probe_stream, tag="probe-in",
+                ))
+            elif MUX and MIXED:
                 client = ws_mux.interactive(client, interactive_ports[0], early=EARLY)
             elif MUX:
                 client = ws_mux.enable(client, MUX)
@@ -1084,7 +1110,7 @@ def run():
                 rules=[
                     dict(
                         type="field",
-                        inboundTag=["fixed-in"],
+                        inboundTag=["fixed-in", "probe-in"] if HYBRID else ["fixed-in"],
                         user=["fixture"],
                         network="tcp",
                         outboundTag="fixed-out",
@@ -1187,6 +1213,7 @@ stream {{
                 tcp = (
                     f"proxy_buffer_size {size}k;" if LAYER == "stream" and size else ""
                 )
+                location = ""
                 if LAYER == "h2":
                     location = f"""
   location /bench/ {{
@@ -1195,10 +1222,10 @@ stream {{
    grpc_buffer_size 16k;
    client_max_body_size 0;
   }}"""
-                else:
-                    location = f"""
+                if HYBRID or LAYER != "h2":
+                    location += f"""
   location = /bench {{
-   proxy_pass http://127.0.0.1:{proxy_port};
+   proxy_pass http://127.0.0.1:{probe_port if HYBRID else proxy_port};
    proxy_http_version 1.1;
    proxy_set_header Upgrade $http_upgrade;
    proxy_set_header Connection upgrade;

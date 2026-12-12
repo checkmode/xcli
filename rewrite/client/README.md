@@ -100,3 +100,27 @@ header unchanged and exclude it from logs. Clients or intermediaries without
 support can fail to connect. To roll back, remove the key or set it to false,
 reload panel settings and refresh the client subscription. The test runner
 uses only synthetic profiles. See [Mihomo comparisons](../../tests/rewrite/benchmark_edge.md).
+
+## Hybrid client experiment
+
+Use only with a dedicated Xray test endpoint that already serves both
+WebSocket over HTTP/1.1 and XHTTP stream-one over HTTP/2 on the same
+verified TLS host and port. Both paths must authorize the same account
+and route to the same exit. The generator cannot verify server routing.
+There is no automatic discovery or fallback. Existing WebSocket-only
+endpoints cannot use this option. Keep the original file for rollback.
+
+```sh
+python3 rewrite/client/ws_mux.py client.json hybrid.json \
+    --interactive-port 1081 --bulk-xhttp-path /bench/
+xray run -test -config hybrid.json
+```
+
+The path above is for the isolated fixture. Use the matching XHTTP
+directory on your test endpoint. The original port sends all its traffic
+through XHTTP. Direct interactive applications explicitly to the second
+loopback port, which uses WebSocket with concurrency one. The tool copies
+the identity, TLS verification settings and socket options. It requires
+a plain WebSocket path, no extra WebSocket headers and no existing routing
+policy. The client file contains private account data. Keep it local.
+Restore the original profile to return both workloads to WebSocket.

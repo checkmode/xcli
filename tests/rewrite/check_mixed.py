@@ -64,7 +64,7 @@ def check_percentiles(row, key, count):
             raise ValueError("inconsistent " + key + " percentile")
 
 
-def check_h2(results, bounded, long):
+def check_h2(results, bounded, long, hybrid):
     policies = set()
     for r in results:
         h2 = r["layer"] == "h2"
@@ -72,11 +72,13 @@ def check_h2(results, bounded, long):
         split = r.get("h2_split", False)
         bound = r.get("h2_bound", 0)
         if (
-            r["ws_mux"] or r["client_ports"] != 1 + int(split)
+            r.get("hybrid", False) is not (h2 and hybrid)
+            or (h2 and hybrid and (not split or single or bound))
+            or r["ws_mux"] or r["client_ports"] != 1 + int(split)
             or r["exit"] != "socks-auth" or r.get("fast_client", False)
             or bound not in (0, 4)
             or (bound and (not split or single))
-            or (split and not (single or bound))
+            or (split and not (single or bound or hybrid))
             or (not h2 and (single or split or bound))
             or (h2 and r["preread_kib"] != 256)
             or (bounded and not split)
@@ -97,8 +99,12 @@ def check_h2(results, bounded, long):
 
 
 def complete(rows, order, batches, *, early_pair=False, fast_pair=False,
-             combined=False, h2_pair=False, bounded=False):
+             combined=False, h2_pair=False, bounded=False, hybrid=False):
     results = [r for r in rows if "phase" not in r]
+    if hybrid:
+        if bounded:
+            raise ValueError("conflicting pool policies")
+        h2_pair = True
     if bounded:
         h2_pair = True
         arms = [int(r["h2_bound"] == 4) for r in results]
@@ -133,7 +139,7 @@ def complete(rows, order, batches, *, early_pair=False, fast_pair=False,
     elif any(r.get("early", False) is not False for r in results):
         raise ValueError("unexpected early data in a Mux comparison")
     if h2_pair:
-        check_h2(results, bounded, batches == 360)
+        check_h2(results, bounded, batches == 360, hybrid)
     conditions = set()
     for r in results:
         conditions.add((r["exit_backlog"], r["edge_loss"], r["exit"]))
@@ -211,6 +217,8 @@ def main():
     mode.add_argument("--h2-long", action="store_true")
     mode.add_argument("--bound", action="store_true")
     mode.add_argument("--bound-long", action="store_true")
+    mode.add_argument("--hybrid", action="store_true")
+    mode.add_argument("--hybrid-long", action="store_true")
     args = parser.parse_args()
     try:
         rows = [
@@ -218,8 +226,9 @@ def main():
             for path in args.files
             for line in path.read_text().splitlines()
         ]
-        if args.h2_long or args.bound_long:
-            trials = complete(rows, [0, 1], 360, h2_pair=True, bounded=args.bound_long)
+        if args.h2_long or args.bound_long or args.hybrid_long:
+            trials = complete(rows, [0, 1], 360, h2_pair=True, bounded=args.bound_long,
+                              hybrid=args.hybrid_long)
         elif args.fast_long:
             trials = complete(rows, [1, 1], 360, fast_pair=True)
         elif args.early_long:
@@ -230,7 +239,7 @@ def main():
             trials = complete(rows, [0, 1], 60)
         else:
             trials = complete(rows, [0, 1, 1, 0, 0, 1], 12, combined=args.combined,
-                              h2_pair=args.h2, bounded=args.bound)
+                              h2_pair=args.h2, bounded=args.bound, hybrid=args.hybrid)
         print(json.dumps(list(compare(trials)), indent=2))
     except (OSError, TypeError, KeyError, ValueError) as exc:
         parser.error(str(exc))

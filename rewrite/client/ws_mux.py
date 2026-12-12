@@ -108,6 +108,42 @@ def interactive(config, port, *, early=False):
     return result
 
 
+def hybrid(config, port, bulk_path):
+    """Opt into a preconfigured XHTTP sibling of the same TLS endpoint."""
+    result = interactive(config, port)
+    bulk, short = result["outbounds"]
+    stream = bulk["streamSettings"]
+    tls = stream.get("tlsSettings", {})
+    ws = stream.get("wsSettings", {})
+    path = ws.get("path")
+
+    def plain(value):
+        return (
+            isinstance(value, str)
+            and re.fullmatch(r"/[a-zA-Z0-9._~/-]*", value)
+            and "//" not in value
+            and not any(part in (".", "..") for part in value.split("/"))
+        )
+
+    if (
+        set(stream) - {"network", "security", "tlsSettings", "wsSettings", "sockopt"}
+        or set(ws) != {"path"}
+        or not plain(path)
+        or not plain(bulk_path)
+        or not bulk_path.endswith("/")
+        or bulk_path == "/"
+        or path.startswith(bulk_path)
+        or tls.get("alpn", ["http/1.1"]) != ["http/1.1"]
+    ):
+        raise ValueError("requires plain WebSocket and separate XHTTP paths")
+    # Retain the endpoint, identity, TLS verification and socket options.
+    short["streamSettings"].setdefault("tlsSettings", {})["alpn"] = ["http/1.1"]
+    stream.setdefault("tlsSettings", {})["alpn"] = ["h2"]
+    del stream["wsSettings"]
+    stream.update(network="xhttp", xhttpSettings=dict(path=bulk_path, mode="stream-one"))
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
@@ -118,6 +154,11 @@ def main():
         help="place initial bytes in the TLS WebSocket upgrade header, without Mux "
         "unless --interactive-port is specified. Only use with trusted proxies "
         "that exclude this header from logs",
+    )
+    parser.add_argument(
+        "--bulk-xhttp-path",
+        help="experimental XHTTP path on the same TLS endpoint for the original "
+        "port. Requires --interactive-port and a matching server route",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
@@ -132,11 +173,15 @@ def main():
         help="simultaneous streams per carrier (default: 1, reuse only when idle)",
     )
     args = parser.parse_args()
+    if args.bulk_xhttp_path is not None and (args.interactive_port is None or args.early_data):
+        parser.error("--bulk-xhttp-path requires --interactive-port without early data")
     if args.early_data and args.concurrency is not None:
         parser.error("--early-data conflicts with --concurrency")
     try:
         source = json.loads(args.source.read_text(encoding="utf-8"))
-        if args.interactive_port is not None:
+        if args.bulk_xhttp_path is not None:
+            result = hybrid(source, args.interactive_port, args.bulk_xhttp_path)
+        elif args.interactive_port is not None:
             result = interactive(source, args.interactive_port, early=args.early_data)
         elif args.early_data:
             result = early_data(source)
@@ -147,7 +192,7 @@ def main():
         parser.error(
             "expected a dedicated loopback TCP Xray client with one TLS VLESS "
             "WebSocket outbound and no mux policy. A separate port requires "
-            "an unrouted profile. Early data requires a plain WebSocket path"
+            "an unrouted profile. Hybrid needs plain paths and an XHTTP path ending in /"
         )
     try:
         with open(

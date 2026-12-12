@@ -440,3 +440,29 @@ bulk streams and checks that the interactive streams use four carriers.
 Separate trials cut the first carrier in either pool. All streams in the
 other pool must survive. Count affected streams rather than assuming one
 loss per disconnection. Ten new exchanges must succeed with unique data.
+
+## Hybrid WebSocket and HTTP/2
+
+The hybrid fixture serves an exact WebSocket location and a separate
+XHTTP directory on one Nginx TLS listener. Both Xray inbounds require the
+same fixture user and can reach only the same fixed SOCKS exit. The client
+uses the optional [hybrid profile](../../rewrite/client/README.md#hybrid-client-experiment).
+Only the dedicated interactive port uses idle WebSocket reuse. A row
+with layer h2 and hybrid true uses HTTP/2 for bulk and WebSocket for
+probes. Its top-level ws_mux field refers to the default outbound only.
+All comparisons use ordinary single-port WebSocket controls.
+
+```sh
+set -e
+for mode in hybrid hybrid-weak hybrid-fault h2-base hybrid-soak
+do
+    python3 tests/rewrite/run_edge_remote.py lab-host "$mode" > "$mode.jsonl"
+done
+python3 tests/rewrite/check_mixed.py --hybrid hybrid.jsonl
+python3 tests/rewrite/check_mixed.py --hybrid hybrid-weak.jsonl
+python3 tests/rewrite/check_mixed.py --hybrid-long h2-base.jsonl hybrid-soak.jsonl
+```
+
+The fault workload is identical to h2-bound-fault except that eight
+active interactive streams must have eight independent carriers. The
+bulk carriers can still interrupt several bulk streams at once.

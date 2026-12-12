@@ -236,3 +236,60 @@ class MuxClient(unittest.TestCase):
             subprocess.run(command, check=True)
             self.assertEqual(json.loads(dest.read_text()), ws_mux.early_data(fixture()))
             self.assertEqual(dest.stat().st_mode & 0o777, 0o600)
+
+    def test_hybrid_preserves_identity_tls_and_probe_isolation(self):
+        src = fixture()
+        del src["routing"]
+        stream = src["outbounds"][0]["streamSettings"]
+        stream["sockopt"] = dict(tcpKeepAliveInterval=10)
+        stream["tlsSettings"].update(alpn=["http/1.1"], certificates=[dict(usage="verify")])
+        before = json.dumps(src)
+        result = ws_mux.hybrid(src, 1081, "/fixture/")
+        self.assertEqual(json.dumps(src), before)
+        expected = ws_mux.interactive(src, 1081)
+        bulk = expected["outbounds"][0]["streamSettings"]
+        del bulk["wsSettings"]
+        bulk["network"] = "xhttp"
+        bulk["tlsSettings"]["alpn"] = ["h2"]
+        bulk["xhttpSettings"] = dict(path="/fixture/", mode="stream-one")
+        self.assertEqual(result, expected)
+        self.assertEqual(result["outbounds"][1]["streamSettings"], stream)
+
+    def test_hybrid_rejects_ambiguous_paths_and_protocols(self):
+        src = fixture()
+        del src["routing"]
+        for path in ("", "/", "x/", "/a//", "/../", "/a?ed=1/", "/a", 1, None):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                ws_mux.hybrid(src, 1081, path)
+        for change in (
+            dict(wsSettings=dict(path="/fixture/", headers={})),
+            dict(wsSettings=dict(path="/fixture/a")),
+            dict(wsSettings=dict(path="/fixture?ed=2048")),
+            dict(tlsSettings=dict(alpn=["h3"])),
+            dict(xhttpSettings=dict(mode="auto")),
+        ):
+            probe = fixture()
+            del probe["routing"]
+            probe["outbounds"][0]["streamSettings"].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                ws_mux.hybrid(probe, 1081, "/fixture/")
+
+    def test_hybrid_cli_is_opt_in_and_never_replaces_output(self):
+        src = fixture()
+        del src["routing"]
+        with tempfile.TemporaryDirectory() as root:
+            source, dest = Path(root) / "client", Path(root) / "candidate"
+            source.write_text(json.dumps(src))
+            command = [
+                sys.executable, str(CLIENT / "ws_mux.py"), str(source), str(dest),
+                "--bulk-xhttp-path", "/bulk/",
+            ]
+            for flags in ([], ["--interactive-port", "1081", "--early-data"]):
+                failed = subprocess.run(command + flags, capture_output=True)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertFalse(dest.exists())
+            command.extend(["--interactive-port", "1081"])
+            subprocess.run(command, check=True)
+            self.assertEqual(dest.stat().st_mode & 0o777, 0o600)
+            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+            self.assertEqual(json.loads(dest.read_text()), ws_mux.hybrid(src, 1081, "/bulk/"))
