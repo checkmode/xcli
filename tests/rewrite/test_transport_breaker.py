@@ -94,6 +94,19 @@ class BreakerTests(unittest.TestCase):
             b.finish(ticket, success=True)
             self.assertIsNone(b.begin())
 
+    def test_jitter_limit_tracks_sustained_latency_but_bounds_spikes(self):
+        with self.assertRaises(ValueError):
+            TransportBreaker(limit_jitter=True)
+        for limited, slow, divert in ((False, 2, False), (True, 2, True), (True, 8, False)):
+            policy = TransportBreaker(clock=lambda: self.now, adaptive=True, limit_jitter=limited)
+            for n in range(24):
+                ticket = policy.begin()
+                self.now += 0.19 if n >= 24-slow else 0.14
+                policy.finish(ticket, success=True)
+            policy.begin()
+            self.now += 0.25
+            self.assertEqual(policy.begin() is None, divert)
+
     def test_independent_instances(self):
         self.b.finish(self.b.begin(), success=False)
         self.assertIsNone(self.b.begin())
@@ -251,3 +264,31 @@ class EvidenceTests(unittest.TestCase):
         row["samples"][3]["carriers"] = []
         with self.assertRaises(ValueError):
             rollover(row)
+
+    def test_controlled_jitter_requires_matched_prewarm_and_healthy_control(self):
+        from check_backup import jitter_pairs, jitter_gate
+
+        rows = []
+        for limited in (False, True, True, False, False, True):
+            row = self.trial("passive")
+            row.update(jitter="limited" if limited else "normal", warm_delay_ms=50,
+                       early=True, secondary="reuse", cooldown_ms=31875, frequency=4,
+                       adaptive=True, sentinel=True, carriers=[0]*4,
+                       warm=[dict(seq=1000+i, hy2=True, ok=True, lag_ms=0,
+                                  ms=190 if i == 11 else 140) for i in range(24)])
+            rows.append(row)
+        jitter_gate(jitter_pairs(rows), False)
+        rows[1]["sentinel"] = False
+        with self.assertRaises(ValueError):
+            jitter_pairs(rows)
+        for row in rows:
+            row.update(sentinel=None, replaced=True, carriers=[1]*4)
+            failed = 1 if row["jitter"] == "limited" else 2
+            for item in row["samples"][:failed]:
+                item.update(ok=False, ms=2000)
+            for item in row["samples"][failed:130]:
+                item.update(hy2=False)
+        jitter_gate(jitter_pairs(rows), True)
+        rows[1]["warm"][11]["ms"] = 140
+        with self.assertRaises(ValueError):
+            jitter_pairs(rows)

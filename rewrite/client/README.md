@@ -209,3 +209,16 @@ an expired window or a new probe. This late reply is excluded from
 the normal latency history. It can still be followed by a real outage.
 A successful reply only proves progress up to that instant. Set
 `late_window=0` to restore strict cooldown.
+
+### Limiting isolated timing spikes
+
+For an application with occasional unusually slow replies and
+a separate authorized backup, `TransportBreaker(adaptive=True,
+limit_jitter=True)` bounds the recent P95 estimate to 1.1 times the
+recent P90 before computing the soft threshold. For example, with
+P90 at 142 ms and P95 at 192 ms, the threshold becomes about 234 ms
+instead of 288 ms. A new operation at 250 ms can then take the backup.
+Sustained slow replies also raise P90. The hard timeout and cooldown
+are unchanged. This option can divert work during benign delays.
+Keep the default disabled when avoiding unnecessary switches matters
+more than recovering the next short request. Disable it to roll back.

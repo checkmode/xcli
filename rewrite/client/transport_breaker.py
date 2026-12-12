@@ -14,7 +14,11 @@ class TransportBreaker:
     deadlines, authentication and cancellation. This object never retries.
     """
 
-    def __init__(self, *, stall=0.45, cooldown=32.0, adaptive=False, late_window=0, clock=monotonic):
+    def __init__(self, *, stall=0.45, cooldown=32.0, adaptive=False, late_window=0,
+                 limit_jitter=False, clock=monotonic):
+        if limit_jitter and not adaptive:
+            raise ValueError("jitter limiting requires adaptive timing")
+        self._limit_jitter = limit_jitter
         if not 0 < stall < cooldown < float("inf"):
             raise ValueError("expected a finite positive stall below cooldown")
         if not 0 <= late_window < cooldown:
@@ -86,8 +90,13 @@ class TransportBreaker:
                 if self._recent is not None:
                     self._recent.append(now - started)
                     if len(self._recent) >= 8:
-                        p95 = sorted(self._recent)[ceil(len(self._recent)*0.95)-1]
-                        self._soft = min(self._stall, max(0.05, 1.5 * p95))
+                        recent = sorted(self._recent)
+                        estimate = recent[ceil(len(recent)*0.95)-1]
+                        if self._limit_jitter:
+                            # Bound isolated tail spikes while tracking sustained changes.
+                            p90 = recent[ceil(len(recent)*0.90)-1]
+                            estimate = min(estimate, 1.1 * p90)
+                        self._soft = min(self._stall, max(0.05, 1.5 * estimate))
                 self._last_ok = now
                 self._until = self._probe = None
             elif ticket is self._probe or started >= self._last_ok:

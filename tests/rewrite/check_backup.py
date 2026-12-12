@@ -52,11 +52,59 @@ def rollover(row):
     return dict(new_carriers=events, latency_ms=latency([s["ms"] for s in row["samples"]]))
 
 
+def check_spike(row):
+    if (row["frequency"] != 4 or row["warm_delay_ms"] != 50
+            or row["warm"][11]["ms"] < 180 or row["warm"][11]["seq"] != 1011):
+        raise ValueError("missing controlled warmup spike")
+
+
+def jitter_pairs(rows):
+    order = ("normal", "limited", "limited", "normal", "normal", "limited")
+    if tuple(r["jitter"] for r in rows) != order:
+        raise ValueError("expected three jitter pairs")
+    if len({(r["edge_loss"], r["replaced"]) for r in rows}) != 1:
+        raise ValueError("different jitter loads")
+    stats = []
+    for row in rows:
+        check_spike(row)
+        if (row["early"] is not True or row["secondary"] != "reuse" or row["policy"] != "passive"
+                or row["cooldown_ms"] != 31875 or row["adaptive"] is not True):
+            raise ValueError("inconsistent jitter configuration")
+        if row["replaced"]:
+            stat = metrics(row)
+        else:
+            stat = summarize(row)
+            if row["sentinel"] is not True or row["carriers"] != [0]*4:
+                raise ValueError("lost healthy stream or unexpected carrier")
+        stat["spike_ms"] = row["warm"][11]["ms"]
+        stats.append(stat)
+    return [dict(normal=stats[i], limited=stats[j]) for i, j in ((0, 1), (3, 2), (4, 5))]
+
+
+def jitter_gate(results, replaced):
+    for pair in results:
+        a, b = pair["normal"], pair["limited"]
+        if not a["returned"] or not b["returned"]:
+            raise ValueError("missed primary recovery")
+        if replaced:
+            if (b["failed"] > 1 or b["failed"] >= a["failed"]
+                    or b["first_reply_ms"] > a["first_reply_ms"] - 150):
+                raise ValueError("expected fewer losses and at least 150 ms faster recovery")
+        elif (a["ws"] or b["ws"] or a["failed"] or b["failed"]
+              or b["success_ms"]["p95"] > 1.05 * a["success_ms"]["p95"]):
+            raise ValueError("healthy jitter regression")
+
+
 def pairs(rows):
     if tuple(r["early"] for r in rows) != (False, True, True, False, False, True):
         raise ValueError("expected three interleaved pairs")
     if len({(r["frequency"], r["edge_loss"]) for r in rows}) != 1:
         raise ValueError("inconsistent load or packet loss")
+    if any("jitter" in r for r in rows):
+        for row in rows:
+            if row.get("jitter") != "limited":
+                raise ValueError("different jitter policies")
+            check_spike(row)
     stats = [metrics(row) for row in rows]
     return [dict(ordinary=stats[i], early=stats[j]) for i, j in ((0, 1), (3, 2), (4, 5))]
 
@@ -76,19 +124,27 @@ def gate(results):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", type=Path)
+    parser.add_argument("--jitter", action="store_true")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--gate", action="store_true")
     mode.add_argument("--rollover", action="store_true")
     args = parser.parse_args()
     try:
         rows = [json.loads(line) for line in args.file.read_text().splitlines()]
-        if args.rollover:
+        if args.jitter and args.rollover:
+            parser.error("incompatible experiments")
+        if args.jitter:
+            result = jitter_pairs(rows)
+        elif args.rollover:
             row, = rows
             result = rollover(row)
         else:
             result = pairs(rows)
         print(json.dumps(result, indent=2))
         if args.gate:
-            gate(result)
-    except (KeyError, ValueError, TypeError, OSError) as exc:
+            if args.jitter:
+                jitter_gate(result, rows[0]["replaced"])
+            else:
+                gate(result)
+    except (KeyError, IndexError, ValueError, TypeError, OSError) as exc:
         parser.error(str(exc))

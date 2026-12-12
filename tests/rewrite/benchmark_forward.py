@@ -146,7 +146,11 @@ if ROLLOVER and (
     or not EXIT_EDGE or DUAL != "off" or GATE or FAST != "off"
 ):
     raise ValueError("rollover needs the split early idle-reuse profile")
-if BACKUP and (SECONDARY != "reuse" or DELAY != "off" or CYCLES != 1 or not REPLACE_PEER):
+JITTER = os.getenv("BENCH_JITTER", "off")
+if JITTER != "off" and (JITTER not in ("normal", "limited") or not BACKUP or FREQ != 4):
+    raise ValueError("jitter trial requires the 4/s backup profile")
+if BACKUP and (SECONDARY != "reuse" or DELAY != "off" or CYCLES != 1
+               or (not REPLACE_PEER and JITTER == "off")):
     raise ValueError("cold backup requires one adaptive reuse replacement")
 if DELAY == "mixed" and CYCLES != 45:
     raise ValueError("mixed recovery requires 45 windows")
@@ -158,7 +162,7 @@ if CYCLES != 1 and (CYCLES != 45 or SECONDARY == "off" or FREQ != 4):
     raise ValueError("recovery soak requires 45 secondary windows at 4/s")
 if SECONDARY != "off" and (
     SECONDARY not in ("plain", "reuse") or BREAKER != "passive" or not LEARN
-    or (not REPLACE_PEER and DELAY == "off")
+    or (not REPLACE_PEER and DELAY == "off" and JITTER == "off")
 ):
     raise ValueError("secondary comparison requires adaptive replacement")
 if FREQ not in (4, 10) or (FREQ == 10 and not LEARN) or (LEARN and BREAKER == "off"):
@@ -288,6 +292,10 @@ class Target(socketserver.BaseRequestHandler):
         elif op == b"u":
             if receive(s, len(BLOCKS)) == BLOCKS:
                 s.sendall(b"K")
+        elif op == b"j" and JITTER != "off":
+            request = receive(s, 8)
+            time.sleep(0.05)
+            s.sendall(request)
         elif op == b"s" and DELAY != "off":
             request = receive(s, 8)
             time.sleep(0.6)
@@ -471,6 +479,7 @@ def measure_breaker(core, env, connect, bulk_connect, client, nginx):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     policy = module.TransportBreaker(
+        limit_jitter=JITTER == "limited",
         adaptive=LEARN, late_window=1 if DELAY in ("grace", "mixed") else 0,
         cooldown=31.875 if DELAY == "mixed" or BACKUP else 32,
     ) if BREAKER == "passive" else None
@@ -488,7 +497,10 @@ def measure_breaker(core, env, connect, bulk_connect, client, nginx):
         try:
             with factory() as sock:
                 sock.settimeout(2)
-                sock.sendall((b"s" if slow else b"e") + payload)
+                op = b"s" if slow else b"e"
+                if JITTER != "off" and seq == 1011:
+                    op = b"j"
+                sock.sendall(op + payload)
                 if receive(sock, len(payload)) != payload:
                     raise RuntimeError("incorrect numbered reply")
                 ok = True
@@ -558,6 +570,8 @@ def measure_breaker(core, env, connect, bulk_connect, client, nginx):
                     time.sleep(max(0, start + 40 - time.monotonic()))
                     snapshot()
             extra = dict(cycle=cycle, snapshots=snapshots) if CYCLES > 1 else {}
+            if JITTER != "off":
+                extra.update(jitter=JITTER, warm_delay_ms=50, sentinel=sentinel)
             if BACKUP:
                 extra.update(early=EARLY, carriers=carriers, cooldown_ms=31875)
             if DELAY != "off":

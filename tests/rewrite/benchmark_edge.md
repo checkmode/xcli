@@ -799,3 +799,29 @@ do
     python3 tests/rewrite/check_backup.py --rollover "$mode.jsonl"
 done
 ```
+
+## Controlled warmup spike
+
+```sh
+set -e
+for mode in jitter-loss jitter-weak jitter-healthy
+do
+    python3 tests/rewrite/run_edge_remote.py lab-host "$mode" > "$mode.jsonl"
+    python3 tests/rewrite/check_backup.py --jitter --gate "$mode.jsonl"
+done
+python3 tests/rewrite/run_edge_remote.py lab-host jitter-backup > jitter-backup.jsonl
+python3 tests/rewrite/check_backup.py --gate jitter-backup.jsonl
+```
+
+Add 50 ms at the synthetic target only on the twelfth of 24 primary
+warmups. Keep early data enabled and compare the existing adaptive
+threshold with the optional limit in three interleaved pairs.
+Use 4/s, no injected loss for jitter-loss and 0.25% random packet loss
+per access direction for the others. Jitter-healthy retains the peer
+and checks the original connection after 40 seconds. Require zero
+healthy errors or diversions, at most 5% higher healthy P95 and no
+lost healthy stream. On actual peer loss require fewer failures,
+at most one failed request and at least 150 ms earlier first reply
+per pair. The final jitter-backup test holds the limited threshold
+constant in both arms and varies early data using the cold gate.
+Do not merge these trials with naturally occurring packet loss results.
