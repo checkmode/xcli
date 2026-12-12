@@ -338,3 +338,33 @@ async fn disabling_during_upstream_handshake_prevents_acceptance() {
         .unwrap();
     fake.await.unwrap();
 }
+
+/// Measure the entire local SOCKS negotiation through first echoed byte.
+#[tokio::test]
+#[ignore = "loopback latency measurement, run with --ignored --nocapture"]
+async fn relay_first_echo() {
+    let upstream = Arc::new(listener().await);
+    let endpoint = upstream.local_addr().unwrap();
+    let pool = Pool::new(Arc::new(Semaphore::new(1)));
+    pool.replace(true, "synthetic-password".into(), vec![session("fixture")])
+        .unwrap();
+    let mut samples = Vec::new();
+    for _ in 0..50 {
+        let (mut client, relay) = pair(pool.clone(), endpoint).await;
+        let upstream = upstream.clone();
+        let fake = tokio::spawn(async move {
+            provider(upstream.accept().await.unwrap().0, Arc::default()).await;
+        });
+        let start = std::time::Instant::now();
+        greet(&mut client).await;
+        connect_domain(&mut client).await;
+        client.write_all(b"x").await.unwrap();
+        assert_eq!(client.read_u8().await.unwrap(), b'x');
+        samples.push(start.elapsed().as_micros());
+        drop(client);
+        relay.await.unwrap();
+        fake.await.unwrap();
+    }
+    samples.sort_unstable();
+    println!("first echo us median={} p95={}", samples[24], samples[47]);
+}

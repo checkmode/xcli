@@ -298,9 +298,7 @@ fn valid_domain(raw: &[u8]) -> bool {
     name.parse::<IpAddr>().map_or(true, public_ip)
 }
 struct Destination {
-    kind: u8,
-    address: Vec<u8>,
-    port: [u8; 2],
+    frame: Vec<u8>,
 }
 enum Handshake {
     Replied,
@@ -381,17 +379,59 @@ async fn read_destination(client: &mut TcpStream) -> Result<Destination, Handsha
     if port == [0, 0] {
         return Err(Handshake::Failed);
     }
-    Ok(Destination {
-        kind: header[3],
-        address,
-        port,
-    })
+    // Keep CONNECT as one wire frame across retries. Splitting the header
+    // from the address can stall the remaining bytes behind a delayed ACK.
+    let mut frame = Vec::with_capacity(6 + address.len());
+    frame.extend_from_slice(&header);
+    frame.extend_from_slice(&address);
+    frame.extend_from_slice(&port);
+    Ok(Destination { frame })
 }
 #[derive(Clone, Copy)]
 enum Endpoint {
     Fixture(SocketAddr),
     Webshare,
 }
+// Only race bare TCP sockets. Dropping the losing future closes its socket
+// before the provider negotiation. The outer attempt owns the total deadline.
+async fn staggered<T, F>(
+    mut addresses: impl Iterator<Item = SocketAddr>,
+    dial: impl Fn(SocketAddr) -> F,
+    delay: Duration,
+) -> Result<T, ()>
+where
+    F: std::future::Future<Output = std::io::Result<T>>,
+{
+    let mut active = Box::pin(dial(addresses.next().ok_or(())?));
+    let mut addresses = addresses.peekable();
+    while let Some(address) = addresses.next() {
+        tokio::select! {
+            biased;
+            result = &mut active => match result {
+                Ok(stream) => return Ok(stream),
+                Err(_) => {
+                    active = Box::pin(dial(address));
+                    continue;
+                }
+            },
+            _ = tokio::time::sleep(delay) => {}
+        }
+        let mut backup = Box::pin(dial(address));
+        tokio::select! {
+            biased;
+            result = &mut active => match result {
+                Ok(stream) => return Ok(stream),
+                Err(_) => active = backup,
+            },
+            result = &mut backup => if let Ok(stream) = result { return Ok(stream); },
+            // Two silent addresses must not consume the entire six-second
+            // budget. Keep the newer socket and rotate only if more exist.
+            _ = tokio::time::sleep(delay * 2), if addresses.peek().is_some() => active = backup,
+        }
+    }
+    active.await.map_err(|_| ())
+}
+
 async fn connect_endpoint(endpoint: Endpoint) -> Result<TcpStream, ()> {
     match endpoint {
         Endpoint::Fixture(address) => TcpStream::connect(address).await.map_err(|_| ()),
@@ -399,15 +439,21 @@ async fn connect_endpoint(endpoint: Endpoint) -> Result<TcpStream, ()> {
             let resolved = tokio::net::lookup_host(("p.webshare.io", 80))
                 .await
                 .map_err(|_| ())?;
-            for address in resolved
-                .filter(|address| matches!(address.ip(),IpAddr::V4(ip) if public_v4(ip)))
-                .take(8)
-            {
-                if let Ok(stream) = TcpStream::connect(address).await {
-                    return Ok(stream);
+            let mut addresses = Vec::with_capacity(8);
+            for address in resolved.filter(|a| matches!(a.ip(), IpAddr::V4(ip) if public_v4(ip))) {
+                if !addresses.contains(&address) {
+                    addresses.push(address);
+                    if addresses.len() == 8 {
+                        break;
+                    }
                 }
             }
-            Err(())
+            staggered(
+                addresses.into_iter(),
+                TcpStream::connect,
+                Duration::from_millis(250),
+            )
+            .await
         }
     }
 }
@@ -436,12 +482,7 @@ async fn upstream(
     if reply != [1, 0] {
         return Err(());
     }
-    stream
-        .write_all(&[5, 1, 0, dest.kind])
-        .await
-        .map_err(|_| ())?;
-    stream.write_all(&dest.address).await.map_err(|_| ())?;
-    stream.write_all(&dest.port).await.map_err(|_| ())?;
+    stream.write_all(&dest.frame).await.map_err(|_| ())?;
     let mut header = [0u8; 4];
     stream.read_exact(&mut header).await.map_err(|_| ())?;
     if header[0] != 5 || header[1] != 0 || header[2] != 0 {
@@ -572,4 +613,73 @@ async fn handle(mut client: TcpStream, pool: Pool, endpoint: Endpoint) {
         );
     };
     tokio::select! { _=timeout(Duration::from_secs(86_400),copy)=>{}, _=wait_revocation(&mut snapshot.changed,snapshot.generation)=>{} }
+}
+
+#[cfg(test)]
+mod dial_tests {
+    use super::*;
+    use std::future::pending;
+
+    fn candidates() -> impl Iterator<Item = SocketAddr> {
+        (1..=3).map(|port| SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+    }
+
+    #[tokio::test]
+    async fn immediate_failure_skips_delay_and_success_stops_dialing() {
+        let dial = |addr: SocketAddr| async move {
+            match addr.port() {
+                1 => Err(std::io::ErrorKind::ConnectionRefused.into()),
+                2 => Ok(2),
+                _ => panic!("unnecessary dial"),
+            }
+        };
+        let result = staggered(candidates(), dial, Duration::from_secs(60));
+        assert_eq!(
+            timeout(Duration::from_secs(1), result).await.unwrap(),
+            Ok(2)
+        );
+    }
+
+    #[tokio::test]
+    async fn stalled_primary_is_cancelled_when_backup_wins() {
+        let slots = Semaphore::new(2);
+        let dial = |addr: SocketAddr| {
+            let slot = slots.try_acquire().unwrap();
+            async move {
+                let _slot = slot;
+                match addr.port() {
+                    1 => pending().await,
+                    2 => Err(std::io::ErrorKind::ConnectionRefused.into()),
+                    _ => Ok(3),
+                }
+            }
+        };
+        let result = staggered(candidates(), dial, Duration::from_millis(1));
+        assert_eq!(
+            timeout(Duration::from_secs(1), result).await.unwrap(),
+            Ok(3)
+        );
+        assert_eq!(slots.available_permits(), 2);
+    }
+
+    #[tokio::test]
+    async fn two_silent_addresses_do_not_block_the_third() {
+        let dial = |address: SocketAddr| async move {
+            if address.port() < 3 {
+                pending::<()>().await;
+            }
+            Ok(address.port())
+        };
+        let result = staggered(candidates(), dial, Duration::from_millis(1));
+        assert_eq!(
+            timeout(Duration::from_secs(1), result).await.unwrap(),
+            Ok(3)
+        );
+    }
+
+    #[tokio::test]
+    async fn all_failures_return_error() {
+        let dial = |_| async { Err::<(), _>(std::io::ErrorKind::ConnectionRefused.into()) };
+        assert!(staggered(candidates(), dial, Duration::ZERO).await.is_err());
+    }
 }
