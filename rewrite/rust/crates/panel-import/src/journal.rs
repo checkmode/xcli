@@ -40,6 +40,11 @@ pub trait Hooks {
     /// Durably flush affected local-core counters or prove the cores are
     /// stopped, preserve remote-node ledgers, then quiesce all local writers.
     fn stop(&mut self) -> Result<()>;
+    /// The forwarding configuration is byte-identical. By default keep
+    /// the full stop for hooks which cannot quiesce dependents separately.
+    fn stop_dependents(&mut self) -> Result<()> {
+        self.stop()
+    }
     /// Restart the core and panel and verify that monitoring has resumed.
     fn start_and_check(&mut self) -> Result<()>;
     fn after_write(&mut self, _key: &str) -> Result<()> {
@@ -597,6 +602,21 @@ impl Store {
         if &hashes != expected {
             return Err(JournalError::Conflict);
         }
+        // Only compare after validating the staged data and rechecking the
+        // preview signatures. Absent optional files stay absent when empty.
+        let unchanged = |key: &str| {
+            current[key].as_ref().map_or_else(
+                || candidate.0[key].is_empty(),
+                |file| file.data.as_slice() == candidate.0[key].as_slice(),
+            )
+        };
+        if KEYS.iter().all(|key| unchanged(key)) {
+            // No transaction has been published. Discard only this private
+            // staging directory, which contains no recoverable changes.
+            fs::remove_dir_all(&backup).map_err(|_| JournalError::Unavailable)?;
+            return sync_dir(&backups);
+        }
+        let keep_core = ["core", "nginx", "locations"].iter().all(|key| unchanged(key));
         atomic(
             &self.root.join("transaction.json"),
             serde_json::to_vec(&json!({ "id": id }))
@@ -609,17 +629,17 @@ impl Store {
             return Err(JournalError::Unavailable);
         }
         let applied = (|| {
-            hooks.stop()?;
+            if keep_core {
+                hooks.stop_dependents()?;
+            } else {
+                hooks.stop()?;
+            }
             // A writer may have changed the files while services were stopping.
             // Cooperating writers must also hold the shared update lock.
             let mut expected_files = expected.clone();
             self.verify(&expected_files)?;
             for key in KEYS {
-                // A rate-only update retains absent optional files as absent.
-                if current[key].is_none()
-                    && candidate.0[key].is_empty()
-                    && ["locations", "pool"].contains(&key)
-                {
+                if unchanged(key) {
                     continue;
                 }
                 let info = manifest["files"][key]
@@ -890,6 +910,8 @@ mod tests {
     }
     #[derive(Default)]
     struct FakeHooks {
+        dependent_stops: usize,
+        validations: usize,
         stops: usize,
         starts: usize,
         fail: Option<&'static str>,
@@ -900,9 +922,14 @@ mod tests {
     }
     impl Hooks for FakeHooks {
         fn validate(&mut self, path: &Path) -> Result<()> {
+            self.validations += 1;
             if self.tamper {
                 fs::write(path.join("new.core"), "tampered").unwrap();
             }
+            Ok(())
+        }
+        fn stop_dependents(&mut self) -> Result<()> {
+            self.dependent_stops += 1;
             Ok(())
         }
         fn stop(&mut self) -> Result<()> {
@@ -1137,6 +1164,72 @@ mod tests {
             fixture.old();
         }
     }
+    fn unchanged_candidate(fixture: &Fixture) -> Candidate {
+        Candidate::new(
+            KEYS.iter()
+                .map(|key| (key.to_string(), fs::read(&fixture.paths[*key]).unwrap_or_default()))
+                .collect(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn repeated_apply_validates_without_writes_or_service_switch() {
+        let f = Fixture::new();
+        let expected = f.store.snapshot().unwrap();
+        let same = unchanged_candidate(&f);
+        let mut hooks = FakeHooks::default();
+        f.store.apply(&expected, &same, &mut hooks).unwrap();
+        assert_eq!(hooks.validations, 1);
+        assert_eq!((hooks.stops, hooks.dependent_stops, hooks.starts), (0, 0, 0));
+        assert_eq!(fs::read_dir(f.store.root.join("backups")).unwrap().count(), 0);
+        assert!(!f.store.root.join("transaction.json").exists());
+        f.old();
+        hooks.tamper = true;
+        assert_eq!(f.store.apply(&expected, &same, &mut hooks), Err(JournalError::Conflict));
+        f.old();
+    }
+
+    #[test]
+    fn metadata_switch_preserves_core_and_unchanged_files() {
+        let f = Fixture::new();
+        let expected = f.store.snapshot().unwrap();
+        let core = File::open(&f.paths["core"]).unwrap();
+        let mut candidate = unchanged_candidate(&f);
+        candidate.0.get_mut("settings").unwrap().push(b'!');
+        let mut hooks = FakeHooks::default();
+        f.store.apply(&expected, &candidate, &mut hooks).unwrap();
+        assert_eq!((hooks.stops, hooks.dependent_stops, hooks.starts), (0, 1, 1));
+        assert_eq!(core.metadata().unwrap().ino(), fs::metadata(&f.paths["core"]).unwrap().ino());
+        assert_eq!(fs::read(&f.paths["settings"]).unwrap(), b"old-settings!");
+        assert_eq!(f.store.apply(&expected, &candidate, &mut hooks), Err(JournalError::Conflict));
+    }
+
+    #[test]
+    fn forwarding_changes_still_require_full_stop() {
+        for key in ["core", "nginx", "locations"] {
+            let f = Fixture::new();
+            let expected = f.store.snapshot().unwrap();
+            let mut candidate = unchanged_candidate(&f);
+            candidate.0.get_mut(key).unwrap().push(b'!');
+            let mut hooks = FakeHooks::default();
+            f.store.apply(&expected, &candidate, &mut hooks).unwrap();
+            assert_eq!((hooks.stops, hooks.dependent_stops, hooks.starts), (1, 0, 1));
+        }
+    }
+
+    #[test]
+    fn metadata_failure_still_uses_full_rollback() {
+        let f = Fixture::new();
+        let expected = f.store.snapshot().unwrap();
+        let mut candidate = unchanged_candidate(&f);
+        candidate.0.get_mut("settings").unwrap().push(b'!');
+        let mut hooks = FakeHooks { fail: Some("settings"), ..FakeHooks::default() };
+        assert_eq!(f.store.apply(&expected, &candidate, &mut hooks), Err(JournalError::RolledBack));
+        assert_eq!((hooks.stops, hooks.dependent_stops, hooks.starts), (1, 1, 1));
+        f.old();
+    }
+
     #[test]
     fn snapshot_waits_for_an_existing_update_lock() {
         let fixture = Fixture::new();

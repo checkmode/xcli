@@ -30,6 +30,9 @@ impl<H: Hooks> Hooks for Validated<H> {
     fn stop(&mut self) -> Result<()> {
         self.inner.stop()
     }
+    fn stop_dependents(&mut self) -> Result<()> {
+        self.inner.stop_dependents()
+    }
     fn start_and_check(&mut self) -> Result<()> {
         self.inner.start_and_check()
     }

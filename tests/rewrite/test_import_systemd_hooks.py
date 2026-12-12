@@ -66,6 +66,17 @@ printf 'checkpoint\\n' >> '{trace}'
                     'systemctl start xcli-panel.service','nginx -t','systemctl reload nginx.service',
                     'systemctl start xcli-monitor.service'])
                 self.assertTrue(active.exists())
+                trace.write_text('')
+                args[1]='metadata'
+                completed=subprocess.run(args,capture_output=True,timeout=20)
+                self.assertEqual(completed.returncode,0)
+                self.assertEqual(trace.read_text().splitlines(),[
+                    'systemctl stop xcli-monitor.service xcli-panel.service',
+                    'systemctl is-active --quiet xcli-core.service', 'checkpoint',
+                    'systemctl start xcli-core.service', 'systemctl start xcli-panel.service',
+                    'nginx -t','systemctl reload nginx.service',
+                    'systemctl start xcli-monitor.service'])
+                self.assertTrue(active.exists())
                 trace.write_text('');trace.chmod(0o666);failure.touch()
                 failed=subprocess.run([BINARY,'stop',str(root),str(UID),str(GID),str(server.server_port)],
                     capture_output=True,timeout=20)

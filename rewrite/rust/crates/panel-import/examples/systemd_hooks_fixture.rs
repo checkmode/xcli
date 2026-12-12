@@ -12,7 +12,7 @@ fn main() {
     let gid = args.next().and_then(|v| v.parse().ok()).unwrap_or(0);
     let port = args.next().and_then(|v| v.parse().ok()).unwrap_or(0);
     if unsafe { libc::geteuid() } != 0
-        || !["switch", "stop"].contains(&mode.as_str())
+        || !["switch", "stop", "metadata"].contains(&mode.as_str())
         || root.parent() != Some(Path::new("/var/lib"))
         || !root
             .file_name()
@@ -42,8 +42,12 @@ fn main() {
         health_timeout: Duration::from_secs(5),
     };
     let result = ServiceHooks::new(options).and_then(|mut hooks| {
-        hooks.stop()?;
-        if mode == "switch" {
+        if mode == "metadata" {
+            hooks.stop_dependents()?;
+        } else {
+            hooks.stop()?;
+        }
+        if mode != "stop" {
             hooks.start_and_check()?;
         }
         Ok(())

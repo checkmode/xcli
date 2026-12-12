@@ -232,7 +232,7 @@ impl Hooks for ServiceHooks {
     fn validate(&mut self, _: &Path) -> Result<()> {
         Ok(())
     }
-    fn stop(&mut self) -> Result<()> {
+    fn stop_dependents(&mut self) -> Result<()> {
         let o = &self.options;
         if self
             .require_systemctl(&["stop", &o.monitor_unit, &o.panel_unit])
@@ -254,6 +254,11 @@ impl Hooks for ServiceHooks {
                 return Err(JournalError::Unavailable);
             }
         }
+        Ok(())
+    }
+    fn stop(&mut self) -> Result<()> {
+        self.stop_dependents()?;
+        let o = &self.options;
         if self.require_systemctl(&["stop", &o.core_unit]).is_err() {
             self.restart_dependents();
             return Err(JournalError::Unavailable);
