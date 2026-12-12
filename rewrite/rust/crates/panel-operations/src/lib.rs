@@ -5,6 +5,7 @@
 //! the panel; these components do not control Xray.
 pub mod alarm;
 pub mod notifications;
+mod rolling;
 pub mod sender;
 pub mod webhook;
 use rusqlite::{params, Connection, OpenFlags, Transaction, TransactionBehavior};
@@ -124,6 +125,7 @@ impl CachedHistory {
 }
 
 pub struct History {
+    rolling: Option<rolling::Month>,
     tracked: Option<i64>,
     cache: BTreeMap<String, CachedHistory>,
     db: Connection,
@@ -144,8 +146,15 @@ impl History {
             .map_err(|_| Error::Unavailable)?;
         let tx = db.unchecked_transaction().map_err(|_| Error::Unavailable)?;
         let tracked = tracked_schema(&tx).map_err(|_| Error::Unavailable)?;
+        let rolling =
+            if tracked.is_some() && rolling::installed(&tx).map_err(|_| Error::Unavailable)? {
+                Some(rolling::Month::default())
+            } else {
+                None
+            };
         tx.commit().map_err(|_| Error::Unavailable)?;
         Ok(Self {
+            rolling,
             tracked,
             db,
             transports,
@@ -173,6 +182,15 @@ impl History {
         let schema = tx
             .query_row("PRAGMA schema_version", [], |r| r.get::<_, i64>(0))
             .map_err(|_| Error::Unavailable)?;
+        if range == "30d" && start >= 0 && self.tracked == Some(schema) {
+            if let Some(month) = &mut self.rolling {
+                if let Some(bytes) = month.response(&tx, &self.transports, start, now)? {
+                    return Ok(bytes);
+                }
+                // Non-integral timings require the original sample order.
+                self.rolling = None;
+            }
+        }
         let version = if self.tracked == Some(schema) {
             Version::History(
                 tx.query_row(
@@ -272,7 +290,7 @@ impl History {
 }
 
 fn traffic_stats(tx: &Transaction, bucket: i64, start: i64, now: i64) -> Result<Vec<Value>> {
-    let mut statement = tx.prepare("SELECT (ts/?1)*?1,SUM(upload),SUM(download),COUNT(*) FROM traffic_history WHERE ts>=?2 AND ts<=?3 GROUP BY ts/?1 ORDER BY ts/?1").map_err(|_| Error::Unavailable)?;
+    let mut statement = tx.prepare_cached("SELECT (ts/?1)*?1,SUM(upload),SUM(download),COUNT(*) FROM traffic_history WHERE ts>=?2 AND ts<=?3 GROUP BY ts/?1 ORDER BY ts/?1").map_err(|_| Error::Unavailable)?;
     let rows = statement.query_map(params![bucket,start,now], |row| Ok(json!({"ts":row.get::<_,i64>(0)?,"upload":row.get::<_,i64>(1)?,"download":row.get::<_,i64>(2)?,"minutes":row.get::<_,i64>(3)?}))).map_err(|_| Error::Unavailable)?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|_| Error::Unavailable)
@@ -287,7 +305,8 @@ fn snapshot(
     now: i64,
 ) -> Result<Value> {
     let traffic = traffic_stats(tx, bucket, start, now)?;
-    let (probes, summary) = probe_stats(tx, start, now, bucket).map_err(|_| Error::Unavailable)?;
+    let (probes, series) = probe_stats(tx, start, now, bucket).map_err(|_| Error::Unavailable)?;
+    let summary = summaries(series);
     let first: Option<i64> = tx
         .query_row("SELECT MIN(ts) FROM probe_history", [], |row| row.get(0))
         .map_err(|_| Error::Unavailable)?;
@@ -298,6 +317,7 @@ fn snapshot(
 }
 #[derive(Default)]
 struct Timing {
+    inexact: bool,
     sum: f64,
     count: u64,
 }
@@ -305,6 +325,7 @@ struct Timing {
 impl Timing {
     fn add(&mut self, value: Option<f64>) {
         if let Some(ms) = value {
+            self.inexact |= ms.fract() != 0.0 || ms < 0.0;
             self.sum += ms;
             self.count += 1;
         }
@@ -342,6 +363,12 @@ impl ProbeStats {
     }
 }
 
+#[derive(Default)]
+struct Series {
+    current: Option<ProbeStats>,
+    total: ProbeStats,
+}
+
 // The primary key orders samples by time. Accumulate both views in one scan,
 // flushing each bucket before starting the next one, without temporary sorts.
 fn probe_stats(
@@ -349,19 +376,14 @@ fn probe_stats(
     start: i64,
     now: i64,
     bucket: i64,
-) -> rusqlite::Result<(Vec<Value>, Vec<Value>)> {
-    let mut statement = tx.prepare(
+) -> rusqlite::Result<(Vec<Value>, BTreeMap<String, Series>)> {
+    let mut statement = tx.prepare_cached(
         "SELECT ts,transport,status,https_ms,udp_ms FROM probe_history
          WHERE ts>=? AND ts<=? ORDER BY ts",
     )?;
     let mut rows = statement.query(params![start, now])?;
     // Keep both accumulators together for one lookup per sample. Updating
     // totals in sample order also preserves floating point rounding.
-    #[derive(Default)]
-    struct Series {
-        current: Option<ProbeStats>,
-        total: ProbeStats,
-    }
     let mut series = BTreeMap::<String, Series>::new();
     let mut probes = Vec::new();
     let mut timestamp = start;
@@ -380,26 +402,41 @@ fn probe_stats(
             flush(timestamp, &mut series);
             timestamp = ts;
         }
-        let transport = row.get_ref(1)?.as_str().map_err(|_| rusqlite::Error::InvalidQuery)?;
-        let status = row.get_ref(2)?.as_str().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let transport = row
+            .get_ref(1)?
+            .as_str()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let status = row
+            .get_ref(2)?
+            .as_str()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
         let https = row.get(3)?;
         let udp = row.get(4)?;
         let item = match series.get_mut(transport) {
             Some(item) => item,
             None => series.entry(transport.to_owned()).or_default(),
         };
-        item.current.get_or_insert_default().record(status, https, udp);
+        item.current
+            .get_or_insert_default()
+            .record(status, https, udp);
         item.total.record(status, https, udp);
     }
     flush(timestamp, &mut series);
-    let summary = series.into_iter().map(|(transport, item)| {
-        let row = item.total;
-        let mut value = row.fields(&transport);
-        let total = row.healthy + row.failed;
-        value["success_percent"] = json!((total > 0).then(|| 100.0 * row.healthy as f64 / total as f64));
-        value
-    }).collect();
-    Ok((probes, summary))
+    Ok((probes, series))
+}
+
+fn summaries(series: BTreeMap<String, Series>) -> Vec<Value> {
+    series
+        .into_iter()
+        .map(|(transport, item)| {
+            let row = item.total;
+            let mut value = row.fields(&transport);
+            let total = row.healthy + row.failed;
+            value["success_percent"] =
+                json!((total > 0).then(|| 100.0 * row.healthy as f64 / total as f64));
+            value
+        })
+        .collect()
 }
 
 fn record_history(

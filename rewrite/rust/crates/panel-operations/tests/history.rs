@@ -213,3 +213,42 @@ fn tracked_history_matches_full_scan_after_tail_and_historical_edits() {
         }
     }
 }
+
+#[test]
+fn rolling_month_matches_full_scan_across_retention_edits_and_clock_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("panel.sqlite");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("PRAGMA journal_mode=WAL").unwrap();
+    drop(History::open(&path, vec![]).unwrap());
+    db.execute_batch(include_str!("../sql/history-cache.sql")).unwrap();
+    db.execute_batch(include_str!("../sql/history-buckets.sql")).unwrap();
+    let mut history = History::open(&path, vec!["reality".into()]).unwrap();
+    let now = 7_200_000;
+    let check = |h: &mut History, at| {
+        let bytes = h.query_json("30d", at).unwrap();
+        let actual: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(actual, h.query("30d", at).unwrap());
+    };
+    for sql in [
+        "SELECT 1",
+        "INSERT INTO probe_history VALUES(4608000,'reality','healthy',8,9),
+           (5000000,'other','failed',2,NULL),(7200005,'reality','unknown',NULL,NULL)",
+        "INSERT INTO traffic_history VALUES(4608000,1,2),(5000000,3,4),(7200006,11,12)",
+        "DELETE FROM probe_history WHERE ts=4608000; DELETE FROM traffic_history WHERE ts=4608000",
+        "UPDATE probe_history SET ts=6000000 WHERE ts=5000000",
+        "UPDATE traffic_history SET ts=6500000 WHERE ts=5000000",
+        "INSERT OR REPLACE INTO probe_history(rowid,ts,transport,status,https_ms,udp_ms)
+         SELECT rowid,6100000,'reality','healthy',1,2 FROM probe_history WHERE ts=6000000",
+        "INSERT OR REPLACE INTO traffic_history VALUES(6500000,23,45)",
+    ] {
+        db.execute_batch(sql).unwrap();
+        for offset in [0, 1, 5, 6, 2, 7200, -1, 0] {
+            check(&mut history, now + offset);
+        }
+    }
+    db.execute("UPDATE probe_history SET https_ms=1.75", []).unwrap();
+    check(&mut history, now);
+    db.execute("DELETE FROM probe_history", []).unwrap();
+    check(&mut history, now);
+}
