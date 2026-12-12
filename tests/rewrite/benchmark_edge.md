@@ -400,3 +400,43 @@ CPU and memory before interpreting a throughput improvement.
 
 All modes are confined to temporary fixtures. Discard the fixture to roll
 back. No listener, subscription or client profile is installed.
+
+## HTTP/2 pool budget and persistent streams
+
+The two split variants differ only on the interactive outbound. The first
+uses XMUX maxConcurrency 1. The second uses maxConnections 4, which lets
+active probes share a carrier. Both keep the same request and lifetime
+ranges and leave the bulk outbound untouched. This is a pool setting,
+not a process-wide limit on sockets. Use the same host and defaults for
+each file. Check each completed SSH command before consuming the output.
+
+```sh
+set -e
+for mode in h2-bound h2-bound-weak h2-bound-fault h2-base h2-split-soak h2-bound-soak
+do
+    python3 tests/rewrite/run_edge_remote.py lab-host "$mode" > "$mode.jsonl"
+done
+python3 tests/rewrite/check_mixed.py --bound h2-bound.jsonl
+python3 tests/rewrite/check_mixed.py --bound h2-bound-weak.jsonl
+python3 tests/rewrite/check_mixed.py --h2-long h2-base.jsonl h2-split-soak.jsonl
+python3 tests/rewrite/check_mixed.py --h2-long h2-base.jsonl h2-bound-soak.jsonl
+python3 tests/rewrite/check_mixed.py --bound-long h2-split-soak.jsonl h2-bound-soak.jsonl
+```
+
+The short comparisons alternate A/B, B/A, A/B. Each soak lasts 1800 s.
+Keep two TCP sessions open for the full run, one through each application
+path (the same local listener twice for WebSocket). Send distinct sequence
+numbers during every download and once at the end. Never reconnect either
+session. Read the probe reply first. Bulk heartbeat time therefore includes
+any wait for the probe reply and is an upper bound. Use these streams for
+continuity checks. Mixed percentiles use independent short connections.
+Each completed soak must contain 361 samples for both streams, 2880 mixed
+samples and 360 verified transfers per direction. Compare RSS and open file
+descriptors at the same points in each run. A short spike in descriptor
+counts during setup alone does not establish a leak.
+
+The h2-bound-fault workload opens eight interactive streams before four
+bulk streams and checks that the interactive streams use four carriers.
+Separate trials cut the first carrier in either pool. All streams in the
+other pool must survive. Count affected streams rather than assuming one
+loss per disconnection. Ten new exchanges must succeed with unique data.

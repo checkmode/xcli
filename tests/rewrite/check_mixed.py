@@ -54,15 +54,66 @@ def check_combined(rows):
     return width
 
 
-def complete(rows, order, batches, *, early_pair=False, fast_pair=False, combined=False, h2_pair=False):
+def check_percentiles(row, key, count):
+    raw = sorted(row[key + "_samples_ms"])
+    if len(raw) != count or not all(math.isfinite(v) and v > 0 for v in raw):
+        raise ValueError("missing or invalid " + key + " samples")
+    for q in (50, 95, 99):
+        value = raw[math.ceil(q * len(raw) / 100) - 1]
+        if value != row[key + "_ms"][f"p{q}"]:
+            raise ValueError("inconsistent " + key + " percentile")
+
+
+def check_h2(results, bounded, long):
+    policies = set()
+    for r in results:
+        h2 = r["layer"] == "h2"
+        single = r.get("h2_single", False)
+        split = r.get("h2_split", False)
+        bound = r.get("h2_bound", 0)
+        if (
+            r["ws_mux"] or r["client_ports"] != 1 + int(split)
+            or r["exit"] != "socks-auth" or r.get("fast_client", False)
+            or bound not in (0, 4)
+            or (bound and (not split or single))
+            or (split and not (single or bound))
+            or (not h2 and (single or split or bound))
+            or (h2 and r["preread_kib"] != 256)
+            or (bounded and not split)
+            or (long and (r["edge_loss"] != "0%" or (h2 and not split)))
+        ):
+            raise ValueError("unexpected HTTP/2 comparison profile")
+        if h2:
+            policies.add((single, split, bound))
+        if long:
+            for key in ("heartbeat", "bulk_heartbeat"):
+                check_percentiles(r, key, 361)
+            for sample in r["samples"]:
+                for proc in ("nginx", "client", "core"):
+                    if not (sample[proc]["fds"] > 0 and sample[proc]["rss_kib"] > 0):
+                        raise ValueError("missing process sample")
+    if not bounded and len(policies) != 1:
+        raise ValueError("inconsistent HTTP/2 policies")
+
+
+def complete(rows, order, batches, *, early_pair=False, fast_pair=False,
+             combined=False, h2_pair=False, bounded=False):
     results = [r for r in rows if "phase" not in r]
-    arms = [int(r["layer"] == "h2") if h2_pair else r["ws_mux"] for r in results]
+    if bounded:
+        h2_pair = True
+        arms = [int(r["h2_bound"] == 4) for r in results]
+    elif h2_pair:
+        arms = [int(r["layer"] == "h2") for r in results]
+    else:
+        arms = [r["ws_mux"] for r in results]
     if arms != order:
         raise ValueError("missing, extra or out-of-order trial")
     width = 4
     if combined or h2_pair:
-        if (combined and h2_pair) or early_pair or fast_pair or batches != 12 or order != [0, 1, 1, 0, 0, 1]:
-            raise ValueError("expected three matched comparisons")
+        short = batches == 12 and order == [0, 1, 1, 0, 0, 1]
+        soak = h2_pair and batches == 360 and order == [0, 1]
+        if (combined and h2_pair) or early_pair or fast_pair or not (short or soak):
+            raise ValueError("expected three matched comparisons or one soak pair")
     if combined:
         width = check_combined(results)
     elif fast_pair:
@@ -82,20 +133,7 @@ def complete(rows, order, batches, *, early_pair=False, fast_pair=False, combine
     elif any(r.get("early", False) is not False for r in results):
         raise ValueError("unexpected early data in a Mux comparison")
     if h2_pair:
-        policies = {
-            (r.get("h2_single", False), r.get("h2_split", False))
-            for r in results if r["layer"] == "h2"
-        }
-        if len(policies) != 1 or any(
-            r["ws_mux"] or r["client_ports"] != 1 + int(r.get("h2_split", False))
-            or r["exit"] != "socks-auth"
-            or (r.get("h2_split", False) and not r.get("h2_single", False))
-            or (r["layer"] == "websocket" and r.get("h2_single", False))
-            or r.get("fast_client", False)
-            or (r["layer"] == "h2" and r["preread_kib"] != 256)
-            for r in results
-        ):
-            raise ValueError("unexpected HTTP/2 comparison profile")
+        check_h2(results, bounded, batches == 360)
     conditions = set()
     for r in results:
         conditions.add((r["exit_backlog"], r["edge_loss"], r["exit"]))
@@ -112,15 +150,7 @@ def complete(rows, order, batches, *, early_pair=False, fast_pair=False, combine
         ):
             raise ValueError("inconsistent workload, edge delays or throttling")
         if batches == 60 or combined or h2_pair:
-            raw = sorted(r["mixed_samples_ms"])
-            if len(raw) != r["mixed_count"] or not all(
-                math.isfinite(v) and v > 0 for v in raw
-            ):
-                raise ValueError("missing or invalid tail samples")
-            for q in (50, 95, 99):
-                value = raw[math.ceil(q * len(raw) / 100) - 1]
-                if value != r["mixed_ms"][f"p{q}"]:
-                    raise ValueError("inconsistent tail percentile")
+            check_percentiles(r, "mixed", r["mixed_count"])
         if batches == 360 and not (
             r["duration_s"] >= 1800 and r["heartbeats"] == 361
         ):
@@ -149,7 +179,7 @@ def compare(results):
     for i in range(0, len(results), 2):
         base, split = sorted(
             results[i : i + 2], key=lambda r: (
-                r["ws_mux"], r.get("early", False), r.get("layer") == "h2"
+                r["ws_mux"], r.get("early", False), r.get("layer") == "h2", r.get("h2_bound", 0)
             )
         )
         yield {
@@ -178,6 +208,9 @@ def main():
     mode.add_argument("--fast-long", action="store_true")
     mode.add_argument("--combined", action="store_true")
     mode.add_argument("--h2", action="store_true")
+    mode.add_argument("--h2-long", action="store_true")
+    mode.add_argument("--bound", action="store_true")
+    mode.add_argument("--bound-long", action="store_true")
     args = parser.parse_args()
     try:
         rows = [
@@ -185,7 +218,9 @@ def main():
             for path in args.files
             for line in path.read_text().splitlines()
         ]
-        if args.fast_long:
+        if args.h2_long or args.bound_long:
+            trials = complete(rows, [0, 1], 360, h2_pair=True, bounded=args.bound_long)
+        elif args.fast_long:
             trials = complete(rows, [1, 1], 360, fast_pair=True)
         elif args.early_long:
             trials = complete(rows, [1, 1], 360, early_pair=True)
@@ -194,7 +229,8 @@ def main():
         elif args.tail:
             trials = complete(rows, [0, 1], 60)
         else:
-            trials = complete(rows, [0, 1, 1, 0, 0, 1], 12, combined=args.combined, h2_pair=args.h2)
+            trials = complete(rows, [0, 1, 1, 0, 0, 1], 12, combined=args.combined,
+                              h2_pair=args.h2, bounded=args.bound)
         print(json.dumps(list(compare(trials)), indent=2))
     except (OSError, TypeError, KeyError, ValueError) as exc:
         parser.error(str(exc))

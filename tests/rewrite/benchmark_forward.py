@@ -115,8 +115,13 @@ COMBINED = os.getenv("BENCH_COMBINED") == "1"
 H2_PAIR = os.getenv("BENCH_H2_PAIR") == "1"
 H2_SINGLE = os.getenv("BENCH_H2_SINGLE") == "1"
 H2_SPLIT = os.getenv("BENCH_H2_SPLIT") == "1"
-if H2_SPLIT and not (H2_SINGLE and (H2_PAIR or (MIXED and FAULT))):
-    raise ValueError("separate HTTP/2 pools require the single-stream probe policy")
+H2_BOUND = int(os.getenv("BENCH_H2_BOUND", "0"))
+if H2_BOUND and (H2_BOUND != 4 or not H2_SPLIT or H2_SINGLE):
+    raise ValueError("bounded HTTP/2 requires a separate four-connection pool")
+if H2_SPLIT and not (
+    LAYER == "h2" and (H2_SINGLE or H2_BOUND) and (H2_PAIR or (MIXED and FAULT))
+):
+    raise ValueError("invalid HTTP/2 split profile")
 if H2_SINGLE and LAYER != "h2":
     raise ValueError("single-stream H2 requires the H2 transport")
 SYNC = COMBINED or H2_PAIR or H2_SPLIT
@@ -466,6 +471,7 @@ def measure(connect, core, nginx, client_proc, bulk_connect, target):
             report["preread_kib"] = PREREAD
             report["h2_single"] = H2_SINGLE
             report["h2_split"] = H2_SPLIT
+            report["h2_bound"] = H2_BOUND
         if SYNC:
             report["client_ports"] = 2 if MUX or H2_SPLIT else 1
         report["new_ms"] = percentiles(list(pool.map(first, range(100))))
@@ -514,13 +520,25 @@ def measure(connect, core, nginx, client_proc, bulk_connect, target):
             sentinel = stack.enter_context(connect())
             sentinel.sendall(b"e")
             heartbeat = []
+            if H2_PAIR:
+                bulk_sentinel = stack.enter_context(bulk_connect())
+                bulk_sentinel.sendall(b"e")
+                bulk_heartbeat = []
 
             def check_stream(index):
                 payload = index.to_bytes(8, "big")
                 sent = time.monotonic()
+                if H2_PAIR:
+                    bulk_payload = (index + 10000).to_bytes(8, "big")
+                    bulk_sent = time.monotonic()
+                    bulk_sentinel.sendall(bulk_payload)
+                    sent = time.monotonic()
                 sentinel.sendall(payload)
                 assert receive(sentinel, 8) == payload
                 heartbeat.append((time.monotonic() - sent) * 1000)
+                if H2_PAIR:
+                    assert receive(bulk_sentinel, 8) == bulk_payload
+                    bulk_heartbeat.append((time.monotonic() - bulk_sent) * 1000)
 
         before = {key: cpu(proc.pid) for key, proc in processes.items()}
         speeds = {"d": [], "u": []}
@@ -576,6 +594,10 @@ def measure(connect, core, nginx, client_proc, bulk_connect, target):
                 check_stream(PACED // 5)
                 report["heartbeat_ms"] = percentiles(heartbeat)
                 report["heartbeats"] = len(heartbeat)
+                if H2_PAIR:
+                    report["heartbeat_samples_ms"] = [round(t, 3) for t in heartbeat]
+                    report["bulk_heartbeat_samples_ms"] = [round(t, 3) for t in bulk_heartbeat]
+                    report["bulk_heartbeat_ms"] = percentiles(bulk_heartbeat)
                 report["duration_s"] = round(time.monotonic() - begin, 3)
             report["samples"].append(counters(processes))
         report["mbps"] = speeds
@@ -705,9 +727,17 @@ def interrupt_carrier(connect, bridge, bulk_connect):
 
     with contextlib.ExitStack() as stack:
         sockets = []
-        total = 6 if H2_SPLIT else 4
+        probes = 8 if H2_BOUND else 2
+        total = probes + 4 if H2_SPLIT else 4
+        cut_bulk = MIXED and os.getenv("BENCH_CUT_BULK") == "1"
+        probe_carriers = 0
         for seq in range(total):
-            factory = bulk_connect if MIXED and seq >= 2 else connect
+            if MIXED and seq == probes:
+                with bridge.lock:
+                    probe_carriers = len(bridge.connections)
+                    if H2_BOUND:
+                        assert probe_carriers == H2_BOUND, probe_carriers
+            factory = bulk_connect if MIXED and seq >= probes else connect
             sock = stack.enter_context(factory())
             sockets.append(sock)
             sock.settimeout(3)
@@ -722,7 +752,7 @@ def interrupt_carrier(connect, bridge, bulk_connect):
                 assert carriers == 4 // (MUX or 1), carriers
             start = time.monotonic()
             # Sequential, acknowledged opens make the carrier order deterministic.
-            victim = 2 if MIXED and os.getenv("BENCH_CUT_BULK") == "1" else 0
+            victim = probe_carriers if cut_bulk else 0
             bridge.connections[victim].shutdown(socket.SHUT_RDWR)
 
         def survived(item):
@@ -736,8 +766,10 @@ def interrupt_carrier(connect, bridge, bulk_connect):
         with ThreadPoolExecutor(max_workers=total) as pool:
             status = list(pool.map(survived, enumerate(sockets)))
             lost = status.count(False)
-            if H2_SPLIT and victim == 2:
-                assert all(status[:2]) and not status[2], status
+            if H2_SPLIT and cut_bulk:
+                assert all(status[:probes]) and not status[probes], status
+            elif H2_BOUND:
+                assert not status[0] and all(status[probes:]), status
             elif MIXED:
                 assert status == [i != victim for i in range(total)], status
         if LAYER == "h2" and (not H2_SINGLE or H2_SPLIT):
@@ -748,7 +780,7 @@ def interrupt_carrier(connect, bridge, bulk_connect):
         times = []
         for seq in range(10):
             sent = time.monotonic()
-            factory = bulk_connect if victim == 2 else connect
+            factory = bulk_connect if cut_bulk else connect
             with factory() as sock:
                 exchange(sock, 200 + seq, True)
             times.append((time.monotonic() - sent) * 1000)
@@ -762,10 +794,12 @@ def interrupt_carrier(connect, bridge, bulk_connect):
                     h2_single=H2_SINGLE,
                     carriers=carriers,
                     mixed=MIXED,
-                    cut_bulk=victim == 2,
+                    cut_bulk=cut_bulk,
+                    probe_carriers=probe_carriers,
                     interrupted=lost,
                     healthy_after_loss=total - lost,
                     h2_split=H2_SPLIT,
+                    h2_bound=H2_BOUND,
                     survivors=status,
                     early=EARLY,
                     fast_client=FAST_CLIENT,
@@ -954,13 +988,13 @@ def run():
                 type="field", inboundTag=["probe-in"], network="tcp",
                 outboundTag="probe-out",
             )])
-        if H2_SINGLE:
+        if H2_SINGLE or H2_BOUND:
             # Keep the normal request and lifetime ranges when changing concurrency.
             settings = client["outbounds"][-1]["streamSettings"]
             settings["xhttpSettings"] = dict(
                 settings["xhttpSettings"],
                 xmux=dict(
-                    maxConcurrency=1,
+                    **(dict(maxConnections=H2_BOUND) if H2_BOUND else dict(maxConcurrency=1)),
                     hMaxRequestTimes="600-900",
                     hMaxReusableSecs="1800-3000",
                 ),

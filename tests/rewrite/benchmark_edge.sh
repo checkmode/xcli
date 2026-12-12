@@ -18,6 +18,7 @@ preread=64
 h2_pair=0
 h2_single=0
 h2_split=0
+h2_bound=0
 cut_tls=0
 fast=off
 fast_client=0
@@ -33,7 +34,7 @@ run_case() {
             --setenv="BENCH_FAST=$fast" --setenv="BENCH_FAST_CLIENT=$fast_client" \
             --setenv="BENCH_PARENT_NET=$(readlink /proc/self/ns/net)" \
             --setenv="BENCH_H2_SINGLE=$h2_single" --setenv="BENCH_H2_SPLIT=$h2_split" \
-            --setenv="BENCH_H2_PAIR=$h2_pair" --setenv="BENCH_CUT_TLS=$cut_tls" \
+            --setenv="BENCH_H2_BOUND=$h2_bound" --setenv="BENCH_H2_PAIR=$h2_pair" --setenv="BENCH_CUT_TLS=$cut_tls" \
             --setenv="BENCH_PREREAD=$preread" --setenv="BENCH_FRAME_CHECK=$frames" \
             --setenv="BENCH_EARLY=${6:-0}" --setenv="BENCH_CARRIER_LOSS=$fault" \
             --setenv="BENCH_EXIT_EDGE=$exit_edge" --setenv="BENCH_PACED=$paced" \
@@ -74,7 +75,38 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
-    h2-split-fault)
+    h2-bound|h2-bound-weak)
+        h2_pair=1
+        mixed=1
+        exit_edge=1
+        h2_split=1
+        paced=60
+        preread=256
+        loss=0%
+        if [ "$1" = h2-bound-weak ]; then loss=0.25%; fi
+        for h2_bound in 0 4 4 0 0 4; do
+            h2_single=0
+            if [ "$h2_bound" = 0 ]; then h2_single=1; fi
+            run_case 4 h2 0 "$loss" 0
+        done ;;
+    h2-base|h2-split-soak|h2-bound-soak)
+        h2_pair=1
+        mixed=1
+        exit_edge=1
+        paced=1800
+        if [ "$1" = h2-base ]; then
+            run_case 4 websocket 0 0% 0
+        else
+            preread=256
+            h2_single=1
+            h2_split=1
+            if [ "$1" = h2-bound-soak ]; then
+                h2_single=0
+                h2_bound=4
+            fi
+            run_case 4 h2 0 0% 0
+        fi ;;
+    h2-split-fault|h2-bound-fault)
         fault=1
         mixed=1
         exit_edge=1
@@ -82,6 +114,10 @@ case "${1:-baseline}" in
         preread=256
         h2_single=1
         h2_split=1
+        if [ "$1" = h2-bound-fault ]; then
+            h2_single=0
+            h2_bound=4
+        fi
         for cut_bulk in 0 1; do
             run_case 4 h2 0 0% 0
         done ;;
@@ -281,5 +317,5 @@ case "${1:-baseline}" in
     soak-base) run_case 4 websocket 0 0% 1800 ;;
     soak-reuse) run_case 4 websocket 1 0% 1800 ;;
     soak-mux) run_case 4 websocket 4 0% 1800 ;;
-    *) echo "usage: $0 [baseline|h2-split-fault|h2-fault|h2-window|h2-mixed|h2-weak|h2-single|h2-single-weak|h2-split|h2-split-weak|combined|combined-wide|combined-weak|fast-fault|fast-base|fast-soak|fast-exit|fast-access|fast-fallback|fast-both|fast-stack|fast-hy2|cold-ws|cold-split|cold-weak|cold-fault|cold-soak|mux|weak|reuse|reuse-weak|mihomo|mihomo-weak|chain|chain-http|paced|mixed|mixed-weak|mixed-http|burst|burst-gate|burst-pairs|mixed-fault|mixed-base|mixed-reuse|tail-base|tail-reuse|sustained|drain|fault|soak-base|soak-reuse|soak-mux]" >&2; exit 2 ;;
+    *) echo "usage: $0 [baseline|h2-bound|h2-bound-weak|h2-bound-fault|h2-bound-soak|h2-base|h2-split-soak|h2-split-fault|h2-fault|h2-window|h2-mixed|h2-weak|h2-single|h2-single-weak|h2-split|h2-split-weak|combined|combined-wide|combined-weak|fast-fault|fast-base|fast-soak|fast-exit|fast-access|fast-fallback|fast-both|fast-stack|fast-hy2|cold-ws|cold-split|cold-weak|cold-fault|cold-soak|mux|weak|reuse|reuse-weak|mihomo|mihomo-weak|chain|chain-http|paced|mixed|mixed-weak|mixed-http|burst|burst-gate|burst-pairs|mixed-fault|mixed-base|mixed-reuse|tail-base|tail-reuse|sustained|drain|fault|soak-base|soak-reuse|soak-mux]" >&2; exit 2 ;;
 esac

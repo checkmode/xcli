@@ -176,6 +176,41 @@ class MixedResults(unittest.TestCase):
                     complete(rows[:-1] + [dict(rows[-1], **change)], order, 12, **flags)
 
 
+    def test_h2_soaks_require_both_streams_and_ordered_profiles(self):
+        from check_mixed import complete, compare
+
+        def trial(ms, bound):
+            pct = dict(p50=ms, p95=ms, p99=ms)
+            sample = {k: dict(fds=8, rss_kib=100) for k in ("client", "core", "nginx")}
+            return dict(
+                layer="h2", h2_split=True, h2_single=not bound, h2_bound=bound,
+                preread_kib=256, ws_mux=0, client_ports=2, client="xray",
+                exit="socks-auth", exit_edge=True, exit_backlog=128, edge_loss="0%",
+                streams=4, mixed_count=2880, mixed_samples_ms=[ms] * 2880,
+                samples=[sample] * 361, reuse_ms=dict(p50=60), mixed_ms=pct,
+                heartbeat_ms=pct, heartbeat_samples_ms=[ms] * 361,
+                bulk_heartbeat_ms=pct, bulk_heartbeat_samples_ms=[ms] * 361,
+                heartbeats=361, duration_s=1800, throttles=0,
+                mbps=dict(d=[70] * 360, u=[80] * 360),
+                cpu_s=dict(core=1, nginx=1, client=1),
+                peak_rss_kib=dict(core=100, nginx=100, client=100),
+            )
+
+        a, b = trial(150, 0), trial(120, 4)
+        rows = complete([a, b], [0, 1], 360, bounded=True)
+        self.assertEqual(next(compare(rows))["p95_reduction_pct"], 20)
+        for change in (
+            dict(h2_single=True), dict(h2_bound=3), dict(heartbeat_samples_ms=[]),
+            dict(bulk_heartbeat_samples_ms=[120] * 360), dict(mixed_samples_ms=[]),
+            dict(bulk_heartbeat_ms=dict(p50=120, p95=121, p99=121)),
+            dict(duration_s=1799), dict(h2_split=False), dict(client_ports=1),
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                complete([a, dict(b, **change)], [0, 1], 360, bounded=True)
+        with self.assertRaises(ValueError):
+            complete([b, a], [0, 1], 360, bounded=True)
+
+
 class EdgeModes(unittest.TestCase):
     def test_shell_dispatches_isolated_pairs(self):
         import os
@@ -198,13 +233,23 @@ class EdgeModes(unittest.TestCase):
                 "combined", "combined-wide", "combined-weak", "h2-mixed",
                 "h2-weak", "h2-single", "h2-single-weak", "h2-window", "h2-fault",
                 "h2-split", "h2-split-weak", "h2-split-fault",
+                "h2-base", "h2-split-soak", "h2-bound-soak", "h2-bound-fault",
+                "h2-bound", "h2-bound-weak",
             ):
                 with self.subTest(mode=mode):
                     output = subprocess.check_output(["sh", script, mode], env=env, text=True)
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
-                    if mode == "h2-split-fault":
+                    if mode in ("h2-base", "h2-split-soak", "h2-bound-soak"):
+                        row, = rows
+                        self.assertEqual(row["PACED"], "1800")
+                        self.assertEqual(row["H2_PAIR"], "1")
+                        self.assertEqual(row["H2_BOUND"], "4" if "bound" in mode else "0")
+                        self.assertEqual(row["H2_SINGLE"], "1" if "split" in mode else "0")
+                        self.assertEqual(row["LAYER"], "websocket" if "base" in mode else "h2")
+                        continue
+                    if mode in ("h2-split-fault", "h2-bound-fault"):
                         self.assertEqual([r["CUT_BULK"] for r in rows], ["0", "1"])
                         self.assertTrue(all(r["H2_SPLIT"] == "1" for r in rows))
                         continue
@@ -214,7 +259,11 @@ class EdgeModes(unittest.TestCase):
                         continue
                     for row, arm in zip(rows, "011001", strict=True):
                         self.assertEqual(row["LOSS"], "0.25%" if "weak" in mode else "0%")
-                        if mode.startswith("combined"):
+                        if mode.startswith("h2-bound"):
+                            self.assertEqual(row["H2_BOUND"], "4" if arm == "1" else "0")
+                            self.assertEqual(row["H2_SINGLE"], "0" if arm == "1" else "1")
+                            self.assertEqual(row["H2_SPLIT"], "1")
+                        elif mode.startswith("combined"):
                             self.assertEqual(row["WS_MUX"], arm)
                             self.assertEqual(row["FAST_CLIENT"], arm)
                             self.assertEqual(row["STREAMS"], "16" if "wide" in mode else "4")
