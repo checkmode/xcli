@@ -7,10 +7,17 @@ Set BENCH_LAYER=reality for a loopback Reality client with an ephemeral TLS targ
 Set BENCH_COLD=target-first or core-first with reality to compare staggered
 first requests with the local TLS endpoint started before or after Xray.
 Offsets are from fixture readiness, not from process creation.
+Set BENCH_PROFILE=1 for a single JSON report using direct Reality or
+authenticated SOCKS via WebSocket/Hysteria2 (BENCH_LAYER=hysteria).
+BENCH_BRUTAL_MBPS defaults to 60 for profile Hysteria2, 0 selects BBR.
+Profile mode uses four 4 MiB batches per direction and an isolated fixture.
+In a private network namespace BENCH_EDGE=1 pins the client-facing port
+to 19443 for tc filters. Apply delay to this port only.
 Set BENCH_LAYER=stream to vary the outer TCP buffer while holding the
 WebSocket buffer at 16 KiB. The default varies the WebSocket buffer.
 0 KiB means nginx defaults. Speeds are decimal Mbit/s, CPU time is per
-256 MiB trial. First-byte and echo samples are sequential in both modes.
+256 MiB trial outside profile mode. Profile mode records process peak RSS
+and cgroup v2 throttle events where available.
 """
 from concurrent.futures import ThreadPoolExecutor
 import contextlib, json, os, socket, socketserver, statistics, subprocess, tempfile, threading, time, uuid
@@ -20,17 +27,24 @@ HOST = "127.0.0.1"
 XRAY = os.getenv("XRAY", "/usr/local/lib/xray-gateway/xray")
 CHUNK = bytes(range(256)) * 256
 LAYER = os.getenv("BENCH_LAYER", "websocket")
-if LAYER not in ("websocket", "stream", "reality"):
+PROFILE = os.getenv("BENCH_PROFILE") == "1"
+DIRECT = PROFILE and LAYER == "reality"
+RATE = int(os.getenv("BENCH_BRUTAL_MBPS", "60"))
+if not 0 <= RATE <= 1000:
+    raise ValueError("invalid BENCH_BRUTAL_MBPS")
+if PROFILE and LAYER not in ("websocket", "reality", "hysteria"):
+    raise ValueError("invalid profile layer")
+if not PROFILE and LAYER not in ("websocket", "stream", "reality"):
     raise ValueError("BENCH_LAYER must be websocket, stream, or reality")
 COLD = os.getenv("BENCH_COLD", "")
 if COLD not in ("", "target-first", "core-first"):
     raise ValueError("BENCH_COLD must be target-first or core-first")
-if COLD and LAYER != "reality":
+if COLD and (LAYER != "reality" or PROFILE):
     raise ValueError("BENCH_COLD requires BENCH_LAYER=reality")
 PARALLEL = int(os.getenv("BENCH_STREAMS", "1"))
 if PARALLEL not in (1, 4):
     raise ValueError("BENCH_STREAMS must be 1 or 4")
-COUNT = 512 // PARALLEL
+COUNT = (64 if PROFILE else 512) // PARALLEL
 BLOCKS = CHUNK * COUNT
 
 
@@ -48,11 +62,20 @@ class Target(socketserver.BaseRequestHandler):
     def handle(self):
         s = self.request
         s.settimeout(10)
-        version, n = receive(s, 2)
-        assert version == 5 and 0 in receive(s, n)
-        s.sendall(bytes([5, 0]))
-        assert receive(s, 10) == bytes([5, 1, 0, 1, 192, 0, 2, 1, 1, 187])
-        s.sendall(bytes([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]))
+        if not DIRECT:
+            version, n = receive(s, 2)
+            methods = receive(s, n)
+            method = 2 if PROFILE else 0
+            assert version == 5 and method in methods
+            s.sendall(bytes([5, method]))
+            if PROFILE:
+                assert receive(s, 2) == bytes([1, 7])
+                assert receive(s, 7) == b"fixture"
+                assert receive(s, 1) == bytes([5])
+                assert receive(s, 5) == b"local"
+                s.sendall(bytes([1, 0]))
+            assert receive(s, 10) == bytes([5, 1, 0, 1, 192, 0, 2, 1, 1, 187])
+            s.sendall(bytes([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]))
         op = s.recv(1)
         if op == b"d":
             s.sendall(BLOCKS)
@@ -90,6 +113,101 @@ def process(cmd, env=None):
 def cpu(pid):
     fields = Path(f"/proc/{pid}/stat").read_text().split()
     return (int(fields[13]) + int(fields[14])) / os.sysconf("SC_CLK_TCK")
+
+
+def percentiles(values):
+    import math
+
+    ordered = sorted(values)
+    return {
+        f"p{p}": round(ordered[math.ceil(len(values) * p / 100) - 1], 3)
+        for p in (50, 95, 99)
+    }
+
+
+def throttles():
+    try:
+        group = next(
+            line[3:]
+            for line in Path("/proc/self/cgroup").read_text().splitlines()
+            if line.startswith("0::")
+        )
+        counters = Path("/sys/fs/cgroup", group.lstrip("/"), "cpu.stat").read_text()
+        return int(dict(line.split() for line in counters.splitlines())["nr_throttled"])
+    except (OSError, StopIteration, KeyError, ValueError):
+        return None
+
+
+def measure(connect, core, nginx):
+    start_throttles = throttles()
+
+    def first(_):
+        start = time.perf_counter()
+        with connect() as s:
+            s.sendall(b"eX")
+            assert receive(s, 1) == b"X"
+            return (time.perf_counter() - start) * 1000
+
+    def transfer(op):
+        with connect() as s:
+            s.sendall(op.encode())
+            if op == "u":
+                s.sendall(BLOCKS)
+                assert receive(s, 1) == b"K"
+            else:
+                assert receive(s, len(BLOCKS)) == BLOCKS
+
+    report = dict(
+        layer=LAYER,
+        streams=PARALLEL,
+        exit="direct" if DIRECT else "socks-auth",
+        brutal_mbps=RATE if LAYER == "hysteria" else None,
+        first_ms=round(first(None), 3),
+    )
+    with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
+        report["new_ms"] = percentiles(list(pool.map(first, range(100))))
+        with connect() as s:
+            s.sendall(b"eX")
+            assert receive(s, 1) == b"X"
+            lat = []
+            for _ in range(100):
+                t = time.perf_counter()
+                s.sendall(b"Y")
+                assert receive(s, 1) == b"Y"
+                lat.append((time.perf_counter() - t) * 1000)
+            report["reuse_ms"] = percentiles(lat)
+        processes = {"core": core}
+        if nginx:
+            processes["nginx"] = nginx
+        before = {key: cpu(proc.pid) for key, proc in processes.items()}
+        speeds = {"d": [], "u": []}
+        for _ in range(4):
+            for op in speeds:
+                t = time.perf_counter()
+                list(pool.map(transfer, [op] * PARALLEL))
+                speeds[op].append(
+                    round(
+                        PARALLEL * len(BLOCKS) * 8 / (time.perf_counter() - t) / 1e6, 2
+                    )
+                )
+        report["mbps"] = speeds
+        report["cpu_s"] = {
+            key: round(cpu(proc.pid) - before[key], 3)
+            for key, proc in processes.items()
+        }
+        report["peak_rss_kib"] = {
+            key: int(
+                Path(f"/proc/{proc.pid}/status")
+                .read_text()
+                .split("VmHWM:")[1]
+                .split()[0]
+            )
+            for key, proc in processes.items()
+        }
+        end_throttles = throttles()
+        if start_throttles is not None and end_throttles is not None:
+            report["throttles"] = end_throttles - start_throttles
+        print(json.dumps(report), flush=True)
 
 
 def run():
@@ -130,6 +248,13 @@ def run():
         while len(ports) < 4:
             ports.add(port())
         front, tls, ws, local = ports
+        if PROFILE and os.getenv("BENCH_EDGE") == "1":
+            if 19443 in ports or 19443 == target.server_address[1]:
+                raise RuntimeError("fixture port collision")
+            if LAYER == "hysteria":
+                ws = 19443
+            else:
+                front = 19443
         client_id = str(uuid.uuid4())
         stream = dict(network="ws", wsSettings=dict(path="/bench"))
         server = dict(
@@ -234,6 +359,62 @@ def run():
                     shortId=short_id,
                 ),
             )
+        if DIRECT:
+            client["inbounds"][0]["settings"].update(
+                address=HOST, port=target.server_address[1]
+            )
+            server["outbounds"] = [
+                dict(
+                    protocol="freedom",
+                    settings=dict(
+                        finalRules=[dict(action="allow", ip=["127.0.0.1/32"])]
+                    ),
+                )
+            ]
+        elif PROFILE:
+            server["outbounds"][0]["settings"]["servers"][0]["users"] = [
+                {"user": "fixture", "pass": "local"}
+            ]
+        if LAYER == "hysteria":
+            params = (
+                dict(congestion="force-brutal", brutalUp=f"{RATE} mbps")
+                if RATE
+                else dict(congestion="bbr")
+            )
+            server["inbounds"][0].update(
+                protocol="hysteria",
+                settings=dict(
+                    version=2, clients=[dict(auth=client_id, email="fixture")]
+                ),
+                streamSettings=dict(
+                    network="hysteria",
+                    security="tls",
+                    hysteriaSettings=dict(version=2),
+                    tlsSettings=dict(
+                        alpn=["h3"],
+                        certificates=[
+                            dict(
+                                certificateFile=root + "/cert.pem",
+                                keyFile=root + "/key.pem",
+                            )
+                        ],
+                    ),
+                    finalmask=dict(quicParams=params),
+                ),
+            )
+            client["outbounds"][0] = dict(
+                protocol="hysteria",
+                settings=dict(version=2, address=HOST, port=ws),
+                streamSettings=dict(
+                    network="hysteria",
+                    security="tls",
+                    hysteriaSettings=dict(version=2, auth=client_id),
+                    tlsSettings=dict(
+                        serverName="localhost", alpn=["h3"], useSystemCA=True
+                    ),
+                    finalmask=dict(quicParams=dict(congestion="bbr")),
+                ),
+            )
         for name, config in [("server", server), ("client", client)]:
             Path(name + ".json").write_text(json.dumps(config))
         env = dict(os.environ, SSL_CERT_FILE=root + "/cert.pem", GOMAXPROCS="2")
@@ -253,6 +434,8 @@ def run():
                 trials = [0, 32, 32, 0, 32, 0, 0, 32]
             if LAYER == "reality":
                 trials = [0]
+            if PROFILE:
+                trials = [16]
             for size in trials:
                 ws_size = 16 if LAYER == "stream" else size
                 extra = (
@@ -304,16 +487,20 @@ http {{
 }}
 """
                 )
-                with process(
-                    [
-                        "/usr/sbin/nginx",
-                        "-e",
-                        "stderr",
-                        "-p",
-                        root + "/",
-                        "-c",
-                        "nginx.conf",
-                    ]
+                with (
+                    contextlib.nullcontext(None)
+                    if LAYER == "hysteria"
+                    else process(
+                        [
+                            "/usr/sbin/nginx",
+                            "-e",
+                            "stderr",
+                            "-p",
+                            root + "/",
+                            "-c",
+                            "nginx.conf",
+                        ]
+                    )
                 ) as nginx:
 
                     def connect():
@@ -346,6 +533,9 @@ http {{
                             )
                         continue
 
+                    if PROFILE:
+                        measure(connect, core, nginx)
+                        continue
                     times = []
                     for _ in range(15):
                         t = time.perf_counter()
