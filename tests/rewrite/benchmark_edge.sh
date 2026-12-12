@@ -48,7 +48,7 @@ run_case() {
         streams=$1 layer=$2 mux=$3 loss=$4 soak=$5
         systemd-run --expand-environment=no --quiet --wait --collect --pipe \
             --setenv="XRAY=${XRAY:-/usr/local/lib/xcli/xray}" \
-            --setenv="BENCH_GROUP=${group:-off}" --setenv="BENCH_PATTERN=${pattern:-0}" --setenv="BENCH_DEMAND=${demand:-off}" --setenv="BENCH_METER=${meter:-off}" --setenv="BENCH_PLAIN_PATH=${plain_path:-0}" --setenv="BENCH_RESERVE_BURST=${reserve_burst:-0}" --setenv="BENCH_TRIAL_SERVER=${BENCH_TRIAL_SERVER:-}" \
+            --setenv="BENCH_FLOW=${flow:-0}" --setenv="BENCH_GROUP=${group:-off}" --setenv="BENCH_PATTERN=${pattern:-0}" --setenv="BENCH_DEMAND=${demand:-off}" --setenv="BENCH_METER=${meter:-off}" --setenv="BENCH_PLAIN_PATH=${plain_path:-0}" --setenv="BENCH_RESERVE_BURST=${reserve_burst:-0}" --setenv="BENCH_TRIAL_SERVER=${BENCH_TRIAL_SERVER:-}" \
             --setenv="BENCH_NATIVE_CLIENT=${BENCH_NATIVE_CLIENT:-}" --setenv="BENCH_NATIVE_DIGEST=${BENCH_NATIVE_DIGEST:-}" \
             --setenv="BENCH_AGED=$aged" --setenv="BENCH_CROSSLOAD=$crossload" --setenv="BENCH_NATIVE=$native" --setenv="BENCH_REQUESTS=$requests" \
             --setenv="BENCH_RTO=$rto" --setenv="BENCH_FLOOR=$floor" --setenv="BENCH_SEED=$seed" \
@@ -126,6 +126,22 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
+    dial-hy2-flow-chain|dial-hy2-flow-loss)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        flow=2 plain_path=1 exit_edge=1 exit_delay=20 rollover=4 loss=0%
+        if [ "$1" = dial-hy2-flow-loss ]; then loss=0.25%; fi
+        for reserve in stock warm warm stock stock warm; do
+            group=off meter=stock
+            if [ "$reserve" = warm ]; then group=recovery meter=mapped; fi
+            run_case 1 hysteria 0 "$loss" 0
+        done ;;
+    hy2-flow|hy2-flow-weak|hy2-flow-short)
+        flow=1 exit_edge=1 exit_delay=20 loss=0%
+        if [ "$1" = hy2-flow-short ]; then exit_delay=10; fi
+        if [ "$1" = hy2-flow-weak ]; then loss=0.25%; fi
+        for width in 1 4 4 1 1 4; do
+            run_case "$width" hysteria 0 "$loss" 0
+        done ;;
     dial-hy2-joint-repair|dial-hy2-joint-spacing|dial-hy2-joint-peer)
         test -n "${BENCH_TRIAL_SERVER:-}"
         first_wave=1 exit_edge=1 exit_delay=20 access_delay=20 rollover=4 plain_path=1

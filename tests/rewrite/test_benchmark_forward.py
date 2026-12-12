@@ -278,6 +278,7 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-joint-repair", "dial-hy2-joint-spacing", "dial-hy2-joint-peer",
                 "dial-hy2-joint-cut", "dial-hy2-joint-pairs", "dial-hy2-joint-quads",
                 "dial-hy2-joint-boundary", "dial-hy2-joint-feedback",
+                "hy2-flow", "hy2-flow-weak", "hy2-flow-short", "dial-hy2-flow-chain", "dial-hy2-flow-loss",
                 "hy2-lead-fault", "hy2-lead-http", "hy2-lead-socks",
                 "hy2-first-both", "hy2-first-wave", "hy2-first-access", "hy2-first-exit",
                 "dial-hy2-group", "dial-hy2-group-single-soak", "dial-hy2-group-cut", "dial-hy2-group-pairs", "dial-hy2-group-soak", "dial-hy2-group-weak",
@@ -303,6 +304,27 @@ class EdgeModes(unittest.TestCase):
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
+                    if mode.startswith("dial-hy2-flow-"):
+                        self.assertEqual([r["RESERVE"] for r in rows], "stock warm warm stock stock warm".split())
+                        for r in rows:
+                            warm = r["RESERVE"] == "warm"
+                            self.assertEqual(r["FLOW"], "2")
+                            self.assertEqual(r["STREAMS"], "1")
+                            self.assertEqual(r["GROUP"], "recovery" if warm else "off")
+                            self.assertEqual(r["METER"], "mapped" if warm else "stock")
+                            self.assertEqual(r["LOSS"], "0.25%" if mode.endswith("loss") else "0%")
+                        continue
+                    if mode.startswith("hy2-flow"):
+                        self.assertEqual([r["STREAMS"] for r in rows], list("144114"))
+                        for r in rows:
+                            self.assertEqual(r["FLOW"], "1")
+                            self.assertEqual(r["LAYER"], "hysteria")
+                            self.assertEqual(r["EXIT_EDGE"], "1")
+                            self.assertEqual(r["EXIT_DELAY"], "10" if mode.endswith("short") else "20")
+                            self.assertEqual(r["ACCESS_DELAY"], "20")
+                            self.assertEqual(r["LOSS"], "0.25%" if mode.endswith("weak") else "0%")
+                        continue
+                    self.assertTrue(all(r["FLOW"] == "0" for r in rows))
                     if mode.startswith("dial-hy2-joint-"):
                         variant = mode.split("-")[-1]
                         if variant in ("repair", "spacing", "peer"):

@@ -1271,3 +1271,55 @@ second 2 up to second 8 if they have not started authentication within
 250 ms of method selection. This only tests idle socket loss. Verify
 the first group, affected groups and subsequent groups separately.
 Omit the test server and choose ordinary modes to roll back.
+
+### Equal-volume Hysteria2 transfers
+
+Use the isolated host setup and absolute directories described above.
+The first three modes run the stock client and server. The last two
+use the same trial binary for both admission policies. Build it with
+the command in [the recovery trials](#separating-idle-expiry-from-failed-spares).
+Run from tests/rewrite.
+
+```sh
+sha=$(shasum -a 256 "$OUT/server" | cut -d ' ' -f1)
+for mode in hy2-flow hy2-flow-weak hy2-flow-short dial-hy2-flow-chain dial-hy2-flow-loss; do
+    case "$mode" in
+        *weak|*loss) loss=0.25% ;;
+        *) loss=0% ;;
+    esac
+    case "$mode" in
+        hy2-flow-short) python3 run_edge_remote.py "$LAB_HOST" "$mode" > "$OUT/$mode.jsonl" || exit 1
+                        python3 check_flow.py "$loss" "$OUT/$mode.jsonl" --exit-rtt 20 || exit 1 ;;
+        dial-*) python3 run_edge_remote.py "$LAB_HOST" "$mode" --trial-server "$OUT/server" > "$OUT/$mode.jsonl" || exit 1
+                python3 check_flow.py "$loss" "$OUT/$mode.jsonl" --digest "$sha" || exit 1 ;;
+        *) python3 run_edge_remote.py "$LAB_HOST" "$mode" > "$OUT/$mode.jsonl" || exit 1
+           python3 check_flow.py "$loss" "$OUT/$mode.jsonl" || exit 1 ;;
+    esac
+done
+```
+
+The short mode halves exit RTT to 20 ms while keeping access RTT at 40 ms.
+Each mode starts six fresh process pairs in AB BA AB order. One
+persistent echo opens before measurement and carries 160 verified
+heartbeats at 250 ms intervals over 40 seconds. Each arm downloads
+4 MiB at time zero and uploads 4 MiB after 20 seconds. Stock A uses
+one stream, B uses four independent 1 MiB streams sharing one client
+outbound. There is no application-level striping or change to the
+user's protocol. The dependent workload instead uses one stream
+for the payload, following two sequential short exchanges on fresh
+connections. A disables preparation. B uses recovery admission with
+mapped counters. Compare only within a mode.
+
+All stream timestamps in each direction are ns relative to scheduled
+start on one monotonic clock. The core series is application start,
+first payload byte at the receiver, 25%, 50%, 75%, all payload bytes
+received and application completion. Upload completion requires an
+ACK from the fixture after checking every byte. The dependent modes
+prepend the first exchange start and both prerequisite completions.
+Total Mbps uses 4 MiB divided by scheduled start to last completion.
+Receive Mbps uses the interval from the earliest payload byte to the
+latest receiver finish. This includes ramp-up and cannot estimate
+steady-state link capacity. Idle gaps between transfers are excluded.
+Active echoes are those started before the operation finishes,
+including its setup. Only the uploaded or downloaded payload counts
+toward useful bits. The ordinary modes omit this instrumentation.

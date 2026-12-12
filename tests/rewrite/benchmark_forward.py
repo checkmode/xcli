@@ -276,10 +276,22 @@ COUNT = (64 if PROFILE and not LARGE else 512) // BULK_WIDTH
 BLOCKS = CHUNK * COUNT
 
 
+CHAIN = os.getenv("BENCH_FLOW") == "2"
+FLOW = CHAIN or os.getenv("BENCH_FLOW") == "1"
+if CHAIN and (not PLAIN_PATH or PARALLEL != 1 or PATTERN or DEMAND != "off"
+              or (RESERVE, GROUP, METER) not in (("stock", "off", "stock"), ("warm", "recovery", "mapped"))):
+    raise ValueError("invalid dependent transfer trial")
+if FLOW and (not EXIT_EDGE or LAYER != "hysteria" or RATE != 60 or HTTP_EXIT
+             or (not CHAIN and (TRIAL_SERVER or ROLLOVER)) or MIHOMO or SOAK or DUAL != "off"
+             or os.getenv("BENCH_EXIT_DELAY") not in ("10", "20")
+             or (CHAIN and os.getenv("BENCH_EXIT_DELAY") != "20")
+             or os.getenv("BENCH_FIRST_WAVE") == "1"):
+    raise ValueError("flow comparison requires the stock isolated Hysteria2 profile")
+
 FIRST_WAVE = os.getenv("BENCH_FIRST_WAVE") == "1"
 JOINT = os.getenv("BENCH_JOINT", "off")
 REPAIR = JOINT in ("failure", "late", "quiet", "regular", "resume", "peer")
-if GROUP == "recovery" and not REPAIR:
+if GROUP == "recovery" and not (REPAIR or CHAIN):
     raise ValueError("recovery requires the matched comparison")
 if REPAIR and (GROUP not in ("observed", "recovery")
                or RESERVE != ("cut" if JOINT in ("failure", "late") else "warm")):
@@ -365,7 +377,7 @@ class ExitServer(socketserver.ThreadingTCPServer):
 
     def get_request(self):
         connection = super().get_request()
-        if LEAD != "off":
+        if LEAD != "off" or CHAIN:
             self.accepts.append(time.monotonic_ns())
         return connection
 
@@ -437,6 +449,17 @@ class Target(socketserver.BaseRequestHandler):
             if JOINT == "long" and int.from_bytes(payload, "big") == 1:
                 for _ in range(SOAK):
                     s.sendall(receive(s, 8))
+            return
+        if FLOW and op in (b"d", b"u"):
+            stream = receive(s, 1)[0]
+            if stream >= PARALLEL:
+                raise ValueError("wrong flow index")
+            if op == b"d":
+                s.sendall(self.server.blocks[stream])
+            else:
+                times = timed_payload(s, self.server.blocks[stream])
+                self.server.phases.append((stream, times))
+                s.sendall(b"K")
             return
         if op == b"d":
             s.sendall(BLOCKS)
@@ -725,6 +748,86 @@ def ingress_echo(listener, signal):
         elif receive(app, 4) != b"okay":
             raise RuntimeError("bad local response")
         return dict(probe_ns=[t-signal for t in (start, arrived, time.monotonic_ns())])
+
+
+def timed_payload(sock, expected):
+    """Timestamp first byte, quarter boundaries and end at the receiver."""
+    size = len(expected)
+    points = []
+    start = 0
+    for end in (1, size//4, size//2, 3*size//4, size):
+        chunk = receive(sock, end-start)
+        points.append(time.monotonic_ns())
+        if chunk != expected[start:end]:
+            raise RuntimeError("flow payload mismatch")
+        start = end
+    return points
+
+
+def measure_flow(connect, target, processes):
+    check_fixture_child(processes["core"])
+    target.blocks = [bytes([i])+BLOCKS[1:] for i in range(PARALLEL)]
+    before = throttles()
+    records = [counters(processes)]
+    packet_start = udp_packets()
+    start_cpu = time.process_time()
+
+    def transfer(op, stream):
+        steps = [time.monotonic_ns()] if CHAIN else []
+        if CHAIN:
+            for n in range(2):
+                with connect() as request:
+                    payload = op+bytes([n])
+                    request.sendall(b"e"+payload)
+                    if receive(request, 2) != payload:
+                        raise RuntimeError("missing prerequisite")
+                steps.append(time.monotonic_ns())
+        start = time.monotonic_ns()
+        with connect() as sock:
+            sock.sendall(op + bytes([stream]))
+            if op == b"d":
+                points = timed_payload(sock, target.blocks[stream])
+            else:
+                sock.sendall(target.blocks[stream])
+                if receive(sock, 1) != b"K":
+                    raise RuntimeError("upload not acknowledged")
+                points = dict(target.phases)[stream]
+            return [*steps, start, *points, time.monotonic_ns()]
+
+    events = []
+    with connect() as live, ThreadPoolExecutor(max_workers=4) as pool:
+        live.sendall(b"einit")
+        if receive(live, 4) != b"init":
+            raise RuntimeError("initial echo failed")
+        origin = time.monotonic_ns()
+        for index, op in enumerate((b"d", b"u")):
+            due = origin + index*20_000_000_000
+            time.sleep(max(0, (due-time.monotonic_ns())/1e9))
+            jobs = [pool.submit(transfer, op, i) for i in range(PARALLEL)]
+            beats = []
+            for tick in range(80):
+                scheduled = due + tick*250_000_000
+                time.sleep(max(0, (scheduled-time.monotonic_ns())/1e9))
+                payload = (index*80+tick).to_bytes(8, "big")
+                start = time.monotonic_ns()
+                live.sendall(payload)
+                if receive(live, 8) != payload:
+                    raise RuntimeError("persistent echo failed")
+                beats.append([start-due, time.monotonic_ns()-due])
+                if tick in (0, 1, 2, 3, 7, 39, 79):
+                    records.append(counters(processes))
+            events.append(dict(op=op.decode(), beats=beats,
+                               streams=[[t-due for t in job.result()] for job in jobs]))
+        time.sleep(max(0, (origin+40_000_000_000-time.monotonic_ns())/1e9))
+    if sorted(i for i, _ in target.phases) != list(range(PARALLEL)):
+        raise RuntimeError("incomplete uploads")
+    extra = {}
+    if CHAIN:
+        extra.update(outbound=reserve_metrics(None, start_cpu), accepts=len(target.accepts))
+    print(json.dumps(dict(**extra, layer=LAYER, width=PARALLEL, bytes_per_stream=len(BLOCKS),
+                          rate=RATE, loss=os.environ["BENCH_LOSS"], exit_rtt_ms=2*int(os.environ["BENCH_EXIT_DELAY"]),
+                          elapsed_ns=time.monotonic_ns()-origin, events=events, resources=records,
+                          packets=udp_packets()-packet_start, throttles=throttles()-before)), flush=True)
 
 
 def measure_first_wave(connect, target, processes):
@@ -2280,6 +2383,9 @@ http {{
                     def bulk_connect():
                         return socket.create_connection((HOST, local), timeout=10)
 
+                    if FLOW:
+                        measure_flow(connect, target, dict(client=client_proc, core=core))
+                        continue
                     if FIRST_WAVE:
                         measure_first_wave(connect, target, dict(client=client_proc, core=core))
                         continue
