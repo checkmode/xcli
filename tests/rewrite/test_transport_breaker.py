@@ -97,7 +97,7 @@ class BreakerTests(unittest.TestCase):
     def test_jitter_limit_tracks_sustained_latency_but_bounds_spikes(self):
         with self.assertRaises(ValueError):
             TransportBreaker(limit_jitter=True)
-        for limited, slow, divert in ((False, 2, False), (True, 2, True), (True, 8, False)):
+        for limited, slow, divert in ((False, 2, False), (True, 2, True), (True, 3, True), (True, 8, False)):
             policy = TransportBreaker(clock=lambda: self.now, adaptive=True, limit_jitter=limited)
             for n in range(24):
                 ticket = policy.begin()
@@ -289,6 +289,18 @@ class EvidenceTests(unittest.TestCase):
             for item in row["samples"][failed:130]:
                 item.update(hy2=False)
         jitter_gate(jitter_pairs(rows), True)
+        for row in rows:
+            row.update(spikes=2, bound_percentile=75 if row["jitter"] == "limited" else 90)
+            row["warm"][18].update(ms=190)
+        jitter_gate(jitter_pairs(rows), True)
+        rows[-1]["bound_percentile"] = 90
+        with self.assertRaises(ValueError):
+            jitter_pairs(rows)
+        rows[-1]["bound_percentile"] = 75
+        rows[1]["warm"][18]["ms"] = 140
+        with self.assertRaises(ValueError):
+            jitter_pairs(rows)
+        rows[1]["warm"][18]["ms"] = 190
         rows[1]["warm"][11]["ms"] = 140
         with self.assertRaises(ValueError):
             jitter_pairs(rows)

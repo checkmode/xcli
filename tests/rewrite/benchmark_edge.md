@@ -825,3 +825,24 @@ at most one failed request and at least 150 ms earlier first reply
 per pair. The final jitter-backup test holds the limited threshold
 constant in both arms and varies early data using the cold gate.
 Do not merge these trials with naturally occurring packet loss results.
+
+### Two warmup spikes
+
+```sh
+set -e
+for mode in double-loss double-weak double-healthy
+do
+    python3 tests/rewrite/run_edge_remote.py lab-host "$mode" > "$mode.jsonl"
+    python3 tests/rewrite/check_backup.py --jitter --gate "$mode.jsonl"
+done
+python3 tests/rewrite/run_edge_remote.py lab-host double-backup > double-backup.jsonl
+python3 tests/rewrite/check_backup.py --gate double-backup.jsonl
+```
+
+Hold warmups 12 and 19 for an extra 50 ms each. Compare the previous
+1.1 times P90 cap (fixture control only) to 1.1 times P75. Apply the
+same gates as for a single spike. In double-backup keep P75 in both
+arms and vary only early data. The jitter modes at commit 9287169 used
+P90 for the limited arm. Their original records predate the spikes
+and bound_percentile fields. Current single-spike modes compare
+uncapped against P75. Use the original commit for historical replication.

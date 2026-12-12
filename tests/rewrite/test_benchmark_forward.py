@@ -270,6 +270,7 @@ class EdgeModes(unittest.TestCase):
                 "h2-bound", "h2-bound-weak",
                 "hybrid", "hybrid-weak", "hybrid-soak", "hybrid-fault",
                 "dual-fast", "dual-fast-recover",
+                "double-loss", "double-healthy", "double-weak", "double-backup",
                 "jitter-loss", "jitter-healthy", "jitter-weak", "jitter-backup",
                 "rollover-3", "rollover-4",
                 "backup-cold", "backup-busy", "backup-weak",
@@ -287,13 +288,15 @@ class EdgeModes(unittest.TestCase):
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
-                    if mode.startswith("jitter-"):
+                    if mode.startswith(("jitter-", "double-")):
+                        case = mode.split("-")[-1]
                         for row, arm in zip(rows, "011001", strict=True):
                             self.assertEqual(row["BACKUP"], "1")
-                            self.assertEqual(row["JITTER"], "limited" if arm == "1" or mode == "jitter-backup" else "normal")
-                            self.assertEqual(row["EARLY"], arm if mode == "jitter-backup" else "1")
-                            self.assertEqual(row["REPLACE_PEER"], "0" if mode == "jitter-healthy" else "1")
-                            self.assertEqual(row["LOSS"], "0%" if mode == "jitter-loss" else "0.25%")
+                            self.assertEqual(row["SPIKES"], "2" if mode.startswith("double-") else "1")
+                            self.assertEqual(row["JITTER"], "limited" if arm == "1" or case == "backup" else "normal")
+                            self.assertEqual(row["EARLY"], arm if case == "backup" else "1")
+                            self.assertEqual(row["REPLACE_PEER"], "0" if case == "healthy" else "1")
+                            self.assertEqual(row["LOSS"], "0%" if case == "loss" else "0.25%")
                         continue
                     self.assertTrue(all(row["JITTER"] == "off" for row in rows))
                     if mode.startswith("rollover-"):

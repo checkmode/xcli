@@ -19,6 +19,7 @@ h2_pair=0
 h2_single=0
 h2_split=0
 h2_bound=0
+spikes=1
 jitter=off
 rollover=0
 backup=0
@@ -47,7 +48,7 @@ run_case() {
             --setenv="BENCH_SOAK_SECONDS=$soak" --setenv="BENCH_MIHOMO=$mihomo" \
             --setenv="BENCH_FAST=$fast" --setenv="BENCH_FAST_CLIENT=$fast_client" \
             --setenv="BENCH_PARENT_NET=$(readlink /proc/self/ns/net)" \
-            --setenv="BENCH_JITTER=$jitter" --setenv="BENCH_ROLLOVER=$rollover" \
+            --setenv="BENCH_SPIKES=$spikes" --setenv="BENCH_JITTER=$jitter" --setenv="BENCH_ROLLOVER=$rollover" \
             --setenv="BENCH_BACKUP=$backup" --setenv="BENCH_DELAY=$delay" --setenv="BENCH_CYCLES=$cycles" --setenv="BENCH_SECONDARY=$secondary" --setenv="BENCH_LEARN=$learn" --setenv="BENCH_FREQ=$frequency" \
             --setenv="BENCH_BREAKER=$breaker" --setenv="BENCH_REPLACE_PEER=$replace_peer" --setenv="BENCH_QUIC_IDLE=$quic_idle" \
             --setenv="BENCH_DUAL=$dual" --setenv="BENCH_LARGE=$large" --setenv="BENCH_HYBRID=$hybrid" \
@@ -93,7 +94,7 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
-    jitter-loss|jitter-healthy|jitter-weak|jitter-backup)
+    jitter-loss|jitter-healthy|jitter-weak|jitter-backup|double-loss|double-healthy|double-weak|double-backup)
         mixed=1
         exit_edge=1
         burst=1
@@ -106,10 +107,11 @@ case "${1:-baseline}" in
         backup=1
         loss=0%
         case "$1" in
-            jitter-healthy) replace_peer=0; loss=0.25% ;;
-            jitter-weak|jitter-backup) loss=0.25% ;;
+            *-healthy) replace_peer=0; loss=0.25% ;;
+            *-weak|*-backup) loss=0.25% ;;
         esac
-        if [ "$1" = jitter-backup ]; then
+        case "$1" in double-*) spikes=2 ;; esac
+        if [ "${1#*-}" = backup ]; then
             jitter=limited
             for early in 0 1 1 0 0 1; do
                 run_case 4 websocket 0 "$loss" 0 "$early"

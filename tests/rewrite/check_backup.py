@@ -52,13 +52,29 @@ def rollover(row):
     return dict(new_carriers=events, latency_ms=latency([s["ms"] for s in row["samples"]]))
 
 
+def check_profiles(rows):
+    profiles = {(r.get("spikes", 1), "bound_percentile" in r) for r in rows}
+    if len(profiles) != 1:
+        raise ValueError("mixed spike profiles")
+
+
 def check_spike(row):
+    spikes = row.get("spikes", 1)
+    if spikes not in (1, 2) or ("spikes" in row) != ("bound_percentile" in row):
+        raise ValueError("unknown timing profile")
+    if "bound_percentile" in row:
+        expected = 75 if row["jitter"] == "limited" else (90 if spikes == 2 else 0)
+        if row["bound_percentile"] != expected:
+            raise ValueError("incorrect bound comparison")
+    if spikes == 2 and (row["warm"][18]["ms"] < 180 or row["warm"][18]["seq"] != 1018):
+        raise ValueError("missing second controlled spike")
     if (row["frequency"] != 4 or row["warm_delay_ms"] != 50
             or row["warm"][11]["ms"] < 180 or row["warm"][11]["seq"] != 1011):
         raise ValueError("missing controlled warmup spike")
 
 
 def jitter_pairs(rows):
+    check_profiles(rows)
     order = ("normal", "limited", "limited", "normal", "normal", "limited")
     if tuple(r["jitter"] for r in rows) != order:
         raise ValueError("expected three jitter pairs")
@@ -100,6 +116,7 @@ def pairs(rows):
         raise ValueError("expected three interleaved pairs")
     if len({(r["frequency"], r["edge_loss"]) for r in rows}) != 1:
         raise ValueError("inconsistent load or packet loss")
+    check_profiles(rows)
     if any("jitter" in r for r in rows):
         for row in rows:
             if row.get("jitter") != "limited":

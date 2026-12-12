@@ -147,6 +147,9 @@ if ROLLOVER and (
 ):
     raise ValueError("rollover needs the split early idle-reuse profile")
 JITTER = os.getenv("BENCH_JITTER", "off")
+SPIKES = int(os.getenv("BENCH_SPIKES", "1"))
+if SPIKES not in (1, 2) or (SPIKES == 2 and JITTER == "off"):
+    raise ValueError("double spikes require a jitter trial")
 if JITTER != "off" and (JITTER not in ("normal", "limited") or not BACKUP or FREQ != 4):
     raise ValueError("jitter trial requires the 4/s backup profile")
 if BACKUP and (SECONDARY != "reuse" or DELAY != "off" or CYCLES != 1
@@ -478,8 +481,19 @@ def measure_breaker(core, env, connect, bulk_connect, client, nginx):
     spec = importlib.util.spec_from_file_location("transport_breaker", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    policy = module.TransportBreaker(
-        limit_jitter=JITTER == "limited",
+    breaker_type = module.TransportBreaker
+    if SPIKES == 2 and JITTER == "normal":
+        # Freeze the prior P90 cap as a fixture-only control.
+        from math import ceil
+
+        class PreviousBound(module.TransportBreaker):
+            @staticmethod
+            def _jitter_bound(recent):
+                return 1.1 * recent[ceil(len(recent)*0.90)-1]
+
+        breaker_type = PreviousBound
+    policy = breaker_type(
+        limit_jitter=JITTER == "limited" or SPIKES == 2,
         adaptive=LEARN, late_window=1 if DELAY in ("grace", "mixed") else 0,
         cooldown=31.875 if DELAY == "mixed" or BACKUP else 32,
     ) if BREAKER == "passive" else None
@@ -498,7 +512,7 @@ def measure_breaker(core, env, connect, bulk_connect, client, nginx):
             with factory() as sock:
                 sock.settimeout(2)
                 op = b"s" if slow else b"e"
-                if JITTER != "off" and seq == 1011:
+                if JITTER != "off" and (seq == 1011 or (SPIKES == 2 and seq == 1018)):
                     op = b"j"
                 sock.sendall(op + payload)
                 if receive(sock, len(payload)) != payload:
@@ -571,7 +585,9 @@ def measure_breaker(core, env, connect, bulk_connect, client, nginx):
                     snapshot()
             extra = dict(cycle=cycle, snapshots=snapshots) if CYCLES > 1 else {}
             if JITTER != "off":
-                extra.update(jitter=JITTER, warm_delay_ms=50, sentinel=sentinel)
+                cap = 75 if JITTER == "limited" else (90 if SPIKES == 2 else 0)
+                extra.update(jitter=JITTER, warm_delay_ms=50, sentinel=sentinel,
+                             spikes=SPIKES, bound_percentile=cap)
             if BACKUP:
                 extra.update(early=EARLY, carriers=carriers, cooldown_ms=31875)
             if DELAY != "off":

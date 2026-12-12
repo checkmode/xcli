@@ -36,6 +36,12 @@ class TransportBreaker:
         self._until = None
         self._probe = None
 
+    @staticmethod
+    def _jitter_bound(recent):
+        # The upper quartile follows a sustained shift but tolerates
+        # a cold dial and several isolated slow replies in a short history.
+        return 1.1 * recent[ceil(len(recent)*0.75)-1]
+
     def _open(self, now, *, silence=False):
         # One delayed reply may be a slow origin. Never accept old feedback
         # after an explicit failure, multiple outstanding calls or a probe.
@@ -93,9 +99,7 @@ class TransportBreaker:
                         recent = sorted(self._recent)
                         estimate = recent[ceil(len(recent)*0.95)-1]
                         if self._limit_jitter:
-                            # Bound isolated tail spikes while tracking sustained changes.
-                            p90 = recent[ceil(len(recent)*0.90)-1]
-                            estimate = min(estimate, 1.1 * p90)
+                            estimate = min(estimate, self._jitter_bound(recent))
                         self._soft = min(self._stall, max(0.05, 1.5 * estimate))
                 self._last_ok = now
                 self._until = self._probe = None
