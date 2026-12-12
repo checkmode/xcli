@@ -105,13 +105,15 @@ case "${1:-baseline}" in
         limit=0
         if [ "$1" = tail-reuse ]; then limit=1; fi
         run_case 4 websocket "$limit" 0.25% 0 ;;
-    mixed-base|mixed-reuse)
+    mixed-base|mixed-reuse|cold-soak)
         mixed=1
         paced=1800
         exit_edge=1
-        limit=0
-        if [ "$1" = mixed-reuse ]; then limit=1; fi
-        run_case 4 websocket "$limit" 0% 0 ;;
+        limit=1
+        ed=0
+        if [ "$1" = mixed-base ]; then limit=0; fi
+        if [ "$1" = cold-soak ]; then ed=1; fi
+        run_case 4 websocket "$limit" 0% 0 "$ed" ;;
     sustained|drain)
         exit_edge=1
         paced=300
@@ -165,5 +167,5 @@ case "${1:-baseline}" in
     soak-base) run_case 4 websocket 0 0% 1800 ;;
     soak-reuse) run_case 4 websocket 1 0% 1800 ;;
     soak-mux) run_case 4 websocket 4 0% 1800 ;;
-    *) echo "usage: $0 [baseline|cold-ws|cold-split|cold-weak|cold-fault|mux|weak|reuse|reuse-weak|mihomo|mihomo-weak|chain|chain-http|paced|mixed|mixed-weak|mixed-http|burst|burst-gate|burst-pairs|mixed-fault|mixed-base|mixed-reuse|tail-base|tail-reuse|sustained|drain|fault|soak-base|soak-reuse|soak-mux]" >&2; exit 2 ;;
+    *) echo "usage: $0 [baseline|cold-ws|cold-split|cold-weak|cold-fault|cold-soak|mux|weak|reuse|reuse-weak|mihomo|mihomo-weak|chain|chain-http|paced|mixed|mixed-weak|mixed-http|burst|burst-gate|burst-pairs|mixed-fault|mixed-base|mixed-reuse|tail-base|tail-reuse|sustained|drain|fault|soak-base|soak-reuse|soak-mux]" >&2; exit 2 ;;
 esac

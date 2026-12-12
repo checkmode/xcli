@@ -266,3 +266,16 @@ Compare the cold first spike, four requests after 35 seconds and warm
 probes separately. The fault mode interrupts each port in a separate
 trial with early data on the interactive port. Require exactly one lost
 stream and ten new successful exchanges in each trial.
+
+For the 30-minute early-data comparison, use the same backlog on both
+sides. Keep idle reuse enabled in both runs. The checker requires exactly
+one off row followed by one on row and rejects a simultaneous Mux change.
+
+```sh
+python3 tests/rewrite/run_edge_remote.py lab-host mixed-reuse > off.jsonl
+python3 tests/rewrite/run_edge_remote.py lab-host cold-soak > on.jsonl
+python3 tests/rewrite/check_mixed.py --early-long off.jsonl on.jsonl
+```
+
+The reported P95 comparison is over 2880 warm short requests per profile.
+Inspect the first exchange and separate cold burst trials for setup cost.

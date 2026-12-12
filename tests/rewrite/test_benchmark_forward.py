@@ -81,3 +81,28 @@ class MixedResults(unittest.TestCase):
         ]:
             with self.subTest(change=change), self.assertRaises(ValueError):
                 complete([rows[0], dict(rows[1], **change)], order, 12)
+
+    def test_early_pair_holds_mux_constant_and_requires_off_then_on(self):
+        from check_mixed import complete
+
+        trial = dict(
+            ws_mux=1, layer="websocket", client="xray", exit="socks-auth",
+            streams=4, exit_edge=True, exit_backlog=128, edge_loss="0%",
+            throttles=0, mixed_count=2880, samples=[{}] * 361,
+            reuse_ms=dict(p50=60), mixed_ms=dict(p50=140, p95=142, p99=146),
+            duration_s=1800, heartbeats=361, mbps=dict(d=[66] * 360, u=[79] * 360),
+            cpu_s=dict(core=10, nginx=10, client=12),
+            peak_rss_kib=dict(core=35000, nginx=14000, client=41000),
+        )
+        off, on = dict(trial, early=False), dict(trial, early=True)
+        self.assertEqual(
+            complete([off, on], [1, 1], 360, early_pair=True), [off, on]
+        )
+        for pair in (
+            [on, off], [off, off], [on, on], [off, dict(on, ws_mux=0)],
+            [off, dict(on, heartbeats=360)], [off, dict(on, duration_s=1799)],
+        ):
+            with self.assertRaises(ValueError):
+                complete(pair, [1, 1], 360, early_pair=True)
+        with self.assertRaises(ValueError):
+            complete([dict(off, ws_mux=0), on], [0, 1], 360)

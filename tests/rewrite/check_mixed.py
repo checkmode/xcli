@@ -6,10 +6,20 @@ from pathlib import Path
 from statistics import median
 
 
-def complete(rows, order, batches):
+def complete(rows, order, batches, *, early_pair=False):
     results = [r for r in rows if "phase" not in r]
     if [r["ws_mux"] for r in results] != order:
         raise ValueError("missing, extra or out-of-order trial")
+    if early_pair:
+        if (
+            order != [1, 1]
+            or batches != 360
+            or results[0]["early"] is not False
+            or results[1]["early"] is not True
+        ):
+            raise ValueError("expected two idle-reuse trials with early data off then on")
+    elif any(r.get("early", False) is not False for r in results):
+        raise ValueError("unexpected early data in a Mux comparison")
     conditions = set()
     for r in results:
         conditions.add((r["exit_backlog"], r["edge_loss"], r["exit"]))
@@ -61,7 +71,9 @@ def complete(rows, order, batches):
 
 def compare(results):
     for i in range(0, len(results), 2):
-        base, split = sorted(results[i : i + 2], key=lambda r: r["ws_mux"])
+        base, split = sorted(
+            results[i : i + 2], key=lambda r: (r["ws_mux"], r.get("early", False))
+        )
         yield {
             "pair": i // 2 + 1,
             "p95_reduction_pct": round(
@@ -84,6 +96,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--long", action="store_true")
     mode.add_argument("--tail", action="store_true")
+    mode.add_argument("--early-long", action="store_true")
     args = parser.parse_args()
     try:
         rows = [
@@ -91,7 +104,9 @@ def main():
             for path in args.files
             for line in path.read_text().splitlines()
         ]
-        if args.long:
+        if args.early_long:
+            trials = complete(rows, [1, 1], 360, early_pair=True)
+        elif args.long:
             trials = complete(rows, [0, 1], 360)
         elif args.tail:
             trials = complete(rows, [0, 1], 60)

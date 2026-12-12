@@ -324,7 +324,25 @@ and left three healthy both times. Ten new exchanges passed on each
 affected port. First recovery took 224.30 ms on the interactive port
 and 265.08 ms on the original port.
 
+### Matched early-data soak
+
+A fresh 30-minute pair used backlog 128, no injected loss and idle reuse
+on both interactive ports. Only WebSocket early data varied. Each isolated
+unit completed 1800.061 seconds, 361 numbered heartbeats, 2880 mixed
+requests and 1440 MiB per direction. Both exited zero with no observed
+disconnects, missed slots, payload errors or CPU throttles.
+
+| Metric | Off | On |
+| --- | ---: | ---: |
+| First exchange ms | 266.98 | 226.93 |
+| Warm mixed P50 / P95 / P99 ms | 141.89 / 142.81 / 144.23 | 142.04 / 143.02 / 146.16 |
+| Persistent echo P95 ms | 61.94 | 61.59 |
+| Median down / up Mbps | 66.77 / 79.35 | 66.67 / 79.36 |
+| CPU s, core / Nginx / client | 10.31 / 10.75 / 12.24 | 10.52 / 10.72 / 12.50 |
+| Peak RSS KiB, core / Nginx / client | 37588 / 14036 / 41048 | 37756 / 13944 / 40928 |
+
+Warm mixed P95 rose 0.15% and P99 rose 1.93 ms in this pair. There is
+no measured warm-path benefit. The gain applies to new carriers only.
 These measurements do not cover a header-stripping intermediary, a
-public network, a mobile client or a fresh 30-minute soak of early data.
-The earlier 30-minute results apply to reuse without this option.
+public network or a mobile client. Keep early data off by default.
 Use the original client file to roll back.

@@ -391,7 +391,7 @@ def measure(connect, core, nginx, client_proc, bulk_connect):
     ):
         mixed = []
         report["new_ms"] = percentiles(list(pool.map(first, range(100))))
-        if MIHOMO or EARLY or os.getenv("BENCH_FRAME_CHECK") == "1":
+        if MIHOMO or os.getenv("BENCH_FRAME_CHECK") == "1":
             # Include frames on both sides of the WebSocket early-data limit.
             for length in (512, 2048, 8192, 65536):
                 with connect() as sock:
