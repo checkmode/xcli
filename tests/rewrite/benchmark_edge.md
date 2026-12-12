@@ -83,3 +83,18 @@ checks the normal server certificate and verifies initial payloads of
 The WebSocket candidate matches the optional fixed-exit fields in the
 Clash renderer. Use the original client mode for Xray Mux tests. Mux and
 early data are independent mechanisms and these trials never combine them.
+
+## Two independently delayed legs
+
+Use `sh tests/rewrite/benchmark_edge.sh chain` to compare disabled versus
+idle-only reuse with three pairs (0/1, 1/0, 0/1), followed by Hysteria2.
+The client edge keeps its 40 ms RTT. A second isolated queue applies 10 ms
+in each direction only to port 19444, the synthetic authenticated SOCKS
+endpoint. Its echo terminates there. There is no delay model beyond that
+endpoint. Require seven complete rows with `exit_edge=true` and confirm
+that reuse P50 is near 60 ms. Reject the run if the exit edge is absent.
+Other modes keep the original local fixture with no added provider delay.
+
+The shell runner requires systemd-run with `--expand-environment=no` to
+pass all positional arguments to the nested shell unchanged. Benchmark
+JSON is written to stdout. Redirect it separately from stderr diagnostics.

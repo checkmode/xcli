@@ -49,6 +49,9 @@ if not 0 <= SOAK <= 3600 or SOAK and not PROFILE:
 FAULT = os.getenv("BENCH_CARRIER_LOSS") == "1"
 if FAULT and (not PROFILE or LAYER != "websocket" or MIHOMO or SOAK):
     raise ValueError("carrier loss requires a dedicated Xray WebSocket profile")
+EXIT_EDGE = os.getenv("BENCH_EXIT_EDGE") == "1"
+if EXIT_EDGE and (not PROFILE or LAYER == "reality"):
+    raise ValueError("BENCH_EXIT_EDGE needs a fixed SOCKS exit")
 DIRECT = PROFILE and LAYER == "reality"
 RATE = int(os.getenv("BENCH_BRUTAL_MBPS", "60"))
 if not 0 <= RATE <= 1000:
@@ -252,6 +255,7 @@ def measure(connect, core, nginx):
         ws_mux=MUX,
         client="mihomo" if MIHOMO else "xray",
         early=EARLY,
+        exit_edge=EXIT_EDGE,
         streams=PARALLEL,
         exit="direct" if DIRECT else "socks-auth",
         brutal_mbps=RATE if LAYER == "hysteria" else None,
@@ -452,7 +456,7 @@ def run():
     if not os.getuid():
         raise RuntimeError("run as unprivileged user")
     with tempfile.TemporaryDirectory() as root, socketserver.ThreadingTCPServer(
-        (HOST, 0), Target
+        (HOST, 19444 if EXIT_EDGE else 0), Target
     ) as target:
         os.chdir(root)
         threading.Thread(target=target.serve_forever, daemon=True).start()
