@@ -36,3 +36,48 @@ class ExitFixture(unittest.TestCase):
                 client.sendall(data + b"\r\n")
                 with self.assertRaises(ValueError):
                     accept_fixture_connect(server)
+
+
+class MixedResults(unittest.TestCase):
+    def test_rejects_missing_or_incomparable_trials(self):
+        from check_mixed import complete, compare
+
+        def trial(limit):
+            return dict(
+                ws_mux=limit,
+                layer="websocket",
+                streams=4,
+                client="xray",
+                exit="socks-auth",
+                exit_edge=True,
+                exit_backlog=128,
+                edge_loss="0%",
+                mixed_count=96,
+                samples=[{} for _ in range(13)],
+                reuse_ms=dict(p50=60),
+                mixed_ms=dict(p50=100, p95=140 if limit else 260, p99=310),
+                mbps=dict(d=[66] * 12, u=[79] * 12),
+                cpu_s=dict(core=1, nginx=1, client=1),
+                peak_rss_kib=dict(core=10, nginx=10, client=10),
+                throttles=0,
+            )
+
+        order = [1, 0]
+        rows = [trial(i) for i in order]
+        results = complete(rows, order, 12)
+        self.assertEqual(next(compare(results))["p95_reduction_pct"], 46.15)
+        with self.assertRaises(ValueError):
+            complete(rows[:1], order, 12)
+        for change in [
+            dict(exit_backlog=5),
+            dict(exit="http-auth"),
+            dict(edge_loss="0.25%"),
+            dict(throttles=1),
+            dict(mixed_count=95),
+            dict(samples=[]),
+            dict(reuse_ms=dict(p50=40)),
+            dict(mbps=dict(d=[66] * 12, u=[79] * 11)),
+            dict(mixed_ms=dict(p50=120, p95=100, p99=200)),
+        ]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                complete([rows[0], dict(rows[1], **change)], order, 12)

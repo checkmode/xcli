@@ -174,3 +174,25 @@ unexpected EOF or incorrect byte fails the run. Require a final duration
 of at least 1800 seconds, 361 echoes, 2880 mixed requests, 360 batches
 per direction and 361 process samples. For normal queue comparisons omit
 the backlog overrides on both sides. Progress rows have a `phase` field.
+
+Use `mixed-http` to repeat the mixed comparison on the authenticated CONNECT
+fixture. For a larger weak-network sample, run `tail-base` then `tail-reuse`.
+Each lasts five minutes with 0.25% loss per client-edge direction and
+records 480 individual mixed request times. With nearest-rank percentiles,
+P99 selects the fifth slowest request in this run and the slowest request
+in a 96-probe trial.
+
+After each successful pair or series, validate the output locally.
+
+```sh
+python3 tests/rewrite/check_mixed.py mixed.jsonl
+python3 tests/rewrite/check_mixed.py mixed-weak.jsonl
+python3 tests/rewrite/check_mixed.py --tail tail-base.jsonl tail-reuse.jsonl
+python3 tests/rewrite/check_mixed.py --long long-base.jsonl long-reuse.jsonl
+```
+
+The checker rejects missing final rows, unequal exit types, mismatched
+backlog or loss, missing batches, invalid latency ordering and throttled
+runs. It reports P95 reduction, ratios of median batch rates and changes
+in each process peak. Examine P99, CPU and the time series separately.
+Successful validation checks the data structure, not the performance target.

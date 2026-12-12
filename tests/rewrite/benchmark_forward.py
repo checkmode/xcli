@@ -393,6 +393,7 @@ def measure(connect, core, nginx, client_proc, bulk_connect):
         if MIXED:
             report["mixed_ms"] = percentiles(mixed)
             report["mixed_count"] = len(mixed)
+            report["mixed_samples_ms"] = [round(ms, 3) for ms in mixed]
         if PACED:
             deadline = begin + PACED
             if time.monotonic() > deadline:
