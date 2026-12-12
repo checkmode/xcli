@@ -10,6 +10,9 @@ Offsets are from fixture readiness, not from process creation.
 Set BENCH_PROFILE=1 for a single JSON report using direct Reality or
 authenticated SOCKS via WebSocket/Hysteria2 (BENCH_LAYER=hysteria).
 BENCH_BRUTAL_MBPS defaults to 60 for profile Hysteria2, 0 selects BBR.
+BENCH_WS_MUX=4 enables an experimental Xray client with four streams per
+WebSocket carrier in profile mode. The default is 0 (no multiplexing).
+BENCH_SOAK_SECONDS adds a persistent echo and recurring short connections.
 Profile mode uses four 4 MiB batches per direction and an isolated fixture.
 In a private network namespace BENCH_EDGE=1 pins the client-facing port
 to 19443 for tc filters. Apply delay to this port only.
@@ -28,6 +31,12 @@ XRAY = os.getenv("XRAY", "/usr/local/lib/xray-gateway/xray")
 CHUNK = bytes(range(256)) * 256
 LAYER = os.getenv("BENCH_LAYER", "websocket")
 PROFILE = os.getenv("BENCH_PROFILE") == "1"
+MUX = int(os.getenv("BENCH_WS_MUX", "0"))
+if MUX not in (0, 4) or MUX and not (PROFILE and LAYER == "websocket"):
+    raise ValueError("BENCH_WS_MUX=4 requires a WebSocket profile")
+SOAK = int(os.getenv("BENCH_SOAK_SECONDS", "0"))
+if not 0 <= SOAK <= 3600 or SOAK and not PROFILE:
+    raise ValueError("BENCH_SOAK_SECONDS requires profile mode and 0..3600 seconds")
 DIRECT = PROFILE and LAYER == "reality"
 RATE = int(os.getenv("BENCH_BRUTAL_MBPS", "60"))
 if not 0 <= RATE <= 1000:
@@ -138,6 +147,75 @@ def throttles():
         return None
 
 
+def soak(connect, pool, first, processes):
+    """Fail on the first disconnect or byte mismatch. Never reconnect the sentinel."""
+
+    def counters():
+        return {
+            name: dict(
+                cpu=cpu(p.pid),
+                rss_kib=int(
+                    Path(f"/proc/{p.pid}/status")
+                    .read_text()
+                    .split("VmRSS:")[1]
+                    .split()[0]
+                ),
+                fds=len(list(Path(f"/proc/{p.pid}/fd").iterdir())),
+            )
+            for name, p in processes.items()
+        }
+
+    short, echo = [], []
+    with connect() as sock:
+        sock.sendall(b"eX")
+        assert receive(sock, 1) == b"X"
+        start = time.monotonic()
+        before = counters()
+        tick = 0
+        while True:
+            # Overlap new streams with the sentinel, including at the final tick.
+            batch = (
+                [pool.submit(first, None) for _ in range(max(PARALLEL - 1, 1))]
+                if tick % 5 == 0
+                else []
+            )
+            payload = tick.to_bytes(8, "big")
+            sent = time.monotonic()
+            sock.sendall(payload)
+            assert receive(sock, len(payload)) == payload
+            echo.append((time.monotonic() - sent) * 1000)
+            short.extend(f.result() for f in batch)
+            elapsed = time.monotonic() - start
+            if tick % 60 == 0 or elapsed >= SOAK:
+                print(
+                    json.dumps(
+                        dict(
+                            phase="soak",
+                            ws_mux=MUX,
+                            seconds=round(elapsed, 2),
+                            echoes=len(echo),
+                            short=len(short),
+                            reuse_ms=percentiles(echo),
+                            new_ms=percentiles(short),
+                            processes=counters(),
+                        )
+                    ),
+                    flush=True,
+                )
+            if elapsed >= SOAK:
+                return dict(
+                    seconds=round(elapsed, 2),
+                    echoes=len(echo),
+                    short=len(short),
+                    reuse_ms=percentiles(echo),
+                    new_ms=percentiles(short),
+                    before=before,
+                    after=counters(),
+                )
+            tick += 1
+            time.sleep(max(0, start + min(tick, SOAK) - time.monotonic()))
+
+
 def measure(connect, core, nginx):
     start_throttles = throttles()
 
@@ -159,6 +237,7 @@ def measure(connect, core, nginx):
 
     report = dict(
         layer=LAYER,
+        ws_mux=MUX,
         streams=PARALLEL,
         exit="direct" if DIRECT else "socks-auth",
         brutal_mbps=RATE if LAYER == "hysteria" else None,
@@ -207,6 +286,8 @@ def measure(connect, core, nginx):
         end_throttles = throttles()
         if start_throttles is not None and end_throttles is not None:
             report["throttles"] = end_throttles - start_throttles
+        if SOAK:
+            report["soak"] = soak(connect, pool, first, processes)
         print(json.dumps(report), flush=True)
 
 
@@ -359,6 +440,14 @@ def run():
                     shortId=short_id,
                 ),
             )
+        if MUX:
+            import importlib.util
+
+            module = Path(__file__).resolve().parents[2] / "rewrite/client/ws_mux.py"
+            spec = importlib.util.spec_from_file_location("ws_mux", module)
+            ws_mux = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(ws_mux)
+            client = ws_mux.enable(client)
         if DIRECT:
             client["inbounds"][0]["settings"].update(
                 address=HOST, port=target.server_address[1]
@@ -414,6 +503,22 @@ def run():
                     ),
                     finalmask=dict(quicParams=dict(congestion="bbr")),
                 ),
+            )
+        if PROFILE and not DIRECT:
+            # Do not let the default route hide loss of inbound or user context.
+            server["inbounds"][0]["tag"] = "fixed-in"
+            server["outbounds"][0]["tag"] = "fixed-out"
+            server["outbounds"].insert(0, dict(protocol="blackhole", tag="reject"))
+            server["routing"] = dict(
+                rules=[
+                    dict(
+                        type="field",
+                        inboundTag=["fixed-in"],
+                        user=["fixture"],
+                        network="tcp",
+                        outboundTag="fixed-out",
+                    )
+                ]
             )
         for name, config in [("server", server), ("client", client)]:
             Path(name + ".json").write_text(json.dumps(config))

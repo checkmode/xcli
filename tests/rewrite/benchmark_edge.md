@@ -13,11 +13,12 @@ Each case creates a private network namespace, verifies it has only lo,
 shapes port 19443 in both directions (20 ms each), then drops privileges.
 The services, targets, certificates and test users are temporary. No live
 accounts, upstream providers or config files are used. The only permitted
-direct test destination is a loopback echo server. Each unit expires after
-180 seconds and has a 512 MiB memory limit and 75% of one CPU. No persistent
+direct test destination is a loopback echo server. The runner sets loopback MTU to 1500 and reports the congestion control
+algorithm on stderr. Each unit has a 512 MiB memory limit, low CPU weight
+and a timeout of 240 seconds plus the requested soak duration. No persistent
 system settings are changed. Stop the transient unit to interrupt a trial.
 
-The six expected rows cover one and four workers for each transport.
+The six baseline rows cover one and four workers for each transport.
 Reality uses Vision through Nginx stream to a direct local target. WebSocket
 uses TLS termination and Upgrade through Nginx. Hysteria2 uses QUIC with
 server force-brutal at 60 Mbps and client BBR. Both fixed-exit profiles use
@@ -35,4 +36,25 @@ its QUIC transport across new application streams.
   is each server process high-water mark since startup. throttles counts
   cgroup v2 CPU throttling events during the entire profile when available.
   Compare identical resource limits. A throttled run cannot establish link
-  capacity. This is a latency baseline, not a sustained stability test.
+  capacity.
+
+## WebSocket comparisons
+
+Run the same script with one of these arguments. Each profile starts fresh
+processes. Fixed exits only reach the SOCKS fixture through a matching
+inbound tag, user and TCP routing rule. The default route rejects traffic.
+
+* `mux` runs three alternating pairs (4/0, 0/4, 4/0) with four parallel
+  client workers. Only the Xray client's WebSocket Mux setting differs.
+* `weak` reverses the order and applies 0.25% random loss in each direction
+  at the public port. Linux offload may aggregate packets before netem.
+* `soak-base` and `soak-mux` keep one connection for 1800 seconds after
+  the normal measurements. An eight-byte counter is checked once per
+  second, overlapping three short exchanges every five seconds. Intermediate
+  JSON rows report cumulative latency, file descriptors, CPU and RSS per
+  server process. Require exit code zero and a final row with a completed
+  soak. Any byte mismatch, timeout or disconnect aborts the run.
+
+Never compare the earlier default loopback MTU and hard CPU quota runs
+directly to these results. Pair on the same host, transport, payload and
+RTT. Use first_ms separately from new_ms to expose cold carrier startup.
