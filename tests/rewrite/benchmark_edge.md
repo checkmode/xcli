@@ -1075,3 +1075,19 @@ socket. They never block foreground dials or reuse authenticated sockets.
 The one-second expiry and one-spare limit are unchanged. All trials
 use the same loopback-only builder guard. Omit trial flags and select
 an ordinary runner mode to remove the experiment.
+
+To check whether simultaneous starts consume the only spare, run three
+matched pairs with the same one-second expiry. Use the original append
+instrumentation in both binaries. The four-slot build fills on demand.
+This test uses the ordinary Hysteria2 mixed workload for 30 seconds.
+
+```sh
+python3 build_reserve.py "$XRAY_SOURCE" "$OUT/one"
+python3 build_reserve.py "$XRAY_SOURCE" "$OUT/four" --window
+for entry in 1-one 2-four 3-four 4-one 5-one 6-four; do
+    python3 run_edge_remote.py "$LAB_HOST" dial-hy2-overlap --trial-server "$OUT/${entry#*-}" > "$OUT/overlap-$entry.jsonl" || exit 1
+done
+one=$(shasum -a 256 "$OUT/one" | cut -d ' ' -f1)
+four=$(shasum -a 256 "$OUT/four" | cut -d ' ' -f1)
+python3 check_dial.py hy2-overlap "$one,$four" "$OUT"/overlap-*.jsonl
+```

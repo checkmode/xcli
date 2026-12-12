@@ -274,7 +274,7 @@ class EdgeModes(unittest.TestCase):
                 "native-soak-128", "native-soak-1024",
                 "double-loss", "double-healthy", "double-weak", "double-backup",
                 "jitter-loss", "jitter-healthy", "jitter-weak", "jitter-backup",
-                "dial-hy2-predict", "dial-hy2-demand", "dial-hy2-meter", "dial-hy2-soak-stock", "dial-hy2-soak-append", "dial-hy2-soak-mapped",
+                "dial-hy2-overlap", "dial-hy2-predict", "dial-hy2-demand", "dial-hy2-meter", "dial-hy2-soak-stock", "dial-hy2-soak-append", "dial-hy2-soak-mapped",
                 "dial-weak", "dial-cut", "dial-paths", "dial-pairs", "dial-burst", "dial-soak-stock", "dial-soak-warm",
                 "reserve-clean", "reserve-cut", "reserve-long",
                 "rollover-3", "rollover-4", "rto-up", "rto-down", "rto-mixed", "rto-paired",
@@ -326,6 +326,13 @@ class EdgeModes(unittest.TestCase):
                             self.assertEqual(row["LOSS"], "0%" if case == "loss" else "0.25%")
                         continue
                     self.assertTrue(all(row["JITTER"] == "off" for row in rows))
+                    if mode == "dial-hy2-overlap":
+                        r, = rows
+                        self.assertEqual(r["METER"], "append")
+                        self.assertEqual(r["RESERVE"], "warm")
+                        self.assertEqual(r["LAYER"], "hysteria")
+                        self.assertEqual(r["SOAK_SECONDS"], "0")
+                        continue
                     if mode == "dial-hy2-predict":
                         self.assertEqual([r["DEMAND"] for r in rows],
                                          "eager adaptive predict predict eager adaptive adaptive predict eager".split())

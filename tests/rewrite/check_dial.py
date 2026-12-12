@@ -101,6 +101,11 @@ def demand(rows, digest, *, predict=False):
 
 
 def compare(rows, mode, digest, slots=1):
+    if mode == "hy2-overlap":
+        one, four = digest.split(",")
+        check(len(rows) == 6 and one != four, "expected three distinct binary pairs")
+        return [verify([r], mode, digest=one if n == 1 else four, layer="hysteria", slots=n)
+                for r, n in zip(rows, (1, 4, 4, 1, 1, 4))]
     if mode in ("hy2-demand", "hy2-predict"):
         return demand(rows, digest, predict=mode == "hy2-predict")
     if mode in ("hy2-meter", "hy2-soak"):
@@ -120,7 +125,7 @@ def compare(rows, mode, digest, slots=1):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("hy2-predict", "hy2-demand", "hy2-meter", "hy2-soak", "weak", "pairs", "paths", "burst", "cut", "soak"))
+    parser.add_argument("mode", choices=("hy2-overlap", "hy2-predict", "hy2-demand", "hy2-meter", "hy2-soak", "weak", "pairs", "paths", "burst", "cut", "soak"))
     parser.add_argument("digest")
     parser.add_argument("files", nargs="+", type=Path)
     parser.add_argument("--slots", type=int, choices=(1, 4), default=1)

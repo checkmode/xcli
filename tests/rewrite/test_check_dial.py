@@ -96,6 +96,14 @@ class DialTrial(unittest.TestCase):
         result = compare(rows, "hy2-meter", DIGEST)
         self.assertEqual(result["results"][1]["io"]["core"]["write_calls"], 60)
         self.assertEqual(result["p95_reduction_pct"][1]["mapped"], 33.33)
+        self.assertEqual(result["results"][1]["starts"]["together"]["n"], 6)
+        self.assertEqual(result["results"][1]["starts"]["separate"]["n"], 114)
+        pair = [dict(rows[1], digest=c*64) for c in "abbaab"]
+        digests = DIGEST + "," + "b"*64
+        pair[1]["stats"] = dict(pair[1]["stats"], prepared=129)
+        compare(pair, "hy2-overlap", digests)
+        with self.assertRaises(ValueError):
+            compare(pair[::-1], "hy2-overlap", digests)
         with self.assertRaises(ValueError):
             compare(rows, "hy2-soak", DIGEST)
         rows[2]["meter"] = "append"

@@ -8,11 +8,13 @@ from check_native import latency, resources, sample
 from check_rto import check
 
 
-def verify(rows, mode, *, digest=None, layer=None):
+def verify(rows, mode, *, digest=None, layer=None, slots=1):
     native = digest is not None
     plain = layer is not None
     direct = layer == "reality"
-    measured = mode in ("hy2-meter", "hy2-soak")
+    overlap = mode == "hy2-overlap"
+    check(slots == 1 or (overlap and slots == 4), "invalid reserve capacity")
+    measured = mode in ("hy2-meter", "hy2-soak", "hy2-overlap")
     if measured:
         check(layer == "hysteria" and native, "wrong meter profile")
     if plain:
@@ -34,6 +36,8 @@ def verify(rows, mode, *, digest=None, layer=None):
         if not soak:
             methods.extend(["mapped", "stock", "append", "append", "mapped", "stock"])
         order = ["stock" if m == "stock" else "warm" for m in methods]
+    if overlap:
+        order, methods = ["warm"], ["append"]
     check(len(rows) == len(order), "incomplete comparison")
     results = []
     for row, arm in zip(rows, order):
@@ -74,7 +78,7 @@ def verify(rows, mode, *, digest=None, layer=None):
             check(set(counts) == {"hit", "miss", "stale", "prepared", "failed", "cut"}
                   and all(type(n) is int and n >= 0 for n in counts.values()), "bad counters")
             check(counts["hit"] + counts["miss"] == count+transfers+1 and counts["miss"] > 0
-                  and counts["prepared"] - counts["hit"] - counts["stale"] in (0, 1)
+                  and 0 <= counts["prepared"] - counts["hit"] - counts["stale"] <= slots
                   and counts["failed"] == 0, "reserve accounting")
             if arm == "cut":
                 check(0 < counts["cut"] == counts["prepared"]//10
@@ -108,8 +112,16 @@ def verify(rows, mode, *, digest=None, layer=None):
                     check(all(type(v) is int and v >= 0 for v in values) and values == sorted(values)
                           and values[-1] > values[0], "invalid write counters")
                     io[name][key] = values[-1]-values[0]
-            results[-1].update(meter=method, io=io)
+            groups = {}
+            for simultaneous in (True, False):
+                times = [s["ttfb_ms"] for s in row["samples"]
+                         if ((s["seq"]-1) % 20 == 0) == simultaneous]
+                groups["together" if simultaneous else "separate"] = dict(
+                    n=len(times), over200=sum(t > 200 for t in times), ms=latency(times))
+            results[-1].update(meter=method, io=io, starts=groups)
     reductions = []
+    if overlap:
+        return results[0]
     if measured:
         batches = []
         for i in range(0, len(results), 3):

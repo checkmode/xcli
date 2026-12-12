@@ -188,6 +188,10 @@ case "${1:-baseline}" in
                 run_case 4 websocket 0 "$loss" 0 1
             done
         fi ;;
+    dial-hy2-overlap)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        plain_path=1 rollover=4 exit_delay=20 exit_edge=1 reserve=warm meter=append
+        run_case 4 hysteria 0 0% 0 ;;
     dial-hy2-predict)
         test -n "${BENCH_TRIAL_SERVER:-}"
         plain_path=1 rollover=4 exit_delay=20 exit_edge=1 reserve=warm meter=mapped
