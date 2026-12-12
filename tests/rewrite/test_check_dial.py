@@ -43,6 +43,14 @@ class DialTrial(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare(rows, "soak", DIGEST)
 
+    def test_loss_label_must_match(self):
+        rows = [native(a, 30) for a in ORDER]
+        with self.assertRaises(ValueError):
+            compare(rows, "weak", DIGEST)
+        for r in rows:
+            r["edge_loss"] = "0.25%"
+        compare(rows, "weak", DIGEST)
+
     def test_reject_short_soak(self):
         with self.assertRaises(ValueError):
             compare([native(a, 30) for a in ORDER[:2]], "soak", DIGEST)

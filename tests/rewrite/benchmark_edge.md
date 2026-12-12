@@ -990,10 +990,10 @@ python3 build_reserve.py "$XRAY_SOURCE" "$OUT/one3" --ttl 3
 python3 build_reserve.py "$XRAY_SOURCE" "$OUT/four" --window
 python3 build_reserve.py "$XRAY_SOURCE" "$OUT/four3" --window --ttl 3
 digest=$(shasum -a 256 "$OUT/one" | cut -d ' ' -f1)
-for mode in cut pairs paths soak-stock soak-warm; do
+for mode in cut pairs paths weak soak-stock soak-warm; do
     python3 run_edge_remote.py "$LAB_HOST" "dial-$mode" --trial-server "$OUT/one" > "$OUT/$mode.jsonl" || exit 1
 done
-for mode in cut pairs paths; do
+for mode in cut pairs paths weak; do
     python3 check_dial.py "$mode" "$digest" "$OUT/$mode.jsonl" || exit 1
 done
 python3 check_dial.py soak "$digest" "$OUT/soak-stock.jsonl" "$OUT/soak-warm.jsonl"
@@ -1018,6 +1018,8 @@ The heartbeat initializes its connection before the scheduled phase.
 for Hysteria2, direct Reality and WebSocket in that order. Reality has
 no exit delay. Hysteria2 uses 60 Mbps force-brutal and no Nginx process.
 `dial-soak-*` uses split WebSocket at 40 ms exit RTT for 30 minutes.
+`dial-weak` uses that split profile for three short pairs, with 0.25%
+random loss in each access direction and no additional exit loss.
 `dial-cut` closes each tenth spare after method selection. `dial-burst`
 runs ten cycles spaced 2.5 s apart with four simultaneous requests
 followed by one at 0.5 s and one at 1 s. It has no background traffic.

@@ -57,7 +57,7 @@ def compare(rows, mode, digest, slots=1):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("pairs", "paths", "burst", "cut", "soak"))
+    parser.add_argument("mode", choices=("weak", "pairs", "paths", "burst", "cut", "soak"))
     parser.add_argument("digest")
     parser.add_argument("files", nargs="+", type=Path)
     parser.add_argument("--slots", type=int, choices=(1, 4), default=1)

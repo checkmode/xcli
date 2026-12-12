@@ -198,12 +198,17 @@ case "${1:-baseline}" in
                 run_case 4 "$layer" 0 0% 0
             done
         done ;;
-    dial-pairs|dial-burst|dial-cut|dial-soak-stock|dial-soak-warm)
+    dial-weak|dial-pairs|dial-burst|dial-cut|dial-soak-stock|dial-soak-warm)
         test -n "${BENCH_TRIAL_SERVER:-}"
         mixed=1 exit_edge=1 burst=1 rollover=4
         case "$1" in
             dial-cut) reserve=cut; run_case 4 websocket 1 0% 0 1 ;;
             dial-soak-*) reserve=${1##*-}; exit_delay=20; run_case 4 websocket 1 0% 1800 1 ;;
+            dial-weak)
+                exit_delay=20
+                for reserve in stock warm warm stock stock warm; do
+                    run_case 4 websocket 1 0.25% 0 1
+                done ;;
             dial-burst)
                 reserve_burst=1 exit_delay=20
                 for reserve in stock warm warm stock stock warm; do

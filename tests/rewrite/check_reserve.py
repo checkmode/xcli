@@ -16,7 +16,7 @@ def verify(rows, mode, *, digest=None, layer=None):
         check(native and mode == "long" and layer in ("hysteria", "reality", "websocket"),
               "invalid plain profile")
     soak = mode == "soak"
-    check(mode in ("clean", "long", "cut") or (soak and native), "unknown reserve trial")
+    check(mode in ("clean", "long", "cut") or (mode in ("soak", "weak") and native), "unknown reserve trial")
     seconds = 1800 if soak else 30
     count = seconds*4
     transfers = count//20
@@ -38,8 +38,8 @@ def verify(rows, mode, *, digest=None, layer=None):
             check(row["direct"] is direct and row["brutal_mbps"] == (60 if layer == "hysteria" else None),
                   "wrong exit or rate")
         # Initial clean and fault records predate the configurable exit delay.
-        check(row["reserve"] == arm and row.get("exit_rtt_ms", 20) == (0 if direct else 40 if mode == "long" or soak else 20)
-              and row["edge_loss"] == "0%" and row["frequency"] == 4
+        check(row["reserve"] == arm and row.get("exit_rtt_ms", 20) == (0 if direct else 40 if mode in ("long", "weak", "soak") else 20)
+              and row["edge_loss"] == ("0.25%" if mode == "weak" else "0%") and row["frequency"] == 4
               and row["early"] is (not plain) and row["mux"] == int(not plain) and row["throttles"] == 0
               and seconds <= row["elapsed"] <= seconds+5, "wrong workload or order")
         check(len(row["samples"]) == count and len(row["bulk"]) == transfers

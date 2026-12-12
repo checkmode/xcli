@@ -274,7 +274,7 @@ class EdgeModes(unittest.TestCase):
                 "native-soak-128", "native-soak-1024",
                 "double-loss", "double-healthy", "double-weak", "double-backup",
                 "jitter-loss", "jitter-healthy", "jitter-weak", "jitter-backup",
-                "dial-cut", "dial-paths", "dial-pairs", "dial-burst", "dial-soak-stock", "dial-soak-warm",
+                "dial-weak", "dial-cut", "dial-paths", "dial-pairs", "dial-burst", "dial-soak-stock", "dial-soak-warm",
                 "reserve-clean", "reserve-cut", "reserve-long",
                 "rollover-3", "rollover-4", "rto-up", "rto-down", "rto-mixed", "rto-paired",
                 "backup-cold", "backup-busy", "backup-weak",
@@ -345,6 +345,7 @@ class EdgeModes(unittest.TestCase):
                         self.assertEqual([r["RESERVE"] for r in rows], expected)
                         for i, r in enumerate(rows):
                             self.assertEqual(r["EXIT_DELAY"], "10" if mode == "dial-cut" or i >= 6 else "20")
+                            self.assertEqual(r["LOSS"], "0.25%" if mode == "dial-weak" else "0%")
                             self.assertEqual(r["TRIAL_SERVER"], "/tmp/test-core")
                             self.assertEqual(r["SOAK_SECONDS"], "1800" if "soak" in mode else "0")
                             self.assertEqual(r["RESERVE_BURST"], str(int(mode == "dial-burst")))
