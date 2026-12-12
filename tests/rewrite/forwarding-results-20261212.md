@@ -3,16 +3,16 @@
 ## Decision
 
 Keep the Xray client tool optional for short connections. Do not roll out
-multiplexing for general bulk traffic. The latency target passed in isolated
-trials. **The sustained-transfer memory requirement remains open.** The
-optional Mihomo early-data field remains off by default.
+multiplexing for general bulk traffic. The separate interactive
+port met the isolated first-stage target while the original port carried
+bulk transfers. Whole-profile reuse still increases memory. The optional
+Mihomo early-data field remains off by default.
 
 The reference checkout was main at `7504db7`. The running host used the
 `rust-user-connections-7faiuhqa` release and Xray 26.10.21. Read-only checks
 found Reality with direct egress, 13 WebSocket listeners and a Hysteria2
 listener with force-brutal at 60 Mbps. Fixed routes used 11 authenticated
-SOCKS outbounds and one HTTP outbound. The experiments covered the SOCKS
-case. No production requests, accounts or upstream providers participated.
+SOCKS outbounds and one HTTP outbound. The updated runner covers both synthetic exit types. No production requests, accounts or upstream providers participated.
 The live service was not upgraded or restarted.
 
 ## Reproduction
@@ -103,6 +103,134 @@ at the five minute marks. Growth slowed, but these samples cannot prove a
 steady state or a leak. Lowering the client or server buffer to 64 KiB did
 not remove the increase. A separate exploratory server GOGC=50 run peaked
 at 56.0 MiB. Neither setting was adopted.
+
+### Why the single-port profile remains experimental
+
+After 96 MiB in one minute, both core processes had six file descriptors
+by 30 seconds of idle time. With reuse, RSS at 30/135/270/330 seconds was
+49.65/49.70/49.73/37.13 MiB. Without reuse it was
+34.06/34.00/33.38/31.95 MiB. The next verified request took 265.18 ms
+with reuse and 264.62 ms without. There was no remaining warm carrier.
+
+A separate diagnostic run used the synthetic server's private profiling
+endpoint. After two successive forced collections its reported heap
+allocation fell from 18.08 to 1.84 MiB. The first sample included Xray
+buffer allocations via sync.Pool. This supports temporary retention and
+does not exclude slower growth. No profiler is enabled by the test runner.
+A 16 MiB Go soft limit reduced the one-minute peak to 41.18 MiB but core
+CPU time rose to 0.82 s versus about 0.30 s. We rejected this trade-off.
+
+## Explicit interactive port
+
+Client commit `03c6b17` preserves the original port and adds a separate
+loopback port with concurrency 1, only for unrouted Xray profiles.
+Applications choose the port. No payload inspection, automatic switching,
+new server listener or client subscription change is involved. A large
+transfer on the interactive port can still reproduce the previous issue.
+
+Use the [mixed workload commands](benchmark_edge.md) to reproduce.
+Both profiles have two ports. Eight concurrent operations use the same
+fixed exit, four short requests and four transfers in each direction in
+turn. Both legs have the 40/20 ms delays. Each one-minute trial validates
+96 short requests and 96 MiB of bulk data after warm-up. Each pair uses
+fresh processes. The trial order is control/candidate, candidate/control,
+control/candidate. Normal backlog is 128. CPU throttles were zero.
+These are synthetic endpoints on a shared host. Timing variations below
+one percent should be treated as noise.
+
+| Exit and access conditions | Pair 1 P95 ms | Pair 2 P95 ms | Pair 3 P95 ms | P95 reduction |
+| --- | ---: | ---: | ---: | ---: |
+| SOCKS | 265.99 / 142.43 | 265.18 / 142.70 | 266.20 / 142.76 | 46.19–46.45% |
+| SOCKS, 0.25% loss each way | 266.02 / 143.49 | 265.85 / 142.95 | 266.11 / 142.61 | 46.06–46.41% |
+| HTTP CONNECT | 225.80 / 102.50 | 225.27 / 102.35 | 225.80 / 102.52 | 54.57–54.60% |
+
+The following values are medians across the three trials per configuration.
+Rates are medians of each trial's twelve batch rates in Mbps. CPU seconds
+and peak RSS in MiB are in core, Nginx and client order.
+
+| Exit | Interactive reuse | P50 / P95 / P99 ms | Down / up | CPU s | Peak RSS MiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| SOCKS | Off | 264.70 / 265.99 / 266.49 | 66.65 / 79.26 | 0.37 / 0.40 / 0.50 | 35.84 / 16.58 / 43.21 |
+| SOCKS | On | 141.92 / 142.70 / 143.15 | 66.70 / 79.36 | 0.35 / 0.35 / 0.41 | 35.32 / 12.94 / 38.45 |
+| SOCKS, loss | Off | 264.47 / 266.02 / 548.01 | 62.66 / 72.46 | 0.38 / 0.42 / 0.51 | 35.44 / 16.45 / 43.61 |
+| SOCKS, loss | On | 142.01 / 142.95 / 411.01 | 61.55 / 71.72 | 0.36 / 0.36 / 0.42 | 35.43 / 13.14 / 38.43 |
+| HTTP CONNECT | Off | 224.57 / 225.80 / 225.99 | 72.76 / 79.30 | 0.37 / 0.40 / 0.48 | 36.55 / 17.38 / 44.45 |
+| HTTP CONNECT | On | 101.86 / 102.50 / 102.78 | 72.83 / 79.38 | 0.38 / 0.36 / 0.42 | 36.21 / 12.95 / 38.58 |
+
+The HTTP fixture models one CONNECT exchange. The authenticated SOCKS
+fixture performs separate method, user and connect exchanges. Their
+two-exchange difference at 20 ms RTT accounts for about 40 ms. The tool
+never changes an exit provider or selects a different upstream protocol.
+
+With the constrained listen backlog of five, one control P95 reached
+506.50 ms. The other two were 265.85 and 265.68 ms. These results are
+excluded from the normal-queue comparisons. A queue smaller than the
+simultaneous open count can overstate the apparent benefit.
+
+In two carrier failure trials, cutting either one interactive or one
+ordinary carrier interrupted only the intended stream. Three of four
+survived each time. Ten new operations on the affected port succeeded
+in both trials. The first took about 266 ms, including a fresh handshake.
+No interrupted write was replayed. The four-worker reference rerun with
+reuse off measured P95 of 125.85 ms for Reality, 164.83 ms for WebSocket
+and 42.52 ms for Hysteria2 at 40 ms simulated access RTT.
+
+### Weak-network tail
+
+The small weak trials saw median bulk rates 0.3–2.3% lower per pair.
+One P99 rose from 266.76 to 411.15 ms. With 96 observations this is the
+maximum. Loss is randomized independently, so the runs do not replay
+identical drop sequences.
+
+A separate five-minute trial per side collected 480 requests per profile.
+The control P50/P95/P99 was 264.83/266.21/1265.65 ms and the candidate
+141.79/142.41/143.02 ms. Sixteen control probes and zero candidate probes
+exceeded 300 ms. Down/up medians were 61.41/72.32 versus 61.61/73.05 Mbps.
+The short-run throughput loss did not repeat. This single longer pair
+does not establish a reliable P99 improvement under arbitrary loss.
+
+### Thirty-minute mixed stability
+
+Both low-priority private units ran concurrently with the constrained
+backlog of five. Each completed 1800.061 seconds, 361 numbered echoes
+on one persistent connection and 2880 short exchanges alongside 360
+batches per direction (1440 MiB each way). Both exited zero with no
+observed disconnects, mismatches, missed slots or CPU throttles.
+
+| Metric | Original | Two ports with interactive reuse |
+| --- | ---: | ---: |
+| Mixed P50 / P95 / P99 ms | 264.49 / 265.89 / 513.25 | 141.81 / 142.53 / 143.43 |
+| Persistent echo P95 ms | 61.44 | 61.23 |
+| Median down / up Mbps | 66.57 / 79.30 | 66.74 / 79.37 |
+| CPU seconds, core / Nginx / client | 11.01 / 12.31 / 15.02 | 10.23 / 10.62 / 12.17 |
+| Peak MiB, core / Nginx / client | 35.45 / 17.01 / 42.96 | 36.59 / 13.71 / 40.21 |
+| Sampled open FDs, core / Nginx / client | 8 / 11 / 9–11 | 12–17 / 27–47 / 13–18 |
+
+The 46.40% P95 reduction held under the mixed load. The additional
+1.14 MiB peak in the core was small at this scale and each other process
+peaked lower. Reuse held more open descriptors, especially on the Nginx
+front and backend sockets. Samples were taken between bursts. They do
+not bound peak FDs or establish capacity at higher client counts. Cold
+carrier latency stayed near 268 ms. Even the candidate's first 100
+unloaded requests had a P95 of 264.22 ms in this run. The measured benefit
+requires enough short requests to keep the carriers warm.
+
+### Stage decision
+
+The isolated mixed workload met the initial latency and stability criteria
+for the opt-in Xray profile. The full-port Mux option remains unsuitable
+for bulk transfers. Keep subscription defaults unchanged. Roll back by
+moving applications back to the original port and loading the original
+client file. The baseline, fault, mixed and diagnostic commands are
+documented in [the runner guide](benchmark_edge.md) at `c3b0b2f`.
+The collected data labels backlog and loss reconstructed from the runner
+when earlier JSON did not record those fields.
+
+The measured SOCKS P95 speedup is about 1.86 times. A further 53.6-fold
+reduction would be needed to reach 100 times overall. Remaining work
+includes descriptor capacity under many idle clients, cold-start costs
+and validation with real client traffic on a separate authorized network.
+The split profile does not automatically change Clash or Shadowrocket.
 
 ### Bounds and rollback
 
