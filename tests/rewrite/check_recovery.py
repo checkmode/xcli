@@ -13,12 +13,14 @@ def latency(values):
     return {f"p{q}": data[math.ceil(len(data)*q/100)-1] for q in (50, 95, 99)} if data else {}
 
 
-def trial(rows, arm, *, partial=False):
+def trial(rows, arm, *, partial=False, mixed=False):
     if not 1 <= len(rows) <= 45 or (not partial and len(rows) != 45):
         raise ValueError("need 45 complete windows")
     first, fallback, healthy, rss = [], [], [], []
     per_fault, fallback_counts = [], []
     failures, healthy_errors, switches, fallback_errors, misses = [], 0, 0, 0, 0
+    delayed_counts, return_ms, slow_ms = [], [], []
+    lost_streams = 0
     previous = {}
     last = 0
     cpu = dict(client=0, nginx=0, core=0)
@@ -33,6 +35,18 @@ def trial(rows, arm, *, partial=False):
             or len(row["snapshots"]) != 9
         ):
             raise ValueError(f"unmatched conditions at window {i}")
+        slow = mixed and i % 3 == 1
+        if mixed:
+            if (
+                row["delay"] != "mixed" or row["cooldown_ms"] != 31875
+                or row["late_window_ms"] != 1000 or row["origin_delay_ms"] != (600 if slow else 0)
+                or (replaced and row["sentinel"] is not None)
+                or (not replaced and type(row["sentinel"]) is not bool)
+            ):
+                raise ValueError("inconsistent mixed fault sequence")
+            lost_streams += int(row["sentinel"] is False)
+        elif "delay" in row:
+            raise ValueError("unexpected delay profile")
         stat = summarize(row, continued=i > 0)
         misses += int(not stat["returned"])
         if replaced:
@@ -43,6 +57,13 @@ def trial(rows, arm, *, partial=False):
             fallback_counts.append(len(delays))
             fallback.extend(delays)
             fallback_errors += sum(not s["ok"] and not s["hy2"] for s in row["samples"])
+        elif slow:
+            if row["samples"][0]["ms"] < 600:
+                raise ValueError("missing delayed echo")
+            slow_ms.append(row["samples"][0]["ms"])
+            delayed_counts.append(stat["ws"])
+            healthy_errors += stat["failed"]
+            return_ms.append(max((250*s["seq"] for s in row["samples"] if not s["hy2"]), default=0))
         else:
             healthy_errors += stat["failed"]
             switches += stat["ws"]
@@ -76,6 +97,8 @@ def trial(rows, arm, *, partial=False):
     if last < 40 * len(rows):
         raise ValueError("short trial")
     return dict(
+        mixed=mixed, delayed_counts=delayed_counts, return_ms=return_ms,
+        slow_ms=slow_ms, lost_streams=lost_streams,
         fallback_p95_by_fault=per_fault, counts=fallback_counts,
         windows=len(rows), elapsed=last, first_ms=first, failures=failures,
         healthy_errors=healthy_errors, false_switches=switches, missed_returns=misses,
@@ -90,7 +113,14 @@ def trial(rows, arm, *, partial=False):
 
 
 def gate(a, b):
+    if a["mixed"] != b["mixed"]:
+        raise ValueError("different tests")
     for run in (a, b):
+        if run["mixed"] and (
+            run["lost_streams"] or len(run["return_ms"]) != 15
+            or any(not 0 < t <= 1000 for t in run["return_ms"])
+        ):
+            raise ValueError("lost a sentinel or diverted for too long")
         if (
             run["windows"] != 45 or run["missed_returns"] or run["false_switches"]
             or run["healthy_errors"] or run["fallback_errors"] or any(
@@ -98,6 +128,12 @@ def gate(a, b):
             ) or max(run["failures"]) > 1 or min(run["counts"]) < 1
         ):
             raise ValueError("recovery or healthy control regression")
+    if a["mixed"] and (
+        sum(b["cpu_s"].values()) > 1.1 * sum(a["cpu_s"].values())
+        or b["peak_sampled_mib"] > 1.1 * a["peak_sampled_mib"]
+        or b["resting_client_fds"][-1] > b["resting_client_fds"][0] + 2
+    ):
+        raise ValueError("mixed resource regression")
     if (a["counts"] != b["counts"]
             or any(y > 0.7*x for x, y in zip(a["fallback_p95_by_fault"], b["fallback_p95_by_fault"]))
             or sum(b["failures"]) > sum(a["failures"])
@@ -110,10 +146,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plain", type=Path)
     parser.add_argument("reuse", type=Path)
+    parser.add_argument("--mixed", action="store_true")
     parser.add_argument("--gate", action="store_true")
     args = parser.parse_args()
     try:
-        result = {arm: trial([json.loads(line) for line in path.read_text().splitlines()], arm)
+        result = {arm: trial([json.loads(line) for line in path.read_text().splitlines()], arm, mixed=args.mixed)
                   for arm, path in (("plain", args.plain), ("reuse", args.reuse))}
         print(json.dumps(result, indent=2))
         if args.gate:

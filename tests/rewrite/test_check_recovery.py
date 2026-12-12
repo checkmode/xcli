@@ -57,3 +57,27 @@ class RecoveryTests(unittest.TestCase):
             corrupt(rows)
             with self.assertRaises(ValueError):
                 trial(rows, "plain")
+
+    def test_mixed_gate_requires_late_reply_continuity_and_resources(self):
+        pair = []
+        for arm in ("plain", "reuse"):
+            rows = make_trial(arm)
+            for i, row in enumerate(rows):
+                delayed = i % 3 == 1
+                row.update(delay="mixed", cooldown_ms=31875, late_window_ms=1000,
+                           origin_delay_ms=600 if delayed else 0,
+                           sentinel=None if row["replaced"] else True)
+                if delayed:
+                    row["samples"][0].update(ms=742)
+                    row["samples"][1].update(hy2=False)
+                    row["samples"][2].update(hy2=False)
+            pair.append(trial(rows, arm, mixed=True))
+            with self.assertRaises(ValueError):
+                trial(rows, arm)
+        gate(*pair)
+        a, b = pair
+        for changes in (dict(lost_streams=1), dict(return_ms=[1250]*15),
+                        dict(peak_sampled_mib=4), dict(cpu_s=dict(client=150)),
+                        dict(resting_client_fds=[9]*14+[12])):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                gate(a, dict(b, **changes))

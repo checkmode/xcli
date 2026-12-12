@@ -270,7 +270,7 @@ class EdgeModes(unittest.TestCase):
                 "h2-bound", "h2-bound-weak",
                 "hybrid", "hybrid-weak", "hybrid-soak", "hybrid-fault",
                 "dual-fast", "dual-fast-recover",
-                "delayed-origin", "delayed-fault",
+                "delayed-origin", "delayed-fault", "mixed-recovery-plain", "mixed-recovery-reuse",
                 "secondary-reuse", "secondary-busy", "recovery-plain", "recovery-reuse",
                 "breaker-loss", "breaker-clean", "breaker-weak", "adaptive-loss",
                 "adaptive-clean", "adaptive-weak", "adaptive-busy",
@@ -284,9 +284,10 @@ class EdgeModes(unittest.TestCase):
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
-                    if mode.startswith("recovery-"):
+                    if mode.startswith(("recovery-", "mixed-recovery-")):
                         row, = rows
-                        self.assertEqual(row["SECONDARY"], mode.split("-")[1])
+                        self.assertEqual(row["SECONDARY"], mode.split("-")[-1])
+                        self.assertEqual(row["DELAY"], "mixed" if mode.startswith("mixed-") else "off")
                         self.assertEqual(row["CYCLES"], "45")
                         self.assertEqual(row["LEARN"], "1")
                         self.assertEqual(row["FREQ"], "4")

@@ -139,7 +139,9 @@ FREQ = int(os.getenv("BENCH_FREQ", "4"))
 SECONDARY = os.getenv("BENCH_SECONDARY", "off")
 CYCLES = int(os.getenv("BENCH_CYCLES", "1"))
 DELAY = os.getenv("BENCH_DELAY", "off")
-if DELAY != "off" and (
+if DELAY == "mixed" and CYCLES != 45:
+    raise ValueError("mixed recovery requires 45 windows")
+if DELAY not in ("off", "mixed") and (
     DELAY not in ("strict", "grace") or CYCLES != 1 or FREQ != 4 or SECONDARY != "reuse"
 ):
     raise ValueError("delayed origin requires one adaptive reuse run")
@@ -277,7 +279,7 @@ class Target(socketserver.BaseRequestHandler):
         elif op == b"u":
             if receive(s, len(BLOCKS)) == BLOCKS:
                 s.sendall(b"K")
-        elif op == b"s" and DELAY != "off" and not REPLACE_PEER:
+        elif op == b"s" and DELAY != "off":
             request = receive(s, 8)
             time.sleep(0.6)
             s.sendall(request)
@@ -427,10 +429,11 @@ def measure_breaker(core, env, connect, bulk_connect, client, nginx):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     policy = module.TransportBreaker(
-        adaptive=LEARN, late_window=1 if DELAY == "grace" else 0,
+        adaptive=LEARN, late_window=1 if DELAY in ("grace", "mixed") else 0,
+        cooldown=31.875 if DELAY == "mixed" else 32,
     ) if BREAKER == "passive" else None
 
-    def request(seq, scheduled):
+    def request(seq, scheduled, slow=False):
         start = time.monotonic()
         lag = start - scheduled
         if lag > 0.1:
@@ -443,7 +446,6 @@ def measure_breaker(core, env, connect, bulk_connect, client, nginx):
         try:
             with factory() as sock:
                 sock.settimeout(2)
-                slow = DELAY != "off" and not REPLACE_PEER and seq == 1
                 sock.sendall((b"s" if slow else b"e") + payload)
                 if receive(sock, len(payload)) != payload:
                     raise RuntimeError("incorrect numbered reply")
@@ -467,6 +469,7 @@ def measure_breaker(core, env, connect, bulk_connect, client, nginx):
         origin = time.monotonic()
         for cycle in range(CYCLES):
             replaced = REPLACE_PEER and cycle % 3 == 0
+            slow_origin = cycle % 3 == 1 if DELAY == "mixed" else DELAY != "off" and not replaced
             check_fixture_child(core)
             snapshots = []
 
@@ -493,7 +496,7 @@ def measure_breaker(core, env, connect, bulk_connect, client, nginx):
                 for index in range(40 * FREQ):
                     scheduled = start + index / FREQ
                     time.sleep(max(0, scheduled - time.monotonic()))
-                    tasks.append(pool.submit(request, index + 1, scheduled))
+                    tasks.append(pool.submit(request, index + 1, scheduled, slow_origin and index == 0))
                     if index % (5 * FREQ) == 0:
                         snapshot()
                 samples = [task.result() for task in tasks]
@@ -511,7 +514,9 @@ def measure_breaker(core, env, connect, bulk_connect, client, nginx):
                     snapshot()
             extra = dict(cycle=cycle, snapshots=snapshots) if CYCLES > 1 else {}
             if DELAY != "off":
-                extra.update(delay=DELAY, origin_delay_ms=0 if replaced else 600, sentinel=sentinel)
+                extra.update(delay=DELAY, origin_delay_ms=600 if slow_origin else 0, sentinel=sentinel)
+            if DELAY == "mixed":
+                extra.update(cooldown_ms=31875, late_window_ms=1000)
             print(json.dumps(dict(
                 policy=BREAKER, replaced=replaced, samples=samples,
                 frequency=FREQ, adaptive=LEARN, warm=warm, secondary=SECONDARY,

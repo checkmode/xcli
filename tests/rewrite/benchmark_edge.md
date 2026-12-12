@@ -727,3 +727,29 @@ operation. In delayed-fault replace the peer instead of holding an echo.
 Require at most one candidate failure, no additional failed operations
 and first success within 50 ms of the control or earlier. Require both
 arms to recover by the final second in every comparison.
+
+## Repeated mixed recovery
+
+A 32 s cooldown at exactly four requests per second can expire just
+before or after a scheduled request. For a separate comparison, set
+31.875 s in both arms so the boundary falls midway between requests.
+This timing is specific to the experiment. Keep the library default.
+Both arms enable a one-second late reply window and alternate peer
+replacement, one slow origin reply and a healthy window, 15 times.
+Only the candidate enables idle WebSocket reuse.
+
+```sh
+set -e
+python3 tests/rewrite/run_edge_remote.py lab-host mixed-recovery-plain > mixed-plain.jsonl
+python3 tests/rewrite/run_edge_remote.py lab-host mixed-recovery-reuse > mixed-reuse.jsonl
+python3 tests/rewrite/check_recovery.py --mixed --gate mixed-plain.jsonl mixed-reuse.jsonl
+```
+
+Apply the repeated recovery requirements to faults and healthy controls.
+For each delayed window require no failed new requests, a surviving
+original stream, a diversion and a return within one second. Require no
+more than 10% increase in summed CPU time or peak sampled RSS and no
+more than two additional resting client FDs between first and last
+blocks in the candidate. These guardrails describe this workload only.
+An intentionally destroyed server has no surviving sentinel requirement.
+Do not pool the fixed-cooldown and mixed experiments.

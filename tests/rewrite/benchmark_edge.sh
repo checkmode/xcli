@@ -102,7 +102,7 @@ case "${1:-baseline}" in
         for delay in strict grace grace strict strict grace; do
             run_case 4 websocket 0 0% 0
         done ;;
-    recovery-plain|recovery-reuse)
+    recovery-plain|recovery-reuse|mixed-recovery-plain|mixed-recovery-reuse)
         mixed=1
         exit_edge=1
         burst=1
@@ -112,7 +112,8 @@ case "${1:-baseline}" in
         replace_peer=1
         breaker=passive
         cycles=45
-        secondary=${1#recovery-}
+        secondary=${1##*-}
+        case "$1" in mixed-recovery-*) delay=mixed ;; esac
         run_case 4 websocket 0 0% 0 ;;
     secondary-reuse|secondary-busy)
         mixed=1
