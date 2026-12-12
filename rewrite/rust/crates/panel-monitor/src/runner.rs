@@ -8,17 +8,23 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 trait Probes: Sync {
     fn check(&self, port: u16, auth: &SocksAuth, expected: Ipv4Addr, residential: bool) -> Outcome;
 }
-struct PublicProbes;
-impl Probes for PublicProbes {
+struct PublicProbes<'a> {
+    stop: &'a AtomicBool,
+}
+impl Probes for PublicProbes<'_> {
     fn check(&self, port: u16, auth: &SocksAuth, expected: Ipv4Addr, residential: bool) -> Outcome {
         let https = requests::https(port, auth, expected);
+        // The cancelled cycle is discarded; do not start a second network request.
+        if self.stop.load(Ordering::Acquire) {
+            return Outcome::ClientUnavailable;
+        }
         let dns = if residential {
             requests::doh(port, auth)
         } else {
@@ -77,6 +83,57 @@ fn trusted_binary(path: &Path) -> Result<PathBuf, Invalid> {
     }
     Ok(path)
 }
+// A slow exit must not keep the other three workers idle. Results are
+// indexed by configuration order, independent of completion order.
+const MAX_CLIENTS: usize = 4;
+
+fn schedule<T: Send>(
+    count: usize,
+    stop: &AtomicBool,
+    check: impl Fn(usize) -> T + Sync,
+) -> Result<Vec<T>, Invalid> {
+    if stop.load(Ordering::Acquire) {
+        return Err(Invalid);
+    }
+    let next = AtomicUsize::new(0);
+    let mut results: Vec<Option<T>> = (0..count).map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for _ in 0..count.min(MAX_CLIENTS) {
+            workers.push(
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, || {
+                        let mut finished = Vec::new();
+                        while !stop.load(Ordering::Acquire) {
+                            let index = next.fetch_add(1, Ordering::Relaxed);
+                            if index >= count {
+                                break;
+                            }
+                            finished.push((index, check(index)));
+                        }
+                        finished
+                    })
+                    .map_err(|_| Invalid)?,
+            );
+        }
+        let mut failed = false;
+        for worker in workers {
+            match worker.join() {
+                Ok(items) => {
+                    for (index, value) in items {
+                        results[index] = Some(value);
+                    }
+                }
+                Err(_) => failed = true,
+            }
+        }
+        if failed || stop.load(Ordering::Acquire) {
+            return Err(Invalid);
+        }
+        results.into_iter().map(|v| v.ok_or(Invalid)).collect()
+    })
+}
+
 pub struct Runner {
     xray: PathBuf,
 }
@@ -96,7 +153,7 @@ impl Runner {
         config: &Config,
         stop: &AtomicBool,
     ) -> Result<Vec<Observation>, Invalid> {
-        self.run_with(config, stop, &PublicProbes)
+        self.run_with(config, stop, &PublicProbes { stop })
     }
     fn run_with(
         &self,
@@ -104,49 +161,37 @@ impl Runner {
         stop: &AtomicBool,
         probes: &dyn Probes,
     ) -> Result<Vec<Observation>, Invalid> {
-        let mut observations = Vec::new();
-        for chunk in config.kinds().chunks(4) {
-            if stop.load(Ordering::Acquire) {
-                return Err(Invalid);
+        schedule(config.kinds().len(), stop, |index| {
+            let kind = &config.kinds()[index];
+            let outcome = self
+                .one(config, kind, probes, stop)
+                .unwrap_or(Outcome::ClientUnavailable);
+            Observation {
+                kind: kind.clone(),
+                outcome,
+                finished_at: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .and_then(|value| i64::try_from(value.as_secs()).ok()),
             }
-            let batch = std::thread::scope(|scope| {
-                let tasks: Vec<_> = chunk
-                    .iter()
-                    .map(|kind| {
-                        scope.spawn(move || {
-                            let outcome = self
-                                .one(config, kind, probes)
-                                .unwrap_or(Outcome::ClientUnavailable);
-                            Observation {
-                                kind: kind.clone(),
-                                outcome,
-                                finished_at: std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .ok()
-                                    .and_then(|value| i64::try_from(value.as_secs()).ok()),
-                            }
-                        })
-                    })
-                    .collect();
-                tasks
-                    .into_iter()
-                    .map(|task| task.join().map_err(|_| Invalid))
-                    .collect::<Result<Vec<_>, _>>()
-            })?;
-            observations.extend(batch);
-        }
-        if stop.load(Ordering::Acquire) {
-            return Err(Invalid);
-        }
-        Ok(observations)
+        })
     }
-    fn one(&self, config: &Config, kind: &str, probes: &dyn Probes) -> Result<Outcome, Invalid> {
+    fn one(
+        &self,
+        config: &Config,
+        kind: &str,
+        probes: &dyn Probes,
+        stop: &AtomicBool,
+    ) -> Result<Outcome, Invalid> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| Invalid)?;
         let port = listener.local_addr().map_err(|_| Invalid)?.port();
         drop(listener);
         let auth = SocksAuth::random()?;
         let settings = config.client_secured(kind, port, &auth)?;
         let data = Zeroizing::new(serde_json::to_vec(settings.as_value()).map_err(|_| Invalid)?);
+        if stop.load(Ordering::Acquire) {
+            return Err(Invalid);
+        }
         let mut command = Command::new(&self.xray);
         command
             .args(["run", "-config", "stdin:"])
@@ -185,11 +230,18 @@ impl Runner {
             .write_all(&data)
             .map_err(|_| Invalid)?;
         let deadline = Instant::now() + Duration::from_secs(5);
+        // Fast startup should not pay a fixed 40 ms on every client.
+        // Cap retries at the previous polling interval for slow starts.
+        let mut delay = Duration::from_millis(8);
         while !authenticated(port, &auth) {
-            if child.exited()? || Instant::now() >= deadline {
+            if stop.load(Ordering::Acquire) || child.exited()? || Instant::now() >= deadline {
                 return Err(Invalid);
             }
-            std::thread::sleep(Duration::from_millis(40));
+            std::thread::sleep(delay.min(deadline.saturating_duration_since(Instant::now())));
+            delay = (delay * 2).min(Duration::from_millis(40));
+        }
+        if stop.load(Ordering::Acquire) {
+            return Err(Invalid);
         }
         Ok(probes.check(
             port,
@@ -243,6 +295,49 @@ mod tests {
     use crate::report::{Dns, Https};
     use serde_json::json;
     use std::sync::{atomic::AtomicUsize, Mutex};
+    #[test]
+    fn slow_probe_does_not_block_next_group_and_order_is_stable() {
+        let stop = AtomicBool::new(false);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let rx = Mutex::new(rx);
+        let calls = [const { AtomicUsize::new(0) }; 15];
+        let result = schedule(calls.len(), &stop, |i| {
+            calls[i].fetch_add(1, Ordering::Relaxed);
+            if i == 0 {
+                rx.lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(3))
+                    .unwrap();
+            } else if i == 4 {
+                tx.send(()).unwrap();
+            }
+            i
+        })
+        .unwrap();
+        assert_eq!(result, (0..calls.len()).collect::<Vec<_>>());
+        assert!(calls.iter().all(|n| n.load(Ordering::Relaxed) == 1));
+    }
+
+    #[test]
+    fn cancelled_round_discards_partial_observations() {
+        let stop = AtomicBool::new(false);
+        let calls = AtomicUsize::new(0);
+        let result = schedule(45, &stop, |_| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            stop.store(true, Ordering::Release);
+        });
+        assert!(result.is_err());
+        assert!((1..=MAX_CLIENTS).contains(&calls.load(Ordering::Relaxed)));
+    }
+
+    #[test]
+    fn worker_panic_fails_round_without_losing_other_workers() {
+        let stop = AtomicBool::new(false);
+        let result = schedule(10, &stop, |i| assert_ne!(i, 3));
+        assert!(result.is_err());
+        assert_eq!(schedule(1, &stop, |_| 42).unwrap(), vec![42]);
+    }
+
     struct FakeProbes {
         active: AtomicUsize,
         peak: AtomicUsize,
