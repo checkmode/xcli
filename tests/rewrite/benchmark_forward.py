@@ -12,7 +12,7 @@ Set BENCH_PROFILE=1 for a single JSON report using direct Reality or
 authenticated SOCKS via WebSocket/Hysteria2 (BENCH_LAYER=hysteria).
 BENCH_BRUTAL_MBPS defaults to 60 for profile Hysteria2, 0 selects BBR.
 BENCH_MIHOMO selects a Mihomo binary for WebSocket/Hysteria profiles.
-BENCH_EARLY=1 tests WebSocket early data with Mihomo.
+BENCH_EARLY=1 tests WebSocket early data with Mihomo or Xray.
 BENCH_WS_MUX limits Xray streams per WebSocket carrier to 1, 2 or 4.
 The benchmark baseline is 0 (no multiplexing). BENCH_CARRIER_LOSS=1
 closes one test carrier and checks isolation and recovery.
@@ -43,8 +43,8 @@ MIHOMO = os.getenv("BENCH_MIHOMO")
 EARLY = os.getenv("BENCH_EARLY") == "1"
 if MIHOMO and (not PROFILE or LAYER not in ("websocket", "hysteria") or MUX):
     raise ValueError("Mihomo requires a WebSocket or Hysteria profile without Xray mux")
-if EARLY and not (MIHOMO and LAYER == "websocket"):
-    raise ValueError("BENCH_EARLY requires a Mihomo WebSocket profile")
+if EARLY and not (PROFILE and LAYER == "websocket"):
+    raise ValueError("BENCH_EARLY requires a WebSocket profile")
 SOAK = int(os.getenv("BENCH_SOAK_SECONDS", "0"))
 if not 0 <= SOAK <= 3600 or SOAK and not PROFILE:
     raise ValueError("BENCH_SOAK_SECONDS requires profile mode and 0..3600 seconds")
@@ -59,6 +59,8 @@ if PACED and (not PROFILE or SOAK or FAULT or LAYER != "websocket"):
 GATE = os.getenv("BENCH_GATE") == "1"
 BURST = os.getenv("BENCH_BURST") == "1"
 MIXED = os.getenv("BENCH_MIXED") == "1"
+if EARLY and MUX and (MUX != 1 or not MIXED):
+    raise ValueError("Xray early data with Mux requires the idle-only split profile")
 if GATE and not (BURST and MUX == 1):
     raise ValueError("gate requires a two-port reuse burst")
 if BURST and (
@@ -337,6 +339,7 @@ def burst(connect, processes):
     report = dict(
         ws_mux=MUX,
         gate=GATE,
+        early=EARLY,
         width=width,
         before=before,
         rounds=rounds,
@@ -388,7 +391,7 @@ def measure(connect, core, nginx, client_proc, bulk_connect):
     ):
         mixed = []
         report["new_ms"] = percentiles(list(pool.map(first, range(100))))
-        if MIHOMO:
+        if MIHOMO or EARLY or os.getenv("BENCH_FRAME_CHECK") == "1":
             # Include frames on both sides of the WebSocket early-data limit.
             for length in (512, 2048, 8192, 65536):
                 with connect() as sock:
@@ -645,6 +648,7 @@ def interrupt_carrier(connect, bridge, bulk_connect):
                     cut_bulk=victim == 2,
                     interrupted=lost,
                     healthy_after_loss=4 - lost,
+                    early=EARLY,
                     verified_new=len(times),
                     first_new_ms=round(times[0], 3),
                     fault_to_verified_ms=round(recovered, 3),
@@ -804,18 +808,20 @@ def run():
                     shortId=short_id,
                 ),
             )
-        if MUX:
+        if MUX or (EARLY and not MIHOMO):
             import importlib.util
 
             module = Path(__file__).resolve().parents[2] / "rewrite/client/ws_mux.py"
             spec = importlib.util.spec_from_file_location("ws_mux", module)
             ws_mux = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(ws_mux)
-            if MIXED:
-                client = ws_mux.interactive(client, interactive_ports[0])
-            else:
+            if MUX and MIXED:
+                client = ws_mux.interactive(client, interactive_ports[0], early=EARLY)
+            elif MUX:
                 client = ws_mux.enable(client, MUX)
-        elif MIXED:
+            else:
+                client = ws_mux.early_data(client)
+        if MIXED and not MUX:
             # Same two application ports, both using the original outbound.
             client["inbounds"].append(
                 dict(client["inbounds"][0], port=interactive_ports[0])

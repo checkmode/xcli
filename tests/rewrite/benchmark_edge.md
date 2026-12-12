@@ -232,3 +232,37 @@ throttles, both delays and the same backlog. Compare the second spike,
 the eight-second idle sample in round two and the final idle samples.
 The single client, local listener and short duration cannot establish
 production capacity or an exact timeout for other versions.
+
+## Xray cold WebSocket comparisons
+
+From the repository root, use an authorized Linux test host with the
+prerequisites above and Python 3.10+ on the local machine. The host and
+paths below are examples. The SSH account must be able to launch the
+transient systemd unit. Choose a scratch parent visible inside the unit.
+
+```sh
+python3 tests/rewrite/run_edge_remote.py lab-host cold-ws --parent /var/tmp --xray /usr/local/lib/xcli/xray > cold-ws.jsonl
+python3 tests/rewrite/run_edge_remote.py lab-host cold-weak > cold-weak.jsonl
+python3 tests/rewrite/run_edge_remote.py lab-host cold-split > cold-split.jsonl
+python3 tests/rewrite/run_edge_remote.py lab-host cold-fault > cold-fault.jsonl
+```
+
+The local runner sends only the shell runner, Python fixture and client
+helper over SSH. It uses a fresh temporary directory and removes it on
+normal completion. It does not transfer a checkout or account data.
+Inspect the exit code and retain stderr separately. A lost SSH connection
+does not establish whether a transient unit finished. The same modes also
+work directly with `sh tests/rewrite/benchmark_edge.sh MODE` on the host.
+
+The first three modes alternate early data off/on, on/off and off/on
+with both legs delayed. Require six final rows without a phase, no CPU
+throttles and a successful command. The first two modes disable Mux.
+Check `first_ms`, the percentiles for 100 new requests, and rates for four
+batches per direction. Both arms verify echoes with 512, 2048, 8192 and
+65536 application bytes after an opcode. Weak mode adds 0.25% loss in
+each direction on the access leg. The split test uses the synchronized
+burst sequence with idle reuse on the interactive port in both arms.
+Compare the cold first spike, four requests after 35 seconds and warm
+probes separately. The fault mode interrupts each port in a separate
+trial with early data on the interactive port. Require exactly one lost
+stream and ten new successful exchanges in each trial.

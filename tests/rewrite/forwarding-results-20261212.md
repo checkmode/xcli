@@ -283,3 +283,48 @@ In all six trials the four-request probe after 18 seconds completed within
 35 seconds had maximum latencies between 264.97 and 266.10 ms. This bounds
 observed retention in this sequence only. It does not establish a fixed
 expiry, a descriptor leak or a multi-user capacity limit.
+
+## 2026-12-13 cold WebSocket follow-up
+
+The optional client helper at `649b232` supports Xray WebSocket early
+data on a dedicated outbound without Mux or only on the interactive
+port of the split configuration. It is off by default. Read the
+[header handling requirements](../../rewrite/client/README.md) first.
+No deployed configuration, routing policy or subscription changed.
+
+Use [cold-ws, cold-weak, cold-split and cold-fault](benchmark_edge.md).
+These trials used Xray 26.10.21 with 40 ms simulated access RTT and
+20 ms authenticated SOCKS fixture RTT. The paired rows show off/on
+milliseconds. The first two rows report P95 over 100 new connections
+per trial with four workers. The third is the first synchronized
+32-connection burst. The last is the maximum of four simultaneous
+requests after the final idle gap.
+
+| Measurement | Pair 1 | Pair 2 | Pair 3 |
+| --- | ---: | ---: | ---: |
+| Ordinary WebSocket P95 | 265.71 / 225.43 | 265.75 / 225.11 | 265.55 / 224.82 |
+| Ordinary P95, 0.25% loss each way | 265.57 / 227.55 | 265.69 / 224.63 | 265.21 / 225.30 |
+| Split cold spike P95 | 276.88 / 240.90 | 281.70 / 236.98 | 277.46 / 242.47 |
+| Split after 35 s | 264.46 / 224.93 | 265.88 / 224.65 | 265.13 / 225.11 |
+
+The very first ordinary exchange had median latency 267.64 / 225.99 ms.
+The reduction is consistent with avoiding one access round trip. The
+ordinary short download batches improved 8.7–8.8% including setup and
+uploads changed by 0–0.1%. The weak upload ratios ranged from 0.985
+to 1.072. No sustained bandwidth improvement is inferred. Median
+ordinary Nginx and core peak RSS changed by +428 and +96 KiB respectively.
+Median CPU times were 0.11 / 0.11 s for Nginx and 0.11 / 0.10 s for
+the core. No trial reported CPU throttling.
+
+Across six split trials all 648 exchanges passed. Four-probe maxima
+after 2 and 18 seconds remained within 142.0–143.2 ms. All six server
+Nginx processes returned to seven descriptors by the last idle sample.
+Cutting one carrier per port in separate trials interrupted one stream
+and left three healthy both times. Ten new exchanges passed on each
+affected port. First recovery took 224.30 ms on the interactive port
+and 265.08 ms on the original port.
+
+These measurements do not cover a header-stripping intermediary, a
+public network, a mobile client or a fresh 30-minute soak of early data.
+The earlier 30-minute results apply to reuse without this option.
+Use the original client file to roll back.

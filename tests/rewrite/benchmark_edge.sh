@@ -12,6 +12,7 @@ drain=0
 mixed=0
 burst=0
 gate=0
+frames=0
 cut_bulk=0
 run_case() {
         streams=$1 layer=$2 mux=$3 loss=$4 soak=$5
@@ -21,6 +22,7 @@ run_case() {
             --setenv="BENCH_LAYER=$layer" --setenv="BENCH_STREAMS=$streams" \
             --setenv="BENCH_LOSS=$loss" --setenv="BENCH_WS_MUX=$mux" \
             --setenv="BENCH_SOAK_SECONDS=$soak" --setenv="BENCH_MIHOMO=$mihomo" \
+            --setenv="BENCH_FRAME_CHECK=$frames" \
             --setenv="BENCH_EARLY=${6:-0}" --setenv="BENCH_CARRIER_LOSS=$fault" \
             --setenv="BENCH_EXIT_EDGE=$exit_edge" --setenv="BENCH_PACED=$paced" \
             --setenv="BENCH_HTTP_EXIT=$http_exit" --setenv="BENCH_DRAIN=$drain" \
@@ -51,6 +53,23 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
+    cold-fault)
+        mixed=1
+        exit_edge=1
+        fault=1
+        for cut_bulk in 0 1; do
+            run_case 4 websocket 1 0% 0 1
+        done ;;
+    cold-ws|cold-split|cold-weak)
+        frames=1
+        exit_edge=1
+        limit=0
+        if [ "$1" = cold-split ]; then mixed=1; burst=1; limit=1; fi
+        loss=0%
+        if [ "$1" = cold-weak ]; then loss=0.25%; fi
+        for ed in 0 1 1 0 0 1; do
+            run_case 4 websocket "$limit" "$loss" 0 "$ed"
+        done ;;
     baseline)
         for streams in 1 4; do
             for layer in reality websocket hysteria; do
@@ -146,5 +165,5 @@ case "${1:-baseline}" in
     soak-base) run_case 4 websocket 0 0% 1800 ;;
     soak-reuse) run_case 4 websocket 1 0% 1800 ;;
     soak-mux) run_case 4 websocket 4 0% 1800 ;;
-    *) echo "usage: $0 [baseline|mux|weak|reuse|reuse-weak|mihomo|mihomo-weak|chain|chain-http|paced|mixed|mixed-weak|mixed-http|burst|burst-gate|burst-pairs|mixed-fault|mixed-base|mixed-reuse|tail-base|tail-reuse|sustained|drain|fault|soak-base|soak-reuse|soak-mux]" >&2; exit 2 ;;
+    *) echo "usage: $0 [baseline|cold-ws|cold-split|cold-weak|cold-fault|mux|weak|reuse|reuse-weak|mihomo|mihomo-weak|chain|chain-http|paced|mixed|mixed-weak|mixed-http|burst|burst-gate|burst-pairs|mixed-fault|mixed-base|mixed-reuse|tail-base|tail-reuse|sustained|drain|fault|soak-base|soak-reuse|soak-mux]" >&2; exit 2 ;;
 esac
