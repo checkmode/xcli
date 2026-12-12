@@ -846,3 +846,57 @@ arms and vary only early data. The jitter modes at commit 9287169 used
 P90 for the limited arm. Their original records predate the spikes
 and bound_percentile fields. Current single-spike modes compare
 uncapped against P75. Use the original commit for historical replication.
+
+## Native Xray session budget
+
+Build the [temporary Linux client](../../rewrite/client/README.md#native-xray-session-lifetime-experiment)
+for the designated test host. The examples use the same test executable
+for every client, a stock Xray server, synthetic credentials, a trusted
+loopback TLS endpoint with early data, one active session per WebSocket
+carrier, 40 ms simulated access RTT and 20 ms fixed SOCKS RTT. The
+runner transfers only the specified client and the usual fixture sources.
+It verifies the client digest before use and runs the binary as nobody
+inside a temporary private network unit. No binary is installed.
+
+```sh
+set -e
+for mode in pairs mixed weak cut aged soak-128 soak-1024
+do
+    python3 tests/rewrite/run_edge_remote.py lab-host "native-$mode" --trial-client ./mux-trial > "$mode.jsonl"
+done
+for mode in pairs mixed weak cut aged
+do
+    python3 tests/rewrite/check_native.py "$mode" "$mode.jsonl" --gate
+done
+python3 tests/rewrite/check_native.py soak soak-128.jsonl soak-1024.jsonl --gate
+```
+
+Pairs, mixed and weak use six fresh units in AB, BA, AB order. The
+soak uses one long-lived client in each arm. Only the client session
+budget changes from 128 to 1024. Send 390 verified eight-byte echoes
+at 4/s in the short test and 7,200 in 30 minutes in the soak. The
+single-stream test records established TLS socket identities as local
+ordinals after each exchange. Require new carriers at exactly the
+expected boundaries, at least 50% fewer replies over 200 ms, and
+no more than 5% higher P95. The soak additionally limits the increase
+in aggregate CPU and sampled peak RSS to 10% and the increase in peak
+sampled client descriptors to two. Record process counters every 20
+requests and once at completion. RSS sums include possible shared
+pages, and the driver and synthetic target are excluded.
+
+Mixed runs use independent probe dispatch and retain a persistent echo
+on the unchanged original port. Check 98 heartbeats, 390 probes and
+20 alternating 1 MiB transfers on the original port, beginning with
+download. Transfer rates include connection setup and exclude scheduled
+gaps. The weak variant adds random 0.25% access loss per direction.
+Require at most 5% higher probe P95 in each pair and median paired
+throughput ratios at least 0.95 per direction. Do not equate latency
+outliers with connection turnover under loss.
+
+The cut test interrupts one of four independent live connections and
+checks the other three plus ten fresh requests. Aged repeats that test
+after 180 successful exchanges. A separate aged run checks actual
+socket release after 35 seconds without requests, followed by ten
+verified new echoes. The idle run omits the fault relay, which has
+its own eight-second timeout. All timing tests use monotonic clocks.
+Missing payloads, timeouts or mismatches abort the affected trial.

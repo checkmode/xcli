@@ -270,6 +270,8 @@ class EdgeModes(unittest.TestCase):
                 "h2-bound", "h2-bound-weak",
                 "hybrid", "hybrid-weak", "hybrid-soak", "hybrid-fault",
                 "dual-fast", "dual-fast-recover",
+                "native-aged", "native-pairs", "native-mixed", "native-weak", "native-cut",
+                "native-soak-128", "native-soak-1024",
                 "double-loss", "double-healthy", "double-weak", "double-backup",
                 "jitter-loss", "jitter-healthy", "jitter-weak", "jitter-backup",
                 "rollover-3", "rollover-4",
@@ -284,10 +286,30 @@ class EdgeModes(unittest.TestCase):
                 "hybrid-large", "hybrid-large-four", "hybrid-window", "hybrid-window-four",
             ):
                 with self.subTest(mode=mode):
-                    output = subprocess.check_output(["sh", script, mode], env=env, text=True)
+                    run_env = dict(env, BENCH_NATIVE_CLIENT="/tmp/test") if mode.startswith("native-") else env
+                    output = subprocess.check_output(["sh", script, mode], env=run_env, text=True)
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
+                    if mode.startswith("native-"):
+                        expected = ["128", "1024", "1024", "128", "128", "1024"]
+                        if mode == "native-aged":
+                            expected = ["128", "128", "1024", "1024"]
+                            self.assertEqual([r["CARRIER_LOSS"] for r in rows], list("1010"))
+                            self.assertTrue(all(r["AGED"] == "1" for r in rows))
+                        if mode == "native-cut":
+                            expected = expected[:2]
+                        if "soak" in mode:
+                            expected = [mode.split("-")[-1]]
+                        self.assertEqual([r["NATIVE"] for r in rows], expected)
+                        for r in rows:
+                            self.assertEqual(r["REQUESTS"], "7200" if "soak" in mode else "390")
+                            self.assertEqual(r["CROSSLOAD"], "1" if mode in ("native-mixed", "native-weak") else "0")
+                            self.assertEqual(r["WS_MUX"], "1")
+                            self.assertEqual(r["EARLY"], "1")
+                            self.assertEqual(r["LOSS"], "0.25%" if mode == "native-weak" else "0%")
+                        continue
+                    self.assertTrue(all(r["NATIVE"] == "0" for r in rows))
                     if mode.startswith(("jitter-", "double-")):
                         case = mode.split("-")[-1]
                         for row, arm in zip(rows, "011001", strict=True):

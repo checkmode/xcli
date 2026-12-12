@@ -1,5 +1,8 @@
 """Run isolated forwarding trials on a designated Linux test host over SSH."""
 import argparse
+import base64
+import gzip
+import hashlib
 import json
 from pathlib import Path
 import shlex
@@ -32,6 +35,16 @@ with tempfile.TemporaryDirectory(prefix="xcli-edge-", dir=base) as name:
             path.chmod(0o755)
     root.chmod(0o755)
     env = dict(os.environ, XRAY=job["xray"], BENCH_EXIT_BACKLOG=str(job["backlog"]))
+    if "trial" in job:
+        import base64, gzip, hashlib
+        data = gzip.decompress(base64.b64decode(job["trial"]))
+        if hashlib.sha256(data).hexdigest() != job["digest"]:
+            raise SystemExit("client checksum mismatch")
+        client = root / "mux-trial"
+        client.write_bytes(data)
+        client.chmod(0o555)
+        env["BENCH_NATIVE_CLIENT"] = str(client)
+        env["BENCH_NATIVE_DIGEST"] = job["digest"]
     result = subprocess.run(
         ["sh", "tests/rewrite/benchmark_edge.sh", job["mode"]],
         cwd=root, env=env, stdin=subprocess.DEVNULL,
@@ -47,7 +60,10 @@ def main():
     parser.add_argument("--parent", default="/var/tmp", help="remote scratch parent")
     parser.add_argument("--xray", default="/usr/local/lib/xcli/xray")
     parser.add_argument("--backlog", choices=(5, 128), type=int, default=128)
+    parser.add_argument("--trial-client", type=Path, help="temporary Linux client for native-* trials only")
     args = parser.parse_args()
+    if args.mode.startswith("native-") != bool(args.trial_client):
+        parser.error("native modes require an explicit temporary client, other modes forbid one")
     if not args.host or args.host.startswith("-"):
         parser.error("expected an SSH destination")
     if not all(value.startswith("/") for value in (args.parent, args.xray)):
@@ -59,8 +75,15 @@ def main():
         backlog=args.backlog,
         files={path: (ROOT / path).read_text(encoding="utf-8") for path in FILES},
     )
+    if args.trial_client:
+        data = args.trial_client.read_bytes()
+        if not data.startswith(b"\x7fELF") or len(data) > 64 * 1024**2:
+            parser.error("expected a Linux trial client up to 64 MiB")
+        job.update(trial=base64.b64encode(gzip.compress(data, compresslevel=2)).decode(),
+                   digest=hashlib.sha256(data).hexdigest())
     command = [
         "ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=25",
+        "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=6",
         "--", args.host, "python3 -I -c " + shlex.quote(REMOTE),
     ]
     return subprocess.run(command, input=json.dumps(job).encode()).returncode

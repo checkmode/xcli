@@ -141,6 +141,22 @@ CYCLES = int(os.getenv("BENCH_CYCLES", "1"))
 DELAY = os.getenv("BENCH_DELAY", "off")
 BACKUP = os.getenv("BENCH_BACKUP") == "1"
 ROLLOVER = int(os.getenv("BENCH_ROLLOVER", "0"))
+NATIVE = int(os.getenv("BENCH_NATIVE", "0"))
+REQUESTS = int(os.getenv("BENCH_REQUESTS", "390"))
+CROSSLOAD = os.getenv("BENCH_CROSSLOAD") == "1"
+AGED = os.getenv("BENCH_AGED") == "1"
+if AGED and (not NATIVE or CROSSLOAD or REQUESTS != 390):
+    raise ValueError("invalid aged carrier comparison")
+if CROSSLOAD and not (NATIVE and REQUESTS == 390 and ROLLOVER == 4 and PARALLEL == 4):
+    raise ValueError("mixed native trial needs 390 probes at 4/s")
+if NATIVE and (
+    NATIVE not in (128, 1024) or not os.getenv("BENCH_NATIVE_CLIENT")
+    or not os.getenv("BENCH_NATIVE_DIGEST") or not MIXED or MUX != 1 or not EARLY
+    or not EXIT_EDGE or not (ROLLOVER == 4 or FAULT) or MIHOMO or DUAL != "off"
+):
+    raise ValueError("invalid native trial")
+if REQUESTS != 390 and not (NATIVE and ROLLOVER and REQUESTS == 7200):
+    raise ValueError("long run requires native trial")
 if ROLLOVER and (
     ROLLOVER not in (3, 4) or not BURST or MUX != 1 or not EARLY
     or not EXIT_EDGE or DUAL != "off" or GATE or FAST != "off"
@@ -446,13 +462,127 @@ def fixture_carriers():
             if fields[1] == f"0100007F:{19443:04X}" and fields[3] == "01"}
 
 
-def measure_rollover(core, connect):
+def age_carrier(connect):
+    seen = set()
+    changes = []
+    start = time.monotonic()
+    for i in range(180):
+        time.sleep(max(0, start+i/4-time.monotonic()))
+        payload = (1000+i).to_bytes(8, "big")
+        with connect() as sock:
+            sock.settimeout(3)
+            sock.sendall(b"e"+payload)
+            if receive(sock, len(payload)) != payload:
+                raise RuntimeError("invalid precondition echo")
+        live = fixture_carriers()
+        if not live:
+            raise RuntimeError("no carrier during warmup")
+        if live - seen:
+            changes.append(i+1)
+        seen.update(live)
+    time.sleep(max(0, start+45-time.monotonic()))
+    return dict(precondition=180, opened_at=changes)
+
+
+def measure_idle(connect, processes):
+    before = throttles()
+    evidence = age_carrier(connect)
+    start = time.monotonic()
+    idle = []
+    for offset in (0, 8, 18, 35):
+        time.sleep(max(0, start+offset-time.monotonic()))
+        idle.append(dict(seconds=round(time.monotonic()-start, 3),
+                         carriers=len(fixture_carriers()), resources=counters(processes)))
+    elapsed = []
+    for i in range(10):
+        stamp = time.monotonic()
+        payload = (2000+i).to_bytes(8, "big")
+        with connect() as sock:
+            sock.settimeout(3)
+            sock.sendall(b"e"+payload)
+            if receive(sock, len(payload)) != payload:
+                raise RuntimeError("bad idle resume")
+        elapsed.append(round((time.monotonic()-stamp)*1000, 3))
+    print(json.dumps(dict(**evidence, budget=NATIVE, digest=os.environ["BENCH_NATIVE_DIGEST"],
+                          idle=idle, resume_ms=elapsed, throttles=throttles()-before)), flush=True)
+
+
+def measure_crossload(core, connect, bulk_connect, processes):
+    """Independent scheduled probes, alternating bulk transfers and a persistent echo."""
+    check_fixture_child(core)
+
+    def exchange(seq, scheduled, op):
+        start = time.monotonic()
+        payload = seq.to_bytes(8, "big")
+        factory = connect if op == b"e" else bulk_connect
+        with factory() as sock:
+            sock.settimeout(4)
+            if op == b"e":
+                sock.sendall(op + payload)
+                expected = payload
+            elif op == b"d":
+                sock.sendall(op)
+                expected = BLOCKS
+            else:
+                sock.sendall(op + BLOCKS)
+                expected = b"K"
+            if receive(sock, len(expected)) != expected:
+                raise RuntimeError("native mixed payload mismatch")
+        return dict(seq=seq, lag_ms=round((start-scheduled)*1000, 3),
+                    ms=round((time.monotonic()-start)*1000, 3), op=op.decode())
+
+    before = throttles()
+    short, transfers, beats, resources = [], [], [], []
+    with ThreadPoolExecutor(max_workers=8) as pool, bulk_connect() as live:
+        live.settimeout(4)
+        live.sendall(b"einit")
+        if receive(live, 4) != b"init":
+            raise RuntimeError("missing initial heartbeat")
+
+        def heartbeat(seq):
+            stamp = time.monotonic()
+            payload = seq.to_bytes(8, "big")
+            live.sendall(payload)
+            if receive(live, 8) != payload:
+                raise RuntimeError("lost persistent connection")
+            return round((time.monotonic()-stamp)*1000, 3)
+
+        origin = time.monotonic()
+        for i in range(REQUESTS):
+            scheduled = origin + i/ROLLOVER
+            time.sleep(max(0, scheduled-time.monotonic()))
+            short.append(pool.submit(exchange, i+1, scheduled, b"e"))
+            if i % 20 == 0:
+                op = b"u" if i % 40 else b"d"
+                transfers.append(pool.submit(exchange, i+1, scheduled, op))
+                resources.append(counters(processes))
+            if i % 4 == 0:
+                if beats and not beats[-1].done():
+                    raise RuntimeError("overlapping heartbeat")
+                beats.append(pool.submit(heartbeat, i+1))
+        samples = [task.result() for task in short]
+        bulk = [task.result() for task in transfers]
+        heartbeat_ms = [task.result() for task in beats]
+        time.sleep(max(0, origin + REQUESTS/ROLLOVER - time.monotonic()))
+        resources.append(counters(processes))
+    print(json.dumps(dict(
+        budget=NATIVE, digest=os.environ["BENCH_NATIVE_DIGEST"], resources=resources,
+        elapsed=round(time.monotonic()-origin, 3), frequency=ROLLOVER, early=EARLY, mux=MUX,
+        samples=samples, bulk=bulk, bytes_per_transfer=len(BLOCKS), heartbeat_ms=heartbeat_ms,
+        throttles=throttles()-before, edge_loss=os.environ["BENCH_LOSS"],
+    )), flush=True)
+
+
+def measure_rollover(core, connect, processes):
     check_fixture_child(core)
     before = throttles()
     ids = {}
     samples = []
     origin = time.monotonic()
-    for i in range(390):
+    resources = []
+    for i in range(REQUESTS):
+        if NATIVE and i % 20 == 0:
+            resources.append(counters(processes))
         scheduled = origin + i/ROLLOVER
         time.sleep(max(0, scheduled-time.monotonic()))
         payload = (i+1).to_bytes(8, "big")
@@ -467,7 +597,13 @@ def measure_rollover(core, connect):
         samples.append(dict(seq=i+1, lag_ms=round((start-scheduled)*1000, 3),
                             ms=round(duration*1000, 3),
                             carriers=sorted(ids.setdefault(k, len(ids)+1) for k in live)))
-    print(json.dumps(dict(frequency=ROLLOVER, early=EARLY, mux=MUX, samples=samples,
+    extra = {}
+    if NATIVE:
+        time.sleep(max(0, origin + REQUESTS/ROLLOVER - time.monotonic()))
+        resources.append(counters(processes))
+        extra.update(budget=NATIVE, digest=os.environ["BENCH_NATIVE_DIGEST"],
+                     elapsed=round(time.monotonic()-origin, 3), resources=resources)
+    print(json.dumps(dict(frequency=ROLLOVER, early=EARLY, mux=MUX, samples=samples, **extra,
                           throttles=throttles()-before, edge_loss=os.environ["BENCH_LOSS"])),
           flush=True)
 
@@ -1075,6 +1211,7 @@ def interrupt_carrier(connect, bridge, bulk_connect):
         sock.sendall((b"e" if first else b"") + payload)
         assert receive(sock, len(payload)) == payload
 
+    evidence = age_carrier(connect) if AGED else {}
     with contextlib.ExitStack() as stack:
         sockets = []
         probes = 8 if H2_BOUND or HYBRID else 2
@@ -1144,6 +1281,8 @@ def interrupt_carrier(connect, bridge, bulk_connect):
                     ws_mux=MUX,
                     layer=LAYER,
                     h2_single=H2_SINGLE,
+                    **evidence,
+                    **(dict(budget=NATIVE, digest=os.environ["BENCH_NATIVE_DIGEST"]) if NATIVE else {}),
                     carriers=carriers,
                     mixed=MIXED,
                     cut_bulk=cut_bulk,
@@ -1512,9 +1651,17 @@ def run():
                 command = (
                     [MIHOMO, "-d", root, "-f", root + "/client.json"]
                     if MIHOMO
-                    else [XRAY, "run", "-c", "client.json"]
+                    else [os.environ["BENCH_NATIVE_CLIENT"] if NATIVE else XRAY,
+                          "run", "-c", "client.json"]
                 )
-                client_proc = stack.enter_context(process(command, env))
+                client_env = env
+                if NATIVE:
+                    import hashlib
+                    check_fixture_child(server_proc)
+                    if os.geteuid() == 0 or hashlib.sha256(Path(command[0]).read_bytes()).hexdigest() != os.environ["BENCH_NATIVE_DIGEST"]:
+                        raise RuntimeError("trial requires unprivileged execution and a verified client")
+                    client_env = dict(env, XCLI_WS_SESSIONS=str(NATIVE))
+                client_proc = stack.enter_context(process(command, client_env))
                 return server_proc, client_proc
 
             proxy_port = ws
@@ -1666,7 +1813,13 @@ http {{
                         return socket.create_connection((HOST, local), timeout=10)
 
                     if ROLLOVER:
-                        measure_rollover(core, connect)
+                        processes = dict(client=client_proc, core=core, nginx=nginx)
+                        if AGED:
+                            measure_idle(connect, processes)
+                        elif CROSSLOAD:
+                            measure_crossload(core, connect, bulk_connect, processes)
+                        else:
+                            measure_rollover(core, connect, processes)
                         continue
                     if BREAKER != "off":
                         measure_breaker(core, env, connect, bulk_connect, client_proc, nginx)

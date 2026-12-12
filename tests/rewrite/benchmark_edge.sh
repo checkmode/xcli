@@ -19,6 +19,10 @@ h2_pair=0
 h2_single=0
 h2_split=0
 h2_bound=0
+aged=0
+crossload=0
+native=0
+requests=390
 spikes=1
 jitter=off
 rollover=0
@@ -42,6 +46,8 @@ run_case() {
         streams=$1 layer=$2 mux=$3 loss=$4 soak=$5
         systemd-run --expand-environment=no --quiet --wait --collect --pipe \
             --setenv="XRAY=${XRAY:-/usr/local/lib/xcli/xray}" \
+            --setenv="BENCH_NATIVE_CLIENT=${BENCH_NATIVE_CLIENT:-}" --setenv="BENCH_NATIVE_DIGEST=${BENCH_NATIVE_DIGEST:-}" \
+            --setenv="BENCH_AGED=$aged" --setenv="BENCH_CROSSLOAD=$crossload" --setenv="BENCH_NATIVE=$native" --setenv="BENCH_REQUESTS=$requests" \
             --setenv=BENCH_EDGE=1 --setenv=BENCH_PROFILE=1 \
             --setenv="BENCH_LAYER=$layer" --setenv="BENCH_STREAMS=$streams" \
             --setenv="BENCH_LOSS=$loss" --setenv="BENCH_WS_MUX=$mux" \
@@ -65,7 +71,7 @@ run_case() {
             -p PrivateNetwork=yes -p NoNewPrivileges=yes \
             -p ProtectSystem=strict -p ProtectHome=yes \
             -p 'CapabilityBoundingSet=CAP_NET_ADMIN CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE' \
-            -p TemporaryFileSystem=/tmp:rw,mode=1777 -p "RuntimeMaxSec=$((soak+paced+drain*330+(cycles-1)*43+240))s" \
+            -p TemporaryFileSystem=/tmp:rw,mode=1777 -p "RuntimeMaxSec=$((soak+paced+drain*330+(cycles-1)*43+(requests-390)/4+240))s" \
             -p CPUWeight=5 -p MemoryMax=512M \
             -p "WorkingDirectory=$PWD" /bin/sh -ec '
                 test "$(ls /sys/class/net)" = lo
@@ -94,6 +100,43 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
+    native-aged|native-mixed|native-weak|native-pairs|native-soak-128|native-soak-1024|native-cut)
+        mixed=1
+        exit_edge=1
+        test -n "${BENCH_NATIVE_CLIENT:-}"
+        if [ "$1" = native-aged ]; then
+            aged=1
+            for native in 128 1024; do
+                fault=1
+                burst=0
+                rollover=0
+                run_case 4 websocket 1 0% 0 1
+                fault=0
+                burst=1
+                rollover=4
+                run_case 4 websocket 1 0% 0 1
+            done
+        elif [ "$1" = native-cut ]; then
+            fault=1
+            for native in 128 1024; do
+                run_case 4 websocket 1 0% 0 1
+            done
+        else
+            burst=1
+            rollover=4
+            if [ "$1" = native-pairs ] || [ "$1" = native-mixed ] || [ "$1" = native-weak ]; then
+                loss=0%
+                if [ "$1" != native-pairs ]; then crossload=1; fi
+                if [ "$1" = native-weak ]; then loss=0.25%; fi
+                for native in 128 1024 1024 128 128 1024; do
+                    run_case 4 websocket 1 "$loss" 0 1
+                done
+            else
+                requests=7200
+                native=${1##*-}
+                run_case 4 websocket 1 0% 0 1
+            fi
+        fi ;;
     jitter-loss|jitter-healthy|jitter-weak|jitter-backup|double-loss|double-healthy|double-weak|double-backup)
         mixed=1
         exit_edge=1
