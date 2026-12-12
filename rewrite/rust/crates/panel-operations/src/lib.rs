@@ -66,8 +66,37 @@ fn window(range: &str, now: i64) -> Result<(i64, i64)> {
     Ok((start, bucket))
 }
 
+// Existing databases keep the conservative whole-database cache key.
+// Opt in only when the complete migration is present and unchanged.
+fn tracked_schema(db: &Connection) -> rusqlite::Result<Option<i64>> {
+    let mut statement = db.prepare(
+        "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name IN
+        ('hc_probe_insert','hc_probe_update','hc_probe_delete',
+         'hc_traffic_insert','hc_traffic_update','hc_traffic_delete')",
+    )?;
+    let mut count = 0;
+    for sql in statement.query_map([], |row| row.get::<_, String>(0))? {
+        if !include_str!("../sql/history-cache.sql").contains(&sql?) {
+            return Ok(None);
+        }
+        count += 1;
+    }
+    if count != 6 {
+        return Ok(None);
+    }
+    db.query_row("PRAGMA schema_version", [], |r| r.get(0))
+        .map(Some)
+}
+
+#[derive(PartialEq)]
+enum Version {
+    Database(i64, u64),
+    History(i64),
+}
+
 struct CachedHistory {
-    version: (i64, u64),
+    version: Version,
+    tail: Option<(i64, bool)>,
     start: i64,
     sampled: i64,
     next_sample: Option<i64>,
@@ -75,15 +104,27 @@ struct CachedHistory {
 }
 
 impl CachedHistory {
-    fn response(&self, now: i64) -> Vec<u8> {
+    fn response(&self, tx: &Transaction, bucket: i64, now: i64) -> Result<Vec<u8>> {
         let mut bytes = Vec::with_capacity(self.prefix.len() + 32);
         bytes.extend_from_slice(&self.prefix);
+        if let Some((from, has_prior)) = self.tail {
+            let mut comma = has_prior;
+            for row in traffic_stats(tx, bucket, from, now)? {
+                if comma {
+                    bytes.push(b',');
+                }
+                serde_json::to_writer(&mut bytes, &row).map_err(|_| Error::Unavailable)?;
+                comma = true;
+            }
+            bytes.push(b']');
+        }
         bytes.extend_from_slice(format!(",\"end\":{now}}}").as_bytes());
-        bytes
+        Ok(bytes)
     }
 }
 
 pub struct History {
+    tracked: Option<i64>,
     cache: BTreeMap<String, CachedHistory>,
     db: Connection,
     transports: Vec<String>,
@@ -101,7 +142,11 @@ impl History {
             CREATE TABLE IF NOT EXISTS probe_history(ts INTEGER NOT NULL,transport TEXT NOT NULL,status TEXT NOT NULL,
                 https_ms REAL,udp_ms REAL,PRIMARY KEY(ts,transport));")
             .map_err(|_| Error::Unavailable)?;
+        let tx = db.unchecked_transaction().map_err(|_| Error::Unavailable)?;
+        let tracked = tracked_schema(&tx).map_err(|_| Error::Unavailable)?;
+        tx.commit().map_err(|_| Error::Unavailable)?;
         Ok(Self {
+            tracked,
             db,
             transports,
             cache: BTreeMap::new(),
@@ -120,31 +165,42 @@ impl History {
         tx.commit().map_err(|_| Error::Unavailable)
     }
 
-    /// Called only after authorization. SQLite data_version covers commits by
-    /// other connections and total_changes covers writes on this connection.
+    /// Authorize before calling. Read the revision, aggregates and mutable
+    /// traffic tail in one snapshot, including when another writer commits.
     pub fn query_json(&mut self, range: &str, now: i64) -> Result<Vec<u8>> {
-        let (start, _) = window(range, now)?;
-        // Read before the snapshot so a concurrent commit cannot make an old
-        // snapshot appear current on the next request.
-        let version = (
-            self.db
-                .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+        let (start, bucket) = window(range, now)?;
+        let tx = self.db.transaction().map_err(|_| Error::Unavailable)?;
+        let schema = tx
+            .query_row("PRAGMA schema_version", [], |r| r.get::<_, i64>(0))
+            .map_err(|_| Error::Unavailable)?;
+        let version = if self.tracked == Some(schema) {
+            Version::History(
+                tx.query_row(
+                    "SELECT rev FROM history_cache_revision WHERE id=1",
+                    [],
+                    |r| r.get(0),
+                )
                 .map_err(|_| Error::Unavailable)?,
-            self.db.total_changes(),
-        );
+            )
+        } else {
+            Version::Database(
+                tx.query_row("PRAGMA data_version", [], |r| r.get(0))
+                    .map_err(|_| Error::Unavailable)?,
+                tx.total_changes(),
+            )
+        };
         if let Some(entry) = self.cache.get(range) {
             if entry.version == version
                 && entry.start == start
                 && now >= entry.sampled
                 && entry.next_sample.is_none_or(|ts| now < ts)
             {
-                return Ok(entry.response(now));
+                return entry.response(&tx, bucket, now);
             }
         }
-        let mut value = self.query(range, now)?;
+        let mut value = snapshot(&tx, &self.transports, range, start, bucket, now)?;
         // A clock adjustment or imported data can leave future rows in either table.
-        let next_sample = self
-            .db
+        let next_sample = tx
             .query_row(
                 "SELECT MIN(ts) FROM (SELECT MIN(ts) AS ts FROM traffic_history WHERE ts>?1
              UNION ALL SELECT MIN(ts) FROM probe_history WHERE ts>?1)",
@@ -156,18 +212,47 @@ impl History {
             .as_object_mut()
             .ok_or(Error::Unavailable)?
             .remove("end");
+        // The newest traffic bucket can be replaced every few seconds.
+        // Cache all preceding buckets and re-read only this suffix on hits.
+        let tail = if matches!(version, Version::History(_)) {
+            let rows = value["traffic"].as_array_mut().ok_or(Error::Unavailable)?;
+            let from = rows
+                .pop()
+                .and_then(|row| row["ts"].as_i64())
+                .unwrap_or(start);
+            Some((from, !rows.is_empty()))
+        } else {
+            None
+        };
+        let traffic = if tail.is_some() {
+            Some(
+                value
+                    .as_object_mut()
+                    .and_then(|o| o.remove("traffic"))
+                    .ok_or(Error::Unavailable)?,
+            )
+        } else {
+            None
+        };
         let mut prefix = serde_json::to_vec(&value).map_err(|_| Error::Unavailable)?;
         if prefix.pop() != Some(b'}') {
             return Err(Error::Unavailable);
         }
+        if let Some(traffic) = traffic {
+            prefix.extend_from_slice(br#","traffic":"#);
+            serde_json::to_writer(&mut prefix, &traffic).map_err(|_| Error::Unavailable)?;
+            prefix.pop();
+        }
         let entry = CachedHistory {
+            tail,
             version,
             start,
             sampled: now,
             next_sample,
             prefix,
         };
-        let bytes = entry.response(now);
+        let bytes = entry.response(&tx, bucket, now)?;
+        tx.commit().map_err(|_| Error::Unavailable)?;
         // Four validated windows, at most 8 MiB of retained response data.
         if entry.prefix.capacity() <= 2 * 1024 * 1024 {
             self.cache.insert(range.to_owned(), entry);
@@ -180,23 +265,36 @@ impl History {
     pub fn query(&mut self, range: &str, now: i64) -> Result<Value> {
         let (start, bucket) = window(range, now)?;
         let tx = self.db.transaction().map_err(|_| Error::Unavailable)?;
-        let traffic = {
-            let mut statement = tx.prepare("SELECT (ts/?1)*?1,SUM(upload),SUM(download),COUNT(*) FROM traffic_history WHERE ts>=?2 AND ts<=?3 GROUP BY ts/?1 ORDER BY ts/?1").map_err(|_| Error::Unavailable)?;
-            let rows = statement.query_map(params![bucket,start,now], |row| Ok(json!({"ts":row.get::<_,i64>(0)?,"upload":row.get::<_,i64>(1)?,"download":row.get::<_,i64>(2)?,"minutes":row.get::<_,i64>(3)?}))).map_err(|_| Error::Unavailable)?;
-            rows.collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(|_| Error::Unavailable)?
-        };
-        let (probes, summary) = probe_stats(&tx, start, now, bucket)
-            .map_err(|_| Error::Unavailable)?;
-        let first: Option<i64> = tx
-            .query_row("SELECT MIN(ts) FROM probe_history", [], |row| row.get(0))
-            .map_err(|_| Error::Unavailable)?;
+        let result = snapshot(&tx, &self.transports, range, start, bucket, now)?;
         tx.commit().map_err(|_| Error::Unavailable)?;
-        Ok(
-            json!({"range":range,"start":start,"end":now,"bucket_seconds":bucket,"retention_days":30,
-            "transports":self.transports,"first_probe":first,"traffic":traffic,"probes":probes,"summary":summary}),
-        )
+        Ok(result)
     }
+}
+
+fn traffic_stats(tx: &Transaction, bucket: i64, start: i64, now: i64) -> Result<Vec<Value>> {
+    let mut statement = tx.prepare("SELECT (ts/?1)*?1,SUM(upload),SUM(download),COUNT(*) FROM traffic_history WHERE ts>=?2 AND ts<=?3 GROUP BY ts/?1 ORDER BY ts/?1").map_err(|_| Error::Unavailable)?;
+    let rows = statement.query_map(params![bucket,start,now], |row| Ok(json!({"ts":row.get::<_,i64>(0)?,"upload":row.get::<_,i64>(1)?,"download":row.get::<_,i64>(2)?,"minutes":row.get::<_,i64>(3)?}))).map_err(|_| Error::Unavailable)?;
+    rows.collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|_| Error::Unavailable)
+}
+
+fn snapshot(
+    tx: &Transaction,
+    transports: &[String],
+    range: &str,
+    start: i64,
+    bucket: i64,
+    now: i64,
+) -> Result<Value> {
+    let traffic = traffic_stats(tx, bucket, start, now)?;
+    let (probes, summary) = probe_stats(tx, start, now, bucket).map_err(|_| Error::Unavailable)?;
+    let first: Option<i64> = tx
+        .query_row("SELECT MIN(ts) FROM probe_history", [], |row| row.get(0))
+        .map_err(|_| Error::Unavailable)?;
+    Ok(
+        json!({"range":range,"start":start,"end":now,"bucket_seconds":bucket,"retention_days":30,
+            "transports":transports,"first_probe":first,"traffic":traffic,"probes":probes,"summary":summary}),
+    )
 }
 #[derive(Default)]
 struct Timing {

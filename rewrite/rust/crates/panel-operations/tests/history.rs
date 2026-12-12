@@ -181,3 +181,35 @@ fn encoded_history_tracks_writes_time_bounds_and_clock_changes() {
     assert_eq!(history.query_json("1h", -1), Err(Error::Invalid));
     assert_eq!(history.query_json("bad", now), Err(Error::Invalid));
 }
+
+#[test]
+fn tracked_history_matches_full_scan_after_tail_and_historical_edits() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("panel.sqlite");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("PRAGMA journal_mode=WAL").unwrap();
+    drop(History::open(&path, vec![]).unwrap());
+    db.execute_batch(include_str!("../sql/history-cache.sql")).unwrap();
+    let mut history = History::open(&path, vec![]).unwrap();
+    for sql in [
+        "SELECT 1",
+        "INSERT INTO traffic_history VALUES(2997000,1,2),(2998000,2,3),(2999900,3,4)",
+        "INSERT OR REPLACE INTO traffic_history VALUES(2999900,7,8)",
+        "INSERT INTO traffic_history VALUES(2999960,4,5)",
+        "INSERT OR REPLACE INTO traffic_history VALUES(2997000,9,10)",
+        "UPDATE traffic_history SET upload=11 WHERE ts=2997000",
+        "DELETE FROM traffic_history WHERE ts=2998000",
+        "INSERT INTO probe_history VALUES(2999900,'reality','healthy',5,8)",
+        "UPDATE probe_history SET status='failed'",
+        "DELETE FROM probe_history",
+        "DROP TRIGGER hc_traffic_update; UPDATE traffic_history SET download=8",
+        "UPDATE traffic_history SET download=12",
+    ] {
+        db.execute_batch(sql).unwrap();
+        for range in ["1h", "24h", "7d", "30d"] {
+            let bytes = history.query_json(range, 3_000_000).unwrap();
+            let actual: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(actual, history.query(range, 3_000_000).unwrap(), "{sql}");
+        }
+    }
+}
