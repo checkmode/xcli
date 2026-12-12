@@ -345,3 +345,58 @@ and outside version control. The candidate is a snapshot. Subsequent
 changes to managed outbounds can replace its socket settings. Check the
 rendered file after edits. Keep the original file for rollback. This
 option is experimental and not part of any automatic installation.
+
+## Matched combined and HTTP/2 experiments (2026-12-13)
+
+Run each mode separately. Use the same Linux host, Xray build, BBR and
+Nginx build with HTTP/2, stream and gRPC modules. Keep stdout as JSONL.
+
+```sh
+set -e
+for mode in combined combined-wide combined-weak h2-mixed h2-weak h2-single h2-single-weak h2-split h2-split-weak h2-window h2-fault h2-split-fault
+do
+    python3 tests/rewrite/run_edge_remote.py lab-host "$mode" > "$mode.jsonl"
+    case "$mode" in
+        combined*) python3 tests/rewrite/check_mixed.py --combined "$mode.jsonl" ;;
+        h2-window|h2-fault|h2-split-fault) cat "$mode.jsonl" ;;
+        h2-*) python3 tests/rewrite/check_mixed.py --h2 "$mode.jsonl" ;;
+    esac
+done
+```
+
+The paced trials use A/B, B/A, A/B order with new processes in each arm.
+Every five seconds for one minute run a download then an upload. Release
+four echo probes and four transfers together at a barrier per direction.
+Time each probe from barrier release through the checked reply. Bulk Mbps
+includes dispatch and setup for a total of 4 MiB per direction per batch.
+The exit is the authenticated SOCKS fixture with 20 ms RTT beyond the
+40 ms access RTT. Weak modes apply 0.25% random loss each way on access.
+Compare medians of the 12 bursts per direction. Inspect raw probe tails,
+CPU and memory before interpreting a throughput improvement.
+
+* Combined compares ordinary one-port WebSocket against the split client
+  with idle-only reuse for probes and outbound TCP Fast Open for the
+  fixture. Both arms have a capable listener. Early data stays off.
+  Wide uses 16 probes and 16 transfers with the same total bytes. Expect
+  293 (wide 869) active and passive successes after priming in B and zero
+  in A. This measures a package of changes, not their independent effects.
+* HTTP/2 compares one-port WebSocket to XHTTP stream-one over TLS with
+  ALPN h2, Nginx grpc_pass and 256 KiB request preread. The location
+  rejects other HTTP versions. Both arms disable Xray Mux, early data
+  and Fast Open. Single modes restrict XHTTP to one active stream per
+  connection, retaining idle reuse. Split modes use a second loopback
+  port for single-stream probes and the regular shared pool for bulk.
+  Both terminate at the same XHTTP inbound. Use separate files per policy.
+* h2-window changes only the preread size (64 versus 256 KiB), in the
+  same alternating order with four unpaced bursts per direction and
+  no mixed probes. CPU and RSS omit the client in this mode.
+* h2-fault establishes four verified streams, then cuts the first TLS
+  carrier inside the fixture. Compare ordinary WebSocket, shared H2 and
+  single-stream H2. Count survivors and ten verified new operations.
+  Interrupted writes are never replayed. Carrier selection can vary.
+* h2-split-fault uses two probe streams followed by four bulk streams.
+  Cut the first probe connection, then in a fresh run the first bulk
+  connection. Verify all streams in the other pool remain usable.
+
+All modes are confined to temporary fixtures. Discard the fixture to roll
+back. No listener, subscription or client profile is installed.

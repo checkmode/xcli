@@ -49,13 +49,13 @@ SOAK = int(os.getenv("BENCH_SOAK_SECONDS", "0"))
 if not 0 <= SOAK <= 3600 or SOAK and not PROFILE:
     raise ValueError("BENCH_SOAK_SECONDS requires profile mode and 0..3600 seconds")
 FAULT = os.getenv("BENCH_CARRIER_LOSS") == "1"
-if FAULT and (not PROFILE or LAYER != "websocket" or MIHOMO or SOAK):
-    raise ValueError("carrier loss requires a dedicated Xray WebSocket profile")
+if FAULT and (not PROFILE or LAYER not in ("websocket", "h2") or MIHOMO or SOAK):
+    raise ValueError("carrier loss requires a dedicated Xray WebSocket or HTTP/2 profile")
 PACED = int(os.getenv("BENCH_PACED", "0"))
 if PACED not in (0, 60, 300, 1800):
     raise ValueError("BENCH_PACED must be 0, 60, 300 or 1800 seconds")
-if PACED and (not PROFILE or SOAK or FAULT or LAYER != "websocket"):
-    raise ValueError("paced mode needs a separate WebSocket profile")
+if PACED and (not PROFILE or SOAK or FAULT or LAYER not in ("websocket", "h2")):
+    raise ValueError("paced mode needs a WebSocket or HTTP/2 profile")
 GATE = os.getenv("BENCH_GATE") == "1"
 BURST = os.getenv("BENCH_BURST") == "1"
 MIXED = os.getenv("BENCH_MIXED") == "1"
@@ -98,7 +98,7 @@ if HTTP_EXIT and (not PROFILE or DIRECT):
 RATE = int(os.getenv("BENCH_BRUTAL_MBPS", "60"))
 if not 0 <= RATE <= 1000:
     raise ValueError("invalid BENCH_BRUTAL_MBPS")
-if PROFILE and LAYER not in ("websocket", "reality", "hysteria"):
+if PROFILE and LAYER not in ("websocket", "reality", "hysteria", "h2"):
     raise ValueError("invalid profile layer")
 if not PROFILE and LAYER not in ("websocket", "stream", "reality"):
     raise ValueError("BENCH_LAYER must be websocket, stream, or reality")
@@ -108,7 +108,30 @@ if COLD not in ("", "target-first", "core-first"):
 if COLD and (LAYER != "reality" or PROFILE):
     raise ValueError("BENCH_COLD requires BENCH_LAYER=reality")
 PARALLEL = int(os.getenv("BENCH_STREAMS", "1"))
-if PARALLEL not in (1, 4):
+PREREAD = int(os.getenv("BENCH_PREREAD", "64"))
+if PREREAD != 64 and (PREREAD != 256 or LAYER != "h2"):
+    raise ValueError("only HTTP/2 accepts a larger preread buffer")
+COMBINED = os.getenv("BENCH_COMBINED") == "1"
+H2_PAIR = os.getenv("BENCH_H2_PAIR") == "1"
+H2_SINGLE = os.getenv("BENCH_H2_SINGLE") == "1"
+H2_SPLIT = os.getenv("BENCH_H2_SPLIT") == "1"
+if H2_SPLIT and not (H2_SINGLE and (H2_PAIR or (MIXED and FAULT))):
+    raise ValueError("separate HTTP/2 pools require the single-stream probe policy")
+if H2_SINGLE and LAYER != "h2":
+    raise ValueError("single-stream H2 requires the H2 transport")
+SYNC = COMBINED or H2_PAIR or H2_SPLIT
+if H2_PAIR and (
+    not MIXED or PACED not in (60, 1800) or FAST != "off" or MUX or EARLY
+    or COMBINED or not EXIT_EDGE or PARALLEL != 4
+):
+    raise ValueError("HTTP/2 comparison requires a mixed profile")
+if COMBINED:
+    if (
+        not MIXED or PACED != 60 or FAST != "exit" or EARLY
+        or MUX != int(FAST_CLIENT) or PARALLEL not in (4, 16)
+    ):
+        raise ValueError("expected matched single-port or split + Fast Open profile")
+elif PARALLEL not in (1, 4):
     raise ValueError("BENCH_STREAMS must be 1 or 4")
 COUNT = (64 if PROFILE else 512) // PARALLEL
 BLOCKS = CHUNK * COUNT
@@ -400,6 +423,8 @@ def measure(connect, core, nginx, client_proc, bulk_connect, target):
         initial = fast_counts()
 
     def first(_):
+        if SYNC and barrier is not None:
+            barrier.wait(timeout=5)
         start = time.perf_counter()
         with connect() as s:
             s.sendall(b"eX")
@@ -407,6 +432,8 @@ def measure(connect, core, nginx, client_proc, bulk_connect, target):
             return (time.perf_counter() - start) * 1000
 
     def transfer(op):
+        if SYNC:
+            barrier.wait(timeout=5)
         with bulk_connect() as s:
             s.sendall(op.encode())
             if op == "u":
@@ -415,6 +442,7 @@ def measure(connect, core, nginx, client_proc, bulk_connect, target):
             else:
                 assert receive(s, len(BLOCKS)) == BLOCKS
 
+    barrier = None
     report = dict(
         layer=LAYER,
         ws_mux=MUX,
@@ -434,6 +462,12 @@ def measure(connect, core, nginx, client_proc, bulk_connect, target):
         contextlib.ExitStack() as stack,
     ):
         mixed = []
+        if LAYER == "h2":
+            report["preread_kib"] = PREREAD
+            report["h2_single"] = H2_SINGLE
+            report["h2_split"] = H2_SPLIT
+        if SYNC:
+            report["client_ports"] = 2 if MUX or H2_SPLIT else 1
         report["new_ms"] = percentiles(list(pool.map(first, range(100))))
         if FAST != "off":
             if len(target.phases) != 101:
@@ -512,6 +546,8 @@ def measure(connect, core, nginx, client_proc, bulk_connect, target):
                         flush=True,
                     )
             for op in speeds:
+                if SYNC:
+                    barrier = threading.Barrier(2 * PARALLEL)
                 t = time.perf_counter()
                 if MIXED:
                     probes = [pool.submit(first, None) for _ in range(PARALLEL)]
@@ -629,7 +665,7 @@ def mihomo_connect(sock):
 
 
 class Carrier(socketserver.BaseRequestHandler):
-    """Only between the fixture Nginx and its own Xray WebSocket listener."""
+    """Only inside the fixture, between the selected pair of local listeners."""
 
     def handle(self):
         import select
@@ -669,7 +705,8 @@ def interrupt_carrier(connect, bridge, bulk_connect):
 
     with contextlib.ExitStack() as stack:
         sockets = []
-        for seq in range(4):
+        total = 6 if H2_SPLIT else 4
+        for seq in range(total):
             factory = bulk_connect if MIXED and seq >= 2 else connect
             sock = stack.enter_context(factory())
             sockets.append(sock)
@@ -677,7 +714,12 @@ def interrupt_carrier(connect, bridge, bulk_connect):
             exchange(sock, seq, True)
         with bridge.lock:
             carriers = len(bridge.connections)
-            assert carriers == 4 // (MUX or 1), carriers
+            if H2_SPLIT:
+                assert 3 <= carriers <= total, carriers
+            elif LAYER == "h2" and not H2_SINGLE:
+                assert 1 <= carriers <= 4, carriers
+            else:
+                assert carriers == 4 // (MUX or 1), carriers
             start = time.monotonic()
             # Sequential, acknowledged opens make the carrier order deterministic.
             victim = 2 if MIXED and os.getenv("BENCH_CUT_BULK") == "1" else 0
@@ -691,12 +733,17 @@ def interrupt_carrier(connect, bridge, bulk_connect):
             except (EOFError, ConnectionError):
                 return False
 
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=total) as pool:
             status = list(pool.map(survived, enumerate(sockets)))
             lost = status.count(False)
-            if MIXED:
-                assert status == [i != victim for i in range(4)], status
-        assert lost == (MUX or 1), lost
+            if H2_SPLIT and victim == 2:
+                assert all(status[:2]) and not status[2], status
+            elif MIXED:
+                assert status == [i != victim for i in range(total)], status
+        if LAYER == "h2" and (not H2_SINGLE or H2_SPLIT):
+            assert 1 <= lost <= total + 1 - carriers, lost
+        else:
+            assert lost == (MUX or 1), lost
         # A new operation gets a unique payload. Never retry the interrupted writes.
         times = []
         for seq in range(10):
@@ -711,11 +758,15 @@ def interrupt_carrier(connect, bridge, bulk_connect):
             json.dumps(
                 dict(
                     ws_mux=MUX,
+                    layer=LAYER,
+                    h2_single=H2_SINGLE,
                     carriers=carriers,
                     mixed=MIXED,
                     cut_bulk=victim == 2,
                     interrupted=lost,
-                    healthy_after_loss=4 - lost,
+                    healthy_after_loss=total - lost,
+                    h2_split=H2_SPLIT,
+                    survivors=status,
                     early=EARLY,
                     fast_client=FAST_CLIENT,
                     fast_active=(
@@ -780,6 +831,11 @@ def run():
                 front = 19443
         client_id = str(uuid.uuid4())
         stream = dict(network="ws", wsSettings=dict(path="/bench"))
+        if LAYER == "h2":
+            stream = dict(
+                network="xhttp",
+                xhttpSettings=dict(path="/bench/", mode="stream-one"),
+            )
         server = dict(
             log=dict(loglevel="error", access="none"),
             stats={},
@@ -844,7 +900,7 @@ def run():
                                 dict(usage="verify", certificateFile=root + "/cert.pem")
                             ],
                             serverName="localhost",
-                            alpn=["http/1.1"],
+                            alpn=["h2" if LAYER == "h2" else "http/1.1"],
                         ),
                     ),
                 )
@@ -884,6 +940,31 @@ def run():
                     shortId=short_id,
                 ),
             )
+        if H2_SPLIT:
+            # Separate client pools terminate at the same authenticated inbound.
+            import copy
+
+            probe = copy.deepcopy(client["outbounds"][0])
+            probe["tag"] = "probe-out"
+            client["outbounds"].append(probe)
+            client["inbounds"].append(
+                dict(client["inbounds"][0], port=interactive_ports[0], tag="probe-in")
+            )
+            client["routing"] = dict(rules=[dict(
+                type="field", inboundTag=["probe-in"], network="tcp",
+                outboundTag="probe-out",
+            )])
+        if H2_SINGLE:
+            # Keep the normal request and lifetime ranges when changing concurrency.
+            settings = client["outbounds"][-1]["streamSettings"]
+            settings["xhttpSettings"] = dict(
+                settings["xhttpSettings"],
+                xmux=dict(
+                    maxConcurrency=1,
+                    hMaxRequestTimes="600-900",
+                    hMaxReusableSecs="1800-3000",
+                ),
+            )
         if MUX or (EARLY and not MIHOMO):
             import importlib.util
 
@@ -897,7 +978,7 @@ def run():
                 client = ws_mux.enable(client, MUX)
             else:
                 client = ws_mux.early_data(client)
-        if MIXED and not MUX:
+        if MIXED and not MUX and not SYNC:
             # Same two application ports, both using the original outbound.
             client["inbounds"].append(
                 dict(client["inbounds"][0], port=interactive_ports[0])
@@ -1004,14 +1085,21 @@ def run():
                 return server_proc, client_proc
 
             proxy_port = ws
+            tls_port = tls
+            cut_tls = os.getenv("BENCH_CUT_TLS") == "1"
+            if FAULT and LAYER == "h2" and not cut_tls:
+                raise ValueError("HTTP/2 faults must close the shared TLS carrier")
             if FAULT:
                 bridge = stack.enter_context(
                     socketserver.ThreadingTCPServer((HOST, 0), Carrier)
                 )
-                bridge.backend = ws
+                bridge.backend = tls if cut_tls else ws
                 bridge.lock = threading.Lock()
                 bridge.connections = []
-                proxy_port = bridge.server_address[1]
+                if cut_tls:
+                    tls_port = bridge.server_address[1]
+                else:
+                    proxy_port = bridge.server_address[1]
                 threading.Thread(target=bridge.serve_forever, daemon=True).start()
                 stack.callback(bridge.shutdown)
             if COLD != "target-first":
@@ -1065,6 +1153,25 @@ stream {{
                 tcp = (
                     f"proxy_buffer_size {size}k;" if LAYER == "stream" and size else ""
                 )
+                if LAYER == "h2":
+                    location = f"""
+  location /bench/ {{
+   if ($server_protocol != "HTTP/2.0") {{ return 505; }}
+   grpc_pass grpc://127.0.0.1:{proxy_port};
+   grpc_buffer_size 16k;
+   client_max_body_size 0;
+  }}"""
+                else:
+                    location = f"""
+  location = /bench {{
+   proxy_pass http://127.0.0.1:{proxy_port};
+   proxy_http_version 1.1;
+   proxy_set_header Upgrade $http_upgrade;
+   proxy_set_header Connection upgrade;
+   proxy_set_header Host $host;
+   proxy_buffering off;
+   {extra}
+  }}"""
                 Path("nginx.conf").write_text(
                     f"""
 load_module /usr/lib/nginx/modules/ngx_stream_module.so;
@@ -1075,7 +1182,7 @@ pid {root}/nginx.pid;
 error_log stderr error;
 events {{ worker_connections 512; }}
 stream {{
- map $ssl_preread_server_name $backend {{ localhost 127.0.0.1:{ws if LAYER=="reality" else tls}; default 127.0.0.1:9; }}
+ map $ssl_preread_server_name $backend {{ localhost 127.0.0.1:{ws if LAYER=="reality" else tls_port}; default 127.0.0.1:9; }}
  server {{ listen 127.0.0.1:{front}{" fastopen=128" if FAST in ("access", "both") else ""}; ssl_preread on; {tcp} proxy_pass $backend; proxy_protocol on; }}
 }}
 http {{
@@ -1087,21 +1194,14 @@ http {{
  scgi_temp_path scgi;
  server {{
   listen 127.0.0.1:{tls} ssl {"" if LAYER=="reality" else "proxy_protocol"};
-  {"http2 on;" if LAYER=="reality" else ""}
+  {"http2 on;" if LAYER in ("reality", "h2") else ""}
+  {f"http2_body_preread_size {PREREAD}k;" if LAYER=="h2" else ""}
   ssl_protocols TLSv1.2 TLSv1.3;
   ssl_certificate cert.pem;
   ssl_certificate_key key.pem;
   ssl_session_cache shared:SSL:1m;
   ssl_session_tickets off;
-  location = /bench {{
-   proxy_pass http://127.0.0.1:{proxy_port};
-   proxy_http_version 1.1;
-   proxy_set_header Upgrade $http_upgrade;
-   proxy_set_header Connection upgrade;
-   proxy_set_header Host $host;
-   proxy_buffering off;
-   {extra}
-  }}
+{location}
  }}
 }}
 """
@@ -1123,7 +1223,8 @@ http {{
                 ) as nginx:
 
                     def connect():
-                        port_number = interactive_ports[-1] if MIXED else local
+                        separate = MIXED and (not SYNC or MUX or H2_SPLIT)
+                        port_number = interactive_ports[-1] if separate else local
                         sock = socket.create_connection((HOST, port_number), timeout=10)
                         return mihomo_connect(sock) if MIHOMO else sock
 

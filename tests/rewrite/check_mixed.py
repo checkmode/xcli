@@ -18,24 +18,54 @@ def check_fast_open(results):
             raise ValueError("expected isolated SOCKS Fast Open off then on")
         # The first request primes the cookie. Then 100 setup probes, one
         # echo, one sentinel and 360 batches of eight probes + eight transfers.
-        for field, count in (("fast_counts", 100), ("fast_total", 5862)):
-            stats = row[field]
-            expected = count if index else 0
-            if (
-                stats["TCPFastOpenActive"] != expected
-                or stats["TCPFastOpenPassive"] != expected
-                or stats["TCPFastOpenActiveFail"]
-                or stats["TCPFastOpenPassiveFail"]
-                or stats["TCPFastOpenListenOverflow"]
-            ):
-                raise ValueError("unexpected Fast Open negotiation totals")
+        check_counts(row, 5862)
 
 
-def complete(rows, order, batches, *, early_pair=False, fast_pair=False):
+def check_counts(row, total):
+    for field, count in (("fast_counts", 100), ("fast_total", total)):
+        stats = row[field]
+        expected = count if row["fast_client"] else 0
+        if (
+            stats["TCPFastOpenActive"] != expected
+            or stats["TCPFastOpenPassive"] != expected
+            or stats["TCPFastOpenActiveFail"]
+            or stats["TCPFastOpenPassiveFail"]
+            or stats["TCPFastOpenListenOverflow"]
+        ):
+            raise ValueError("unexpected Fast Open negotiation totals")
+
+
+def check_combined(rows):
+    width = rows[0]["streams"]
+    for row in rows:
+        if (
+            width not in (4, 16)
+            or row["streams"] != width
+            or row["fast_leg"] != "exit"
+            or row["fast_client"] is not bool(row["ws_mux"])
+            or row["client_ports"] != 1 + row["ws_mux"]
+            or row["exit"] != "socks-auth"
+            or row["early"] is not False
+        ):
+            raise ValueError("unexpected combined profile")
+        # 100 setup probes, one echo and 12 batches in two directions,
+        # each with one probe and one transfer per worker.
+        check_counts(row, 101 + 48 * width)
+    return width
+
+
+def complete(rows, order, batches, *, early_pair=False, fast_pair=False, combined=False, h2_pair=False):
     results = [r for r in rows if "phase" not in r]
-    if [r["ws_mux"] for r in results] != order:
+    arms = [int(r["layer"] == "h2") if h2_pair else r["ws_mux"] for r in results]
+    if arms != order:
         raise ValueError("missing, extra or out-of-order trial")
-    if fast_pair:
+    width = 4
+    if combined or h2_pair:
+        if (combined and h2_pair) or early_pair or fast_pair or batches != 12 or order != [0, 1, 1, 0, 0, 1]:
+            raise ValueError("expected three matched comparisons")
+    if combined:
+        width = check_combined(results)
+    elif fast_pair:
         if early_pair or order != [1, 1] or batches != 360:
             raise ValueError("Fast Open requires a matched idle-reuse soak pair")
         check_fast_open(results)
@@ -51,22 +81,37 @@ def complete(rows, order, batches, *, early_pair=False, fast_pair=False):
             raise ValueError("expected two idle-reuse trials with early data off then on")
     elif any(r.get("early", False) is not False for r in results):
         raise ValueError("unexpected early data in a Mux comparison")
+    if h2_pair:
+        policies = {
+            (r.get("h2_single", False), r.get("h2_split", False))
+            for r in results if r["layer"] == "h2"
+        }
+        if len(policies) != 1 or any(
+            r["ws_mux"] or r["client_ports"] != 1 + int(r.get("h2_split", False))
+            or r["exit"] != "socks-auth"
+            or (r.get("h2_split", False) and not r.get("h2_single", False))
+            or (r["layer"] == "websocket" and r.get("h2_single", False))
+            or r.get("fast_client", False)
+            or (r["layer"] == "h2" and r["preread_kib"] != 256)
+            for r in results
+        ):
+            raise ValueError("unexpected HTTP/2 comparison profile")
     conditions = set()
     for r in results:
         conditions.add((r["exit_backlog"], r["edge_loss"], r["exit"]))
         if not (
-            r["layer"] == "websocket"
+            (r["layer"] == "websocket" or (h2_pair and r["layer"] == "h2"))
             and r["client"] == "xray"
             and r["exit"] in ("socks-auth", "http-auth")
-            and r["streams"] == 4
+            and r["streams"] == width
             and r["exit_edge"] is True
             and r["throttles"] == 0
-            and r["mixed_count"] == 8 * batches
+            and r["mixed_count"] == 2 * width * batches
             and len(r["samples"]) == batches + 1
             and 50 < r["reuse_ms"]["p50"] < 100
         ):
             raise ValueError("inconsistent workload, edge delays or throttling")
-        if batches == 60:
+        if batches == 60 or combined or h2_pair:
             raw = sorted(r["mixed_samples_ms"])
             if len(raw) != r["mixed_count"] or not all(
                 math.isfinite(v) and v > 0 for v in raw
@@ -103,7 +148,9 @@ def complete(rows, order, batches, *, early_pair=False, fast_pair=False):
 def compare(results):
     for i in range(0, len(results), 2):
         base, split = sorted(
-            results[i : i + 2], key=lambda r: (r["ws_mux"], r.get("early", False))
+            results[i : i + 2], key=lambda r: (
+                r["ws_mux"], r.get("early", False), r.get("layer") == "h2"
+            )
         )
         yield {
             "pair": i // 2 + 1,
@@ -129,6 +176,8 @@ def main():
     mode.add_argument("--tail", action="store_true")
     mode.add_argument("--early-long", action="store_true")
     mode.add_argument("--fast-long", action="store_true")
+    mode.add_argument("--combined", action="store_true")
+    mode.add_argument("--h2", action="store_true")
     args = parser.parse_args()
     try:
         rows = [
@@ -145,7 +194,7 @@ def main():
         elif args.tail:
             trials = complete(rows, [0, 1], 60)
         else:
-            trials = complete(rows, [0, 1, 1, 0, 0, 1], 12)
+            trials = complete(rows, [0, 1, 1, 0, 0, 1], 12, combined=args.combined, h2_pair=args.h2)
         print(json.dumps(list(compare(trials)), indent=2))
     except (OSError, TypeError, KeyError, ValueError) as exc:
         parser.error(str(exc))

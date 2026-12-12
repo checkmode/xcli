@@ -132,3 +132,96 @@ class MixedResults(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 check_fast_open([off, dict(on, **change)])
+
+    def test_matched_transports_and_kernel_accounting(self):
+        from check_mixed import complete, compare
+
+        order = [0, 1, 1, 0, 0, 1]
+
+        def counters(n):
+            return dict(
+                TCPFastOpenActive=n, TCPFastOpenPassive=n, TCPFastOpenActiveFail=0,
+                TCPFastOpenPassiveFail=0, TCPFastOpenListenOverflow=0,
+            )
+
+        def trial(i, h2):
+            ms = 120 if i else 240
+            row = dict(
+                layer="websocket", client="xray", exit="socks-auth", ws_mux=0,
+                client_ports=1, exit_edge=True, exit_backlog=128, early=False,
+                edge_loss="0%", streams=4, mixed_count=96, samples=[{}] * 13,
+                mixed_samples_ms=[ms] * 96, reuse_ms=dict(p50=60),
+                mixed_ms=dict(p50=ms, p95=ms, p99=ms), throttles=0,
+                mbps=dict(d=[70] * 12, u=[80] * 12),
+                cpu_s=dict(core=1, nginx=1, client=1),
+                peak_rss_kib=dict(core=10, nginx=10, client=10),
+            )
+            if h2:
+                return dict(row, layer="h2", preread_kib=256) if i else row
+            return dict(
+                row, ws_mux=i, client_ports=1+i, fast_client=bool(i), fast_leg="exit",
+                fast_counts=counters(i * 100), fast_total=counters(i * 293),
+            )
+
+        for h2, changes in (
+            (True, [dict(preread_kib=64), dict(h2_single=True), dict(ws_mux=1)]),
+            (False, [dict(fast_total=counters(292)), dict(fast_client=False)]),
+        ):
+            rows = [trial(i, h2) for i in order]
+            flags = dict(h2_pair=h2, combined=not h2)
+            pairs = compare(complete(rows, order, 12, **flags))
+            self.assertEqual([p["p95_reduction_pct"] for p in pairs], [50] * 3)
+            for change in changes + [dict(client_ports=3), dict(mixed_samples_ms=[])]:
+                with self.subTest(change=change, h2=h2), self.assertRaises(ValueError):
+                    complete(rows[:-1] + [dict(rows[-1], **change)], order, 12, **flags)
+
+
+class EdgeModes(unittest.TestCase):
+    def test_shell_dispatches_isolated_pairs(self):
+        import os
+        from pathlib import Path
+        import subprocess
+        import tempfile
+
+        script = Path(__file__).resolve().with_name("benchmark_edge.sh")
+        with tempfile.TemporaryDirectory() as directory:
+            stub = Path(directory) / "systemd-run"
+            stub.write_text(
+                '#!/bin/sh\nfor item do\ncase "$item" in\n'
+                '  --setenv=BENCH_*) printf "%s " "${item#--setenv=BENCH_}" ;;\n'
+                '  PrivateNetwork=yes) printf "PRIVATE=yes " ;;\n'
+                'esac\ndone\necho\n'
+            )
+            stub.chmod(0o700)
+            env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"])
+            for mode in (
+                "combined", "combined-wide", "combined-weak", "h2-mixed",
+                "h2-weak", "h2-single", "h2-single-weak", "h2-window", "h2-fault",
+                "h2-split", "h2-split-weak", "h2-split-fault",
+            ):
+                with self.subTest(mode=mode):
+                    output = subprocess.check_output(["sh", script, mode], env=env, text=True)
+                    rows = [dict(item.split("=", 1) for item in line.split())
+                            for line in output.splitlines()]
+                    self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
+                    if mode == "h2-split-fault":
+                        self.assertEqual([r["CUT_BULK"] for r in rows], ["0", "1"])
+                        self.assertTrue(all(r["H2_SPLIT"] == "1" for r in rows))
+                        continue
+                    if mode == "h2-fault":
+                        self.assertEqual([r["H2_SINGLE"] for r in rows], ["0", "0", "1"])
+                        self.assertTrue(all(r["CUT_TLS"] == "1" for r in rows))
+                        continue
+                    for row, arm in zip(rows, "011001", strict=True):
+                        self.assertEqual(row["LOSS"], "0.25%" if "weak" in mode else "0%")
+                        if mode.startswith("combined"):
+                            self.assertEqual(row["WS_MUX"], arm)
+                            self.assertEqual(row["FAST_CLIENT"], arm)
+                            self.assertEqual(row["STREAMS"], "16" if "wide" in mode else "4")
+                        else:
+                            self.assertEqual(row["PREREAD"], "256" if arm == "1" else "64")
+                            single = "single" in mode or "split" in mode
+                            self.assertEqual(row["H2_SINGLE"], arm if single else "0")
+                            self.assertEqual(row["H2_SPLIT"], arm if "split" in mode else "0")
+                            h2 = mode == "h2-window" or arm == "1"
+                            self.assertEqual(row["LAYER"], "h2" if h2 else "websocket")
