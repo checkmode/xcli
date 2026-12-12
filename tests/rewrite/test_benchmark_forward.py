@@ -274,6 +274,7 @@ class EdgeModes(unittest.TestCase):
                 "native-soak-128", "native-soak-1024",
                 "double-loss", "double-healthy", "double-weak", "double-backup",
                 "jitter-loss", "jitter-healthy", "jitter-weak", "jitter-backup",
+                "reserve-clean", "reserve-cut", "reserve-long",
                 "rollover-3", "rollover-4", "rto-up", "rto-down", "rto-mixed", "rto-paired",
                 "backup-cold", "backup-busy", "backup-weak",
                 "delayed-origin", "delayed-fault", "mixed-recovery-plain", "mixed-recovery-reuse",
@@ -321,6 +322,18 @@ class EdgeModes(unittest.TestCase):
                             self.assertEqual(row["LOSS"], "0%" if case == "loss" else "0.25%")
                         continue
                     self.assertTrue(all(row["JITTER"] == "off" for row in rows))
+                    if mode.startswith("reserve-"):
+                        expected = ["cut"] if mode == "reserve-cut" else [
+                            "stock", "warm", "warm", "stock", "stock", "warm"]
+                        self.assertEqual([r["RESERVE"] for r in rows], expected)
+                        for row in rows:
+                            self.assertEqual(row["EXIT_DELAY"], "20" if mode == "reserve-long" else "10")
+                            self.assertEqual(row["LOSS"], "0%")
+                            self.assertEqual(row["ROLLOVER"], "4")
+                            for key in ("EARLY", "MIXED", "EXIT_EDGE", "WS_MUX"):
+                                self.assertEqual(row[key], "1")
+                        continue
+                    self.assertTrue(all(row["RESERVE"] == "off" for row in rows))
                     if mode.startswith("rto-"):
                         for row, seed, arm in zip(rows, [17,17,43,43,77,77], "011001", strict=True):
                             self.assertEqual(row["RTO"], mode[4:])

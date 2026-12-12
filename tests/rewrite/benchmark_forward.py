@@ -164,6 +164,12 @@ if ROLLOVER and (
     or not EXIT_EDGE or DUAL != "off" or GATE or FAST != "off"
 ):
     raise ValueError("rollover needs the split early idle-reuse profile")
+RESERVE = os.getenv("BENCH_RESERVE", "off")
+if RESERVE != "off" and (
+    RESERVE not in ("stock", "warm", "cut") or ROLLOVER != 4 or not MIXED
+    or RTO != "off" or NATIVE or HTTP_EXIT or DIRECT or MIHOMO or LAYER != "websocket"
+):
+    raise ValueError("requires the isolated fixed SOCKS fixture")
 RTO_LOAD = RTO in ("mixed", "paired")
 if RTO != "off" and (
     RTO not in ("up", "down", "mixed", "paired") or FLOOR not in (0, 60000) or ROLLOVER != 4
@@ -297,6 +303,8 @@ class Target(socketserver.BaseRequestHandler):
                 method_at = time.monotonic()
             s.sendall(bytes([5, method]))
             if PROFILE:
+                if RESERVE in ("warm", "cut") and not s.recv(1, socket.MSG_PEEK):
+                    return
                 assert receive(s, 2) == bytes([1, 7])
                 assert receive(s, 7) == b"fixture"
                 assert receive(s, 1) == bytes([5])
@@ -516,7 +524,7 @@ def measure_idle(connect, processes):
                           idle=idle, resume_ms=elapsed, throttles=throttles()-before)), flush=True)
 
 
-def measure_crossload(core, connect, bulk_connect, processes):
+def measure_crossload(core, connect, bulk_connect, processes, bridge=None):
     """Independent scheduled probes, alternating bulk transfers and a persistent echo."""
     check_fixture_child(core)
 
@@ -542,7 +550,8 @@ def measure_crossload(core, connect, bulk_connect, processes):
 
     before = throttles()
     short, transfers, beats, resources = [], [], [], []
-    count = 120 if RTO_LOAD else REQUESTS
+    count = 120 if RTO_LOAD or RESERVE != "off" else REQUESTS
+    start_cpu = time.process_time()
     timers = []
     if RTO_LOAD:
         initial = tcp_events()
@@ -580,7 +589,13 @@ def measure_crossload(core, connect, bulk_connect, processes):
         heartbeat_ms = [task.result() for task in beats]
         time.sleep(max(0, origin + count/ROLLOVER - time.monotonic()))
         resources.append(counters(processes))
-    if RTO_LOAD:
+    if RESERVE != "off":
+        import resource
+        extra = dict(reserve=RESERVE, exit_rtt_ms=2*int(os.environ["BENCH_EXIT_DELAY"]),
+                     fixture_peak_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                     fixture_cpu=round(time.process_time()-start_cpu, 4),
+                     stats=bridge.reserve.stats.copy() if bridge else {})
+    elif RTO_LOAD:
         extra = dict(profile=RTO, floor_us=FLOOR, seed=int(os.environ["BENCH_SEED"]),
                      hz=os.sysconf("SC_CLK_TCK"), timers=timers,
                      events={k: v-initial[k] for k,v in tcp_events().items()})
@@ -1391,10 +1406,14 @@ def run():
         raise RuntimeError("payload validation requires assertions")
     if not os.getuid():
         raise RuntimeError("run as unprivileged user")
+    reserve_context = contextlib.nullcontext(None)
+    if RESERVE != "off":
+        import exit_reserve
+        reserve_context = exit_reserve.fixture(RESERVE)
     with tempfile.TemporaryDirectory() as root, ExitServer(
         # Separate destinations keep the two legs' TCP metrics independent.
         ("127.0.0.2" if FAST != "off" else HOST, 19444 if EXIT_EDGE else 0), Target
-    ) as target:
+    ) as target, reserve_context as reserve_server:
         os.chdir(root)
         threading.Thread(target=target.serve_forever, daemon=True).start()
         subprocess.run(
@@ -1471,7 +1490,7 @@ def run():
                     protocol="http" if HTTP_EXIT else "socks",
                     settings=dict(
                         servers=[
-                            dict(address=target.server_address[0], port=target.server_address[1])
+                            dict(address=target.server_address[0], port=(reserve_server or target).server_address[1])
                         ]
                     ),
                 )
@@ -1896,8 +1915,8 @@ http {{
                         processes = dict(client=client_proc, core=core, nginx=nginx)
                         if AGED:
                             measure_idle(connect, processes)
-                        elif CROSSLOAD or RTO_LOAD:
-                            measure_crossload(core, connect, bulk_connect, processes)
+                        elif CROSSLOAD or RTO_LOAD or RESERVE != "off":
+                            measure_crossload(core, connect, bulk_connect, processes, reserve_server)
                         else:
                             measure_rollover(core, connect, processes)
                         continue

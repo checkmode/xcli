@@ -947,3 +947,25 @@ every five seconds. Bulk rates divide verified payload bits by summed
 individual transfer time including setup, excluding idle time. The
 checker verifies counts, timers and ordering. A valid file can still
 show a performance regression. Compare individual pairs before pooling.
+
+### One single-use exit connection
+
+Run from the checkout on the isolated Linux fixture with stock Xray.
+The optional loopback bridge is hardwired to the authenticated synthetic
+SOCKS server on 127.0.0.1 port 19444. No remote exit is configurable.
+
+```sh
+for mode in clean long cut; do
+    sh tests/rewrite/benchmark_edge.sh "reserve-$mode" > "$mode.jsonl" || exit 1
+    python3 tests/rewrite/check_reserve.py "$mode" "$mode.jsonl" || exit 1
+done
+```
+
+Clean and long have 20 and 40 ms simulated exit RTT respectively with
+40 ms access RTT, no injected loss. Both run stock and reserve in AB,
+BA, AB order. Cut closes every tenth prepared socket before checkout,
+at 20 ms exit RTT. Every trial schedules 120 full echo requests over
+30 seconds, six alternating 1 MiB transfers and 30 heartbeats. One
+initial exchange opens the heartbeat before the scheduled phase.
+Use the stock arm to remove the bridge completely. No system tuning
+or deployment is required.

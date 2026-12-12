@@ -25,6 +25,7 @@ native=0
 requests=390
 spikes=1
 jitter=off
+reserve=off exit_delay=10
 rollover=0
 rto=off floor=0 seed=0
 backup=0
@@ -50,7 +51,7 @@ run_case() {
             --setenv="BENCH_NATIVE_CLIENT=${BENCH_NATIVE_CLIENT:-}" --setenv="BENCH_NATIVE_DIGEST=${BENCH_NATIVE_DIGEST:-}" \
             --setenv="BENCH_AGED=$aged" --setenv="BENCH_CROSSLOAD=$crossload" --setenv="BENCH_NATIVE=$native" --setenv="BENCH_REQUESTS=$requests" \
             --setenv="BENCH_RTO=$rto" --setenv="BENCH_FLOOR=$floor" --setenv="BENCH_SEED=$seed" \
-            --setenv=BENCH_EDGE=1 --setenv=BENCH_PROFILE=1 \
+            --setenv="BENCH_EXIT_DELAY=$exit_delay" --setenv="BENCH_RESERVE=$reserve" --setenv=BENCH_EDGE=1 --setenv=BENCH_PROFILE=1 \
             --setenv="BENCH_LAYER=$layer" --setenv="BENCH_STREAMS=$streams" \
             --setenv="BENCH_LOSS=$loss" --setenv="BENCH_WS_MUX=$mux" \
             --setenv="BENCH_SOAK_SECONDS=$soak" --setenv="BENCH_MIHOMO=$mihomo" \
@@ -112,7 +113,8 @@ run_case() {
                 tc filter add dev lo parent 1: protocol ip prio 2 u32 match ip sport 19443 0xffff flowid 1:$down
                 case "$BENCH_EXIT_EDGE" in 0|1) ;; *) exit 2 ;; esac
                 if [ "$BENCH_EXIT_EDGE" = 1 ]; then
-                    tc qdisc add dev lo parent 1:3 handle 30: netem delay 10ms
+                    case "$BENCH_EXIT_DELAY" in 10|20) ;; *) exit 2 ;; esac
+                    tc qdisc add dev lo parent 1:3 handle 30: netem delay "${BENCH_EXIT_DELAY}ms"
                     tc filter add dev lo parent 1: protocol ip prio 3 u32 match ip dport 19444 0xffff flowid 1:3
                     tc filter add dev lo parent 1: protocol ip prio 4 u32 match ip sport 19444 0xffff flowid 1:3
                 fi
@@ -185,6 +187,14 @@ case "${1:-baseline}" in
                 run_case 4 websocket 0 "$loss" 0 1
             done
         fi ;;
+    reserve-clean|reserve-long|reserve-cut)
+        mixed=1 exit_edge=1 burst=1 rollover=4
+        order="stock warm warm stock stock warm"
+        if [ "$1" = reserve-cut ]; then order=cut; fi
+        if [ "$1" = reserve-long ]; then exit_delay=20; fi
+        for reserve in $order; do
+            run_case 4 websocket 1 0% 0 1
+        done ;;
     rto-up|rto-down|rto-mixed|rto-paired)
         mixed=1 exit_edge=1 burst=1 rollover=4 rto=${1##*-}
         case "$rto" in mixed|paired) loss=1% ;; *) loss=3% ;; esac

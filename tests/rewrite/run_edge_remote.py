@@ -11,7 +11,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 FILES = (
     "tests/rewrite/benchmark_edge.sh",
-    "tests/rewrite/benchmark_forward.py",
+    "tests/rewrite/benchmark_forward.py", "tests/rewrite/exit_reserve.py",
     "rewrite/client/transport_breaker.py", "rewrite/client/ws_mux.py", "rewrite/deploy/fast_open.py",
 )
 
