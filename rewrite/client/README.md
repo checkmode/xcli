@@ -1,5 +1,10 @@
 # Optional Xray WebSocket client profile
 
+This is an experimental short-connection option. Keep the original profile
+for sustained transfers. In a five-minute matched-volume test the server
+Xray peak RSS increased from about 34 to 60 MiB with idle reuse.
+See [the measured trade-offs](../../tests/rewrite/forwarding-results-20261212.md).
+
 For a dedicated Xray client with a single TCP-only loopback SOCKS or
 dokodemo-door inbound and one VLESS WebSocket TLS outbound, create a
 separate short-connection profile from an existing local JSON configuration.
