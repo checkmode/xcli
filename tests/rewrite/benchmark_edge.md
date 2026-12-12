@@ -15,7 +15,7 @@ The services, targets, certificates and test users are temporary. No live
 accounts, upstream providers or config files are used. The only permitted
 direct test destination is a loopback echo server. The runner sets loopback MTU to 1500 and reports the congestion control
 algorithm on stderr. Each unit has a 512 MiB memory limit, low CPU weight
-and a timeout of 240 seconds plus the requested soak duration. No persistent
+and a timeout of 240 seconds plus the requested soak, paced and idle durations. No persistent
 system settings are changed. Stop the transient unit to interrupt a trial.
 
 The six baseline rows cover one and four workers for each transport.
@@ -96,7 +96,7 @@ that reuse P50 is near 60 ms. Reject the run if the exit edge is absent.
 Other modes keep the original local fixture with no added provider delay.
 
 The shell runner requires systemd-run with `--expand-environment=no` to
-pass all positional arguments to the nested shell unchanged. Benchmark
+pass named fixture variables to the nested shell without premature expansion. Benchmark
 JSON is written to stdout. Redirect it separately from stderr diagnostics.
 
 ## Matched traffic and resource sampling
@@ -122,3 +122,55 @@ reports current process counters. For the final comparison require two rows
 with 61 samples and 60 throughput entries per direction. This test complements
 the 30-minute low-rate heartbeat check. It cannot prove memory stays bounded
 for all traffic patterns.
+
+## HTTP CONNECT and memory recovery
+
+Use `chain-http` for the same two delays and pair order as `chain`, with
+an authenticated CONNECT endpoint. Require seven rows marked `http-auth`.
+The fixture accepts only the synthetic target and user. Bytes following
+the header are preserved for the echo or data check. It never resolves
+or dials the requested target.
+
+Use `drain` for two one-minute paced SOCKS runs (reuse then disabled).
+After each run, sample idle RSS and open descriptors at 30, 135, 270 and
+330 seconds. Require four idle samples and a successful new echo reported
+as `resume_ms`. CPU and peak RSS refer to the earlier transfer window.
+This mode collects process counters without forcing garbage collection.
+
+## Concurrent short requests and bulk transfers
+
+Run each command separately on the isolated test host. Keep stderr and
+the process exit code alongside each JSONL file. A failed command or
+missing final row invalidates that run.
+
+```sh
+sh tests/rewrite/benchmark_edge.sh mixed > mixed.jsonl
+sh tests/rewrite/benchmark_edge.sh mixed-weak > mixed-weak.jsonl
+sh tests/rewrite/benchmark_edge.sh mixed-fault > mixed-fault.jsonl
+BENCH_EXIT_BACKLOG=5 sh tests/rewrite/benchmark_edge.sh mixed-base > long-base.jsonl
+BENCH_EXIT_BACKLOG=5 sh tests/rewrite/benchmark_edge.sh mixed-reuse > long-reuse.jsonl
+```
+
+Both sides have two local ports. The control sends both to one original
+outbound. The candidate uses the client helper's second port with concurrency
+1. The original port carries all bulk traffic. Each of twelve five-second
+slots sends four simultaneous short requests alongside four downloads,
+then four more alongside four uploads. Require six final rows in order
+0/1, 1/0, 0/1 with 96 mixed probes, twelve batches in each direction,
+13 process samples and zero CPU throttles per row. Use `mixed_ms` for the
+concurrent probes. The earlier `new_ms` is an unloaded warm-up measurement.
+Compare medians of the bulk batch rates separately for each direction.
+
+The default synthetic exit listen backlog is 128. A backlog of five
+recreates a constrained accept queue for eight simultaneous opens. Compare
+only like queue sizes. The weak mode adds 0.25% loss per direction to the
+client edge. The fault mode closes one interactive carrier and, in a fresh
+trial, one original carrier. It checks the exact identity of all three
+survivors and ten new exchanges on the affected port in each trial.
+
+The two long modes each add a persistent numbered echo on the short-request
+port. Every five seconds the echo overlaps a new batch. Any timeout,
+unexpected EOF or incorrect byte fails the run. Require a final duration
+of at least 1800 seconds, 361 echoes, 2880 mixed requests, 360 batches
+per direction and 361 process samples. For normal queue comparisons omit
+the backlog overrides on both sides. Progress rows have a `phase` field.

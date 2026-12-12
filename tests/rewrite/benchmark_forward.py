@@ -2,7 +2,8 @@
 
 Run as an unprivileged user on a test host with Xray, nginx stream and openssl.
 Set XRAY to the binary path and BENCH_STREAMS to 1 or 4. No production
-configuration is read. The in-process SOCKS fixture terminates all traffic.
+configuration is read. The in-process exit fixture terminates all traffic.
+BENCH_HTTP_EXIT=1 selects an authenticated HTTP CONNECT fixture in fixed profiles.
 Set BENCH_LAYER=reality for a loopback Reality client with an ephemeral TLS target.
 Set BENCH_COLD=target-first or core-first with reality to compare staggered
 first requests with the local TLS endpoint started before or after Xray.
@@ -50,14 +51,25 @@ FAULT = os.getenv("BENCH_CARRIER_LOSS") == "1"
 if FAULT and (not PROFILE or LAYER != "websocket" or MIHOMO or SOAK):
     raise ValueError("carrier loss requires a dedicated Xray WebSocket profile")
 PACED = int(os.getenv("BENCH_PACED", "0"))
-if PACED not in (0, 60, 300):
-    raise ValueError("BENCH_PACED must be 0, 60 or 300 seconds")
+if PACED not in (0, 60, 300, 1800):
+    raise ValueError("BENCH_PACED must be 0, 60, 300 or 1800 seconds")
 if PACED and (not PROFILE or SOAK or FAULT or LAYER != "websocket"):
     raise ValueError("paced mode needs a separate WebSocket profile")
+MIXED = os.getenv("BENCH_MIXED") == "1"
+if MIXED and (not (PACED or FAULT) or MUX not in (0, 1) or MIHOMO):
+    raise ValueError("mixed mode needs a paced or fault Xray profile with mux 0 or 1")
+if PACED == 1800 and not MIXED:
+    raise ValueError("30-minute paced runs require mixed traffic")
+DRAIN = os.getenv("BENCH_DRAIN") == "1"
+if DRAIN and PACED != 60:
+    raise ValueError("BENCH_DRAIN requires a one-minute paced profile")
 EXIT_EDGE = os.getenv("BENCH_EXIT_EDGE") == "1"
 if EXIT_EDGE and (not PROFILE or LAYER == "reality"):
-    raise ValueError("BENCH_EXIT_EDGE needs a fixed SOCKS exit")
+    raise ValueError("BENCH_EXIT_EDGE needs a fixed exit")
 DIRECT = PROFILE and LAYER == "reality"
+HTTP_EXIT = os.getenv("BENCH_HTTP_EXIT") == "1"
+if HTTP_EXIT and (not PROFILE or DIRECT):
+    raise ValueError("BENCH_HTTP_EXIT needs a fixed exit profile")
 RATE = int(os.getenv("BENCH_BRUTAL_MBPS", "60"))
 if not 0 <= RATE <= 1000:
     raise ValueError("invalid BENCH_BRUTAL_MBPS")
@@ -87,11 +99,43 @@ def receive(s, size):
     return data
 
 
+def accept_fixture_connect(s):
+    import base64
+
+    # Leave any coalesced payload in the socket for the byte checks below.
+    end = s.recv(8192, socket.MSG_PEEK).find(b"\r\n\r\n")
+    header = receive(s, end + 4) if end >= 0 else bytearray()
+    while not header.endswith(b"\r\n\r\n"):
+        if len(header) >= 8192:
+            raise ValueError("oversize CONNECT fixture request")
+        header.extend(receive(s, 1))
+    request, *fields = bytes(header).split(b"\r\n")
+    auth = [
+        value.strip()
+        for key, _, value in (field.partition(b":") for field in fields)
+        if key.lower() == b"proxy-authorization"
+    ]
+    if request != b"CONNECT 192.0.2.1:443 HTTP/1.1" or auth != [
+        b"Basic " + base64.b64encode(b"fixture:local")
+    ]:
+        raise ValueError("wrong CONNECT fixture request")
+    s.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+
+
+class ExitServer(socketserver.ThreadingTCPServer):
+    # Eight simultaneous opens exceed Python 3.14's default queue of five.
+    request_queue_size = int(os.getenv("BENCH_EXIT_BACKLOG", "128"))
+    if request_queue_size not in (5, 128):
+        raise ValueError("fixture backlog must be 5 or 128")
+
+
 class Target(socketserver.BaseRequestHandler):
     def handle(self):
         s = self.request
         s.settimeout(10)
-        if not DIRECT:
+        if HTTP_EXIT:
+            accept_fixture_connect(s)
+        elif not DIRECT:
             version, n = receive(s, 2)
             methods = receive(s, n)
             method = 2 if PROFILE else 0
@@ -234,7 +278,7 @@ def soak(connect, pool, first, processes):
             time.sleep(max(0, start + min(tick, SOAK) - time.monotonic()))
 
 
-def measure(connect, core, nginx, client_proc):
+def measure(connect, core, nginx, client_proc, bulk_connect):
     start_throttles = throttles()
 
     def first(_):
@@ -245,7 +289,7 @@ def measure(connect, core, nginx, client_proc):
             return (time.perf_counter() - start) * 1000
 
     def transfer(op):
-        with connect() as s:
+        with bulk_connect() as s:
             s.sendall(op.encode())
             if op == "u":
                 s.sendall(BLOCKS)
@@ -259,12 +303,19 @@ def measure(connect, core, nginx, client_proc):
         client="mihomo" if MIHOMO else "xray",
         early=EARLY,
         exit_edge=EXIT_EDGE,
+        exit_backlog=ExitServer.request_queue_size,
+        edge_loss=os.getenv("BENCH_LOSS", "unspecified"),
         streams=PARALLEL,
-        exit="direct" if DIRECT else "socks-auth",
+        exit="direct" if DIRECT else ("http-auth" if HTTP_EXIT else "socks-auth"),
         brutal_mbps=RATE if LAYER == "hysteria" else None,
         first_ms=round(first(None), 3),
     )
-    with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
+    workers = PARALLEL * 2 if MIXED else PARALLEL
+    with (
+        ThreadPoolExecutor(max_workers=workers) as pool,
+        contextlib.ExitStack() as stack,
+    ):
+        mixed = []
         report["new_ms"] = percentiles(list(pool.map(first, range(100))))
         if MIHOMO:
             # Include frames on both sides of the WebSocket early-data limit.
@@ -288,6 +339,18 @@ def measure(connect, core, nginx, client_proc):
         if PACED:
             processes["client"] = client_proc
             report["samples"] = []
+        if PACED == 1800:
+            sentinel = stack.enter_context(connect())
+            sentinel.sendall(b"e")
+            heartbeat = []
+
+            def check_stream(index):
+                payload = index.to_bytes(8, "big")
+                sent = time.monotonic()
+                sentinel.sendall(payload)
+                assert receive(sentinel, 8) == payload
+                heartbeat.append((time.monotonic() - sent) * 1000)
+
         before = {key: cpu(proc.pid) for key, proc in processes.items()}
         speeds = {"d": [], "u": []}
         begin = time.monotonic()
@@ -299,7 +362,7 @@ def measure(connect, core, nginx, client_proc):
                     raise RuntimeError("paced batch missed its slot")
                 time.sleep(max(0, delay))
                 report["samples"].append(counters(processes))
-                if PACED == 300 and batch % 6 == 0:
+                if PACED >= 300 and batch % 6 == 0:
                     print(
                         json.dumps(
                             dict(
@@ -313,17 +376,33 @@ def measure(connect, core, nginx, client_proc):
                     )
             for op in speeds:
                 t = time.perf_counter()
-                list(pool.map(transfer, [op] * PARALLEL))
+                if MIXED:
+                    probes = [pool.submit(first, None) for _ in range(PARALLEL)]
+                transfers = [pool.submit(transfer, op) for _ in range(PARALLEL)]
+                if PACED == 1800 and op == "d":
+                    check_stream(batch)
+                for task in transfers:
+                    task.result()
                 speeds[op].append(
                     round(
                         PARALLEL * len(BLOCKS) * 8 / (time.perf_counter() - t) / 1e6, 2
                     )
                 )
+                if MIXED:
+                    mixed.extend(probe.result() for probe in probes)
+        if MIXED:
+            report["mixed_ms"] = percentiles(mixed)
+            report["mixed_count"] = len(mixed)
         if PACED:
             deadline = begin + PACED
             if time.monotonic() > deadline:
                 raise RuntimeError("last batch missed its slot")
             time.sleep(max(0, deadline - time.monotonic()))
+            if PACED == 1800:
+                check_stream(PACED // 5)
+                report["heartbeat_ms"] = percentiles(heartbeat)
+                report["heartbeats"] = len(heartbeat)
+                report["duration_s"] = round(time.monotonic() - begin, 3)
             report["samples"].append(counters(processes))
         report["mbps"] = speeds
         report["cpu_s"] = {
@@ -342,6 +421,17 @@ def measure(connect, core, nginx, client_proc):
         end_throttles = throttles()
         if start_throttles is not None and end_throttles is not None:
             report["throttles"] = end_throttles - start_throttles
+        if DRAIN:
+            report["idle_samples"] = []
+            for offset in (30, 135, 270, 330):
+                time.sleep(max(0, deadline + offset - time.monotonic()))
+                sample = dict(
+                    idle_s=round(time.monotonic() - deadline, 3),
+                    processes=counters(processes),
+                )
+                report["idle_samples"].append(sample)
+                print(json.dumps(dict(phase="idle", ws_mux=MUX, **sample)), flush=True)
+            report["resume_ms"] = round(first(None), 3)
         if SOAK:
             report["soak"] = soak(connect, pool, first, processes)
         print(json.dumps(report), flush=True)
@@ -428,22 +518,27 @@ class Carrier(socketserver.BaseRequestHandler):
                     self.server.connections.remove(self.request)
 
 
-def interrupt_carrier(connect, bridge):
+def interrupt_carrier(connect, bridge, bulk_connect):
     def exchange(sock, seq, first=False):
         payload = seq.to_bytes(8, "big")
         sock.sendall((b"e" if first else b"") + payload)
         assert receive(sock, len(payload)) == payload
 
     with contextlib.ExitStack() as stack:
-        sockets = [stack.enter_context(connect()) for _ in range(4)]
-        for seq, sock in enumerate(sockets):
+        sockets = []
+        for seq in range(4):
+            factory = bulk_connect if MIXED and seq >= 2 else connect
+            sock = stack.enter_context(factory())
+            sockets.append(sock)
             sock.settimeout(3)
             exchange(sock, seq, True)
         with bridge.lock:
             carriers = len(bridge.connections)
             assert carriers == 4 // (MUX or 1), carriers
             start = time.monotonic()
-            bridge.connections[0].shutdown(socket.SHUT_RDWR)
+            # Sequential, acknowledged opens make the carrier order deterministic.
+            victim = 2 if MIXED and os.getenv("BENCH_CUT_BULK") == "1" else 0
+            bridge.connections[victim].shutdown(socket.SHUT_RDWR)
 
         def survived(item):
             seq, sock = item
@@ -454,13 +549,17 @@ def interrupt_carrier(connect, bridge):
                 return False
 
         with ThreadPoolExecutor(max_workers=4) as pool:
-            lost = list(pool.map(survived, enumerate(sockets))).count(False)
+            status = list(pool.map(survived, enumerate(sockets)))
+            lost = status.count(False)
+            if MIXED:
+                assert status == [i != victim for i in range(4)], status
         assert lost == (MUX or 1), lost
         # A new operation gets a unique payload. Never retry the interrupted writes.
         times = []
         for seq in range(10):
             sent = time.monotonic()
-            with connect() as sock:
+            factory = bulk_connect if victim == 2 else connect
+            with factory() as sock:
                 exchange(sock, 200 + seq, True)
             times.append((time.monotonic() - sent) * 1000)
             if not seq:
@@ -470,6 +569,8 @@ def interrupt_carrier(connect, bridge):
                 dict(
                     ws_mux=MUX,
                     carriers=carriers,
+                    mixed=MIXED,
+                    cut_bulk=victim == 2,
                     interrupted=lost,
                     healthy_after_loss=4 - lost,
                     verified_new=len(times),
@@ -487,7 +588,7 @@ def run():
         raise RuntimeError("payload validation requires assertions")
     if not os.getuid():
         raise RuntimeError("run as unprivileged user")
-    with tempfile.TemporaryDirectory() as root, socketserver.ThreadingTCPServer(
+    with tempfile.TemporaryDirectory() as root, ExitServer(
         (HOST, 19444 if EXIT_EDGE else 0), Target
     ) as target:
         os.chdir(root)
@@ -517,9 +618,9 @@ def run():
             stderr=subprocess.DEVNULL,
         )
         ports = set()
-        while len(ports) < 4:
+        while len(ports) < (5 if MIXED else 4):
             ports.add(port())
-        front, tls, ws, local = ports
+        front, tls, ws, local, *interactive_ports = ports
         if PROFILE and os.getenv("BENCH_EDGE") == "1":
             if 19443 in ports or 19443 == target.server_address[1]:
                 raise RuntimeError("fixture port collision")
@@ -554,7 +655,7 @@ def run():
             ],
             outbounds=[
                 dict(
-                    protocol="socks",
+                    protocol="http" if HTTP_EXIT else "socks",
                     settings=dict(
                         servers=[dict(address=HOST, port=target.server_address[1])]
                     ),
@@ -638,7 +739,15 @@ def run():
             spec = importlib.util.spec_from_file_location("ws_mux", module)
             ws_mux = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(ws_mux)
-            client = ws_mux.enable(client, MUX)
+            if MIXED:
+                client = ws_mux.interactive(client, interactive_ports[0])
+            else:
+                client = ws_mux.enable(client, MUX)
+        elif MIXED:
+            # Same two application ports, both using the original outbound.
+            client["inbounds"].append(
+                dict(client["inbounds"][0], port=interactive_ports[0])
+            )
         if DIRECT:
             client["inbounds"][0]["settings"].update(
                 address=HOST, port=target.server_address[1]
@@ -818,11 +927,15 @@ http {{
                 ) as nginx:
 
                     def connect():
-                        sock = socket.create_connection((HOST, local), timeout=10)
+                        port_number = interactive_ports[0] if MIXED else local
+                        sock = socket.create_connection((HOST, port_number), timeout=10)
                         return mihomo_connect(sock) if MIHOMO else sock
 
+                    def bulk_connect():
+                        return socket.create_connection((HOST, local), timeout=10)
+
                     if FAULT:
-                        interrupt_carrier(connect, bridge)
+                        interrupt_carrier(connect, bridge, bulk_connect)
                         continue
                     if COLD:
                         if COLD == "target-first":
@@ -852,7 +965,13 @@ http {{
                         continue
 
                     if PROFILE:
-                        measure(connect, core, nginx, client_proc)
+                        measure(
+                            connect,
+                            core,
+                            nginx,
+                            client_proc,
+                            bulk_connect if MIXED else connect,
+                        )
                         continue
                     times = []
                     for _ in range(15):

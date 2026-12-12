@@ -7,33 +7,45 @@ mihomo=
 fault=0
 exit_edge=0
 paced=0
+http_exit=0
+drain=0
+mixed=0
+cut_bulk=0
 run_case() {
         streams=$1 layer=$2 mux=$3 loss=$4 soak=$5
         systemd-run --expand-environment=no --quiet --wait --collect --pipe \
+            --setenv="XRAY=${XRAY:-/usr/local/lib/xcli/xray}" \
+            --setenv=BENCH_EDGE=1 --setenv=BENCH_PROFILE=1 \
+            --setenv="BENCH_LAYER=$layer" --setenv="BENCH_STREAMS=$streams" \
+            --setenv="BENCH_LOSS=$loss" --setenv="BENCH_WS_MUX=$mux" \
+            --setenv="BENCH_SOAK_SECONDS=$soak" --setenv="BENCH_MIHOMO=$mihomo" \
+            --setenv="BENCH_EARLY=${6:-0}" --setenv="BENCH_CARRIER_LOSS=$fault" \
+            --setenv="BENCH_EXIT_EDGE=$exit_edge" --setenv="BENCH_PACED=$paced" \
+            --setenv="BENCH_HTTP_EXIT=$http_exit" --setenv="BENCH_DRAIN=$drain" \
+            --setenv="BENCH_MIXED=$mixed" --setenv="BENCH_CUT_BULK=$cut_bulk" \
+            --setenv="BENCH_EXIT_BACKLOG=${BENCH_EXIT_BACKLOG:-128}" \
             -p PrivateNetwork=yes -p NoNewPrivileges=yes \
             -p ProtectSystem=strict -p ProtectHome=yes \
             -p 'CapabilityBoundingSet=CAP_NET_ADMIN CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE' \
-            -p TemporaryFileSystem=/tmp:rw,mode=1777 -p "RuntimeMaxSec=$((soak+paced+240))s" \
+            -p TemporaryFileSystem=/tmp:rw,mode=1777 -p "RuntimeMaxSec=$((soak+paced+drain*330+240))s" \
             -p CPUWeight=5 -p MemoryMax=512M \
             -p "WorkingDirectory=$PWD" /bin/sh -ec '
                 test "$(ls /sys/class/net)" = lo
                 ip link set dev lo mtu 1500
                 cat /proc/sys/net/ipv4/tcp_congestion_control >&2
                 tc qdisc add dev lo root handle 1: prio bands 3 priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
-                tc qdisc add dev lo parent 1:2 handle 20: netem delay 20ms loss "$5"
+                tc qdisc add dev lo parent 1:2 handle 20: netem delay 20ms loss "$BENCH_LOSS"
                 tc filter add dev lo parent 1: protocol ip prio 1 u32 match ip dport 19443 0xffff flowid 1:2
                 tc filter add dev lo parent 1: protocol ip prio 2 u32 match ip sport 19443 0xffff flowid 1:2
-                case "${10}" in 0|1) ;; *) exit 2 ;; esac
-                if [ "${10}" = 1 ]; then
+                case "$BENCH_EXIT_EDGE" in 0|1) ;; *) exit 2 ;; esac
+                if [ "$BENCH_EXIT_EDGE" = 1 ]; then
                     tc qdisc add dev lo parent 1:3 handle 30: netem delay 10ms
                     tc filter add dev lo parent 1: protocol ip prio 3 u32 match ip dport 19444 0xffff flowid 1:3
                     tc filter add dev lo parent 1: protocol ip prio 4 u32 match ip sport 19444 0xffff flowid 1:3
                 fi
                 exec setpriv --reuid=nobody --regid=nogroup --clear-groups \
-                    env BENCH_EDGE=1 BENCH_PACED="${11}" BENCH_EXIT_EDGE="${10}" BENCH_PROFILE=1 XRAY="$1" BENCH_STREAMS="$2" BENCH_LAYER="$3" \
-                    BENCH_WS_MUX="$4" BENCH_SOAK_SECONDS="$6" BENCH_MIHOMO="$7" BENCH_EARLY="$8" BENCH_CARRIER_LOSS="$9" \
                     python3 -Bu benchmark_forward.py
-            ' sh "${XRAY:-/usr/local/lib/xcli/xray}" "$streams" "$layer" "$mux" "$loss" "$soak" "$mihomo" "${6:-0}" "$fault" "$exit_edge" "$paced"
+            '
 }
 case "${1:-baseline}" in
     baseline)
@@ -64,19 +76,40 @@ case "${1:-baseline}" in
             run_case 4 websocket 0 "$loss" 0 "$early"
         done
         run_case 4 hysteria 0 "$loss" 0 ;;
-    sustained)
+    mixed-base|mixed-reuse)
+        mixed=1
+        paced=1800
+        exit_edge=1
+        limit=0
+        if [ "$1" = mixed-reuse ]; then limit=1; fi
+        run_case 4 websocket "$limit" 0% 0 ;;
+    sustained|drain)
         exit_edge=1
         paced=300
+        if [ "$1" = drain ]; then drain=1; paced=60; fi
         for limit in 1 0; do
             run_case 4 websocket "$limit" 0% 0
         done ;;
-    chain|paced)
+    chain|chain-http|paced|mixed|mixed-weak)
+        loss=0%
+        case "$1" in
+            mixed|mixed-weak) mixed=1; paced=60 ;;
+        esac
+        if [ "$1" = mixed-weak ]; then loss=0.25%; fi
+        if [ "$1" = chain-http ]; then http_exit=1; fi
         exit_edge=1
         if [ "$1" = paced ]; then paced=60; fi
         for limit in 0 1 1 0 0 1; do
-            run_case 4 websocket "$limit" 0% 0
+            run_case 4 websocket "$limit" "$loss" 0
         done
-        if [ "$1" = chain ]; then run_case 4 hysteria 0 0% 0; fi ;;
+        if [ "$paced" = 0 ]; then run_case 4 hysteria 0 0% 0; fi ;;
+    mixed-fault)
+        fault=1
+        mixed=1
+        exit_edge=1
+        for cut_bulk in 0 1; do
+            run_case 4 websocket 1 0% 0
+        done ;;
     fault)
         fault=1
         for mux in 0 1 2 4; do
@@ -85,5 +118,5 @@ case "${1:-baseline}" in
     soak-base) run_case 4 websocket 0 0% 1800 ;;
     soak-reuse) run_case 4 websocket 1 0% 1800 ;;
     soak-mux) run_case 4 websocket 4 0% 1800 ;;
-    *) echo "usage: $0 [baseline|mux|weak|reuse|reuse-weak|mihomo|mihomo-weak|chain|paced|sustained|fault|soak-base|soak-reuse|soak-mux]" >&2; exit 2 ;;
+    *) echo "usage: $0 [baseline|mux|weak|reuse|reuse-weak|mihomo|mihomo-weak|chain|chain-http|paced|mixed|mixed-weak|mixed-fault|mixed-base|mixed-reuse|sustained|drain|fault|soak-base|soak-reuse|soak-mux]" >&2; exit 2 ;;
 esac
