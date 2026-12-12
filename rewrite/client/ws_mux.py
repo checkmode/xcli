@@ -1,9 +1,10 @@
-"""Opt in a dedicated Xray TCP client to VLESS WebSocket carrier reuse."""
+"""Opt in a dedicated Xray TCP client to VLESS WebSocket optimizations."""
 import argparse
 import copy
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 
 
@@ -13,10 +14,8 @@ def only(items):
     raise ValueError("expected a single entry")
 
 
-def enable(config, concurrency=1):
+def _validated_copy(config):
     """Return an independent copy. Do not change routing, TLS or identities."""
-    if type(concurrency) is not int or concurrency not in (1, 2, 4):
-        raise ValueError("unsupported stream limit")
     result = copy.deepcopy(config)
     inbound = only(result["inbounds"])
     local = ipaddress.ip_address(inbound["listen"])
@@ -38,13 +37,40 @@ def enable(config, concurrency=1):
         or "mux" in outbound
     ):
         raise ValueError("incompatible transport or existing mux policy")
-    outbound["mux"] = {"enabled": True, "concurrency": concurrency}
     return result
 
 
-def interactive(config, port):
+def enable(config, concurrency=1):
+    if type(concurrency) is not int or concurrency not in (1, 2, 4):
+        raise ValueError("unsupported stream limit")
+    result = _validated_copy(config)
+    result["outbounds"][0]["mux"] = {"enabled": True, "concurrency": concurrency}
+    return result
+
+
+def early_data(config):
+    """Opt into Xray WS early data on an explicit, plain path with verified TLS."""
+    result = _validated_copy(config)
+    stream = result["outbounds"][0]["streamSettings"]
+    ws = stream["wsSettings"]
+    path = ws["path"]
+    headers = ws.get("headers", {})
+    if (
+        not isinstance(path, str)
+        or not re.fullmatch(r"/[a-zA-Z0-9._~/-]*", path)
+        or "//" in path
+        or any(part in (".", "..") for part in path.split("/"))
+        or not isinstance(headers, dict)
+        or any(key.lower() == "sec-websocket-protocol" for key in headers)
+    ):
+        raise ValueError("requires a plain WebSocket path without a subprotocol")
+    ws["path"] = path + "?ed=2048"
+    return result
+
+
+def interactive(config, port, *, early=False):
     """Keep the default path intact and opt a second loopback port into reuse."""
-    candidate = enable(config, 1)
+    candidate = enable(early_data(config) if early else config, 1)
     inbound = candidate["inbounds"][0]
     outbound = candidate["outbounds"][0]
     if (
@@ -86,6 +112,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("destination", type=Path)
+    parser.add_argument(
+        "--early-data",
+        action="store_true",
+        help="place initial bytes in the TLS WebSocket upgrade header, without Mux "
+        "unless --interactive-port is specified. Only use with trusted proxies "
+        "that exclude this header from logs",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--interactive-port",
@@ -96,24 +129,25 @@ def main():
         "--concurrency",
         type=int,
         choices=(1, 2, 4),
-        default=1,
         help="simultaneous streams per carrier (default: 1, reuse only when idle)",
     )
     args = parser.parse_args()
+    if args.early_data and args.concurrency is not None:
+        parser.error("--early-data conflicts with --concurrency")
     try:
         source = json.loads(args.source.read_text(encoding="utf-8"))
-        payload = json.dumps(
-            interactive(source, args.interactive_port)
-            if args.interactive_port is not None
-            else enable(source, args.concurrency),
-            allow_nan=False,
-            indent=2,
-        )
+        if args.interactive_port is not None:
+            result = interactive(source, args.interactive_port, early=args.early_data)
+        elif args.early_data:
+            result = early_data(source)
+        else:
+            result = enable(source, args.concurrency or 1)
+        payload = json.dumps(result, allow_nan=False, indent=2)
     except (ValueError, TypeError, AttributeError, KeyError, OSError):
         parser.error(
             "expected a dedicated loopback TCP Xray client with one TLS VLESS "
             "WebSocket outbound and no mux policy. A separate port requires "
-            "an unrouted profile"
+            "an unrouted profile. Early data requires a plain WebSocket path"
         )
     try:
         with open(

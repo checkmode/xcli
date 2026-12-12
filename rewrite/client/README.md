@@ -21,7 +21,7 @@ the outbound mux setting changes. Existing mux policies, multiple upstreams,
 UDP, Reality and Vision are unsupported. Use the original client file to
 roll back. No subscription or server changes are required.
 
-The tool defaults to `--concurrency 1`. Xray can reuse an idle WebSocket
+Without early data or a separate port the tool defaults to `--concurrency 1`. Xray can reuse an idle WebSocket
 for later connections, while each simultaneous stream has its own carrier.
 The initial connection and a replacement after failure still pay for setup.
 Use `--concurrency 2` or `--concurrency 4` only when accepting that a single
@@ -56,6 +56,32 @@ chained outbounds, transparent redirection, a second concurrency option
 and port ranges are unsupported. The check cannot reserve a port. Test the
 profile locally before switching applications. Roll back by returning
 applications to the original port and using the original configuration.
+
+## Optional Xray WebSocket early data
+
+This mode may place authentication and application bytes in the
+`Sec-WebSocket-Protocol` upgrade header. Use it only when every TLS
+terminator is trusted, forwards this header unchanged and excludes its
+value from logs and traces. Leave it off when any intermediary is unknown.
+Stripping or rewriting the header can break connections. Do not replay
+requests automatically after a failure.
+
+For an existing dedicated profile, choose one of these commands.
+
+```sh
+python3 rewrite/client/ws_mux.py client.json client-early.json --early-data
+python3 rewrite/client/ws_mux.py client.json client-split-early.json --interactive-port 1081 --early-data
+```
+
+The first command enables early data alone and preserves routing without
+adding Mux. The second applies it only on the new interactive port with
+idle reuse. Both use Xray's `?ed=2048` path option. Neither enables TLS
+0-RTT. Existing query strings, subprotocol headers, ambiguous paths and
+explicit `--concurrency` combinations are rejected. Use a simple absolute
+path such as `/fixture`. Validate the new file with `xray run -test -config`
+and test an actual short request through the complete trusted path.
+Return to the original file or regenerate without the early-data option
+to roll back. No server settings or subscription defaults are changed.
 
 ## Mihomo fixed exits
 

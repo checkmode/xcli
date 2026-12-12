@@ -180,3 +180,59 @@ class MuxClient(unittest.TestCase):
             subprocess.run(command, check=True)
             self.assertEqual(dest.stat().st_mode & 0o777, 0o600)
             self.assertEqual(json.loads(dest.read_text()), ws_mux.interactive(data, 1081))
+
+    def test_early_data_only_preserves_routing_and_identity(self):
+        source = fixture()
+        result = ws_mux.early_data(source)
+        ws = result["outbounds"][0]["streamSettings"]["wsSettings"]
+        self.assertEqual(ws["path"], "/fixture?ed=2048")
+        ws["path"] = "/fixture"
+        self.assertEqual(result, source)
+        self.assertEqual(source, fixture())
+
+    def test_early_data_is_limited_to_interactive_port(self):
+        source = fixture()
+        del source["routing"]
+        ordinary = ws_mux.interactive(source, 1081)
+        candidate = ws_mux.interactive(source, 1081, early=True)
+        default, short = candidate["outbounds"]
+        self.assertEqual(default, source["outbounds"][0])
+        self.assertEqual(short["mux"]["concurrency"], 1)
+        ws = short["streamSettings"]["wsSettings"]
+        self.assertEqual(ws["path"], "/fixture?ed=2048")
+        ws["path"] = "/fixture"
+        self.assertEqual(candidate, ordinary)
+
+    def test_early_data_refuses_complex_paths_and_header_conflicts(self):
+        for path in (
+            None, "", "fixture", "//host", "/a//b", "/a/../b", "/a b",
+            "/a?x=y", "/a?ed=1", "/a%2fb", "/a#x", "/a\n",
+        ):
+            data = fixture()
+            data["outbounds"][0]["streamSettings"]["wsSettings"]["path"] = path
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                ws_mux.early_data(data)
+        data = fixture()
+        stream = data["outbounds"][0]["streamSettings"]
+        stream["wsSettings"]["headers"] = {"SEC-websocket-Protocol": "fixture"}
+        with self.assertRaises(ValueError):
+            ws_mux.early_data(data)
+        del stream["wsSettings"]["headers"]
+        stream["tlsSettings"]["allowInsecure"] = True
+        with self.assertRaises(ValueError):
+            ws_mux.early_data(data)
+
+    def test_early_data_cli_is_explicit(self):
+        with tempfile.TemporaryDirectory() as root:
+            source, dest = Path(root) / "source.json", Path(root) / "client.json"
+            source.write_text(json.dumps(fixture()))
+            command = [
+                sys.executable, str(CLIENT / "ws_mux.py"), str(source),
+                str(dest), "--early-data",
+            ]
+            conflict = subprocess.run(command + ["--concurrency", "1"], capture_output=True)
+            self.assertNotEqual(conflict.returncode, 0)
+            self.assertFalse(dest.exists())
+            subprocess.run(command, check=True)
+            self.assertEqual(json.loads(dest.read_text()), ws_mux.early_data(fixture()))
+            self.assertEqual(dest.stat().st_mode & 0o777, 0o600)
