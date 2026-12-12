@@ -211,3 +211,43 @@ class EvidenceTests(unittest.TestCase):
         rows[1]["samples"][1].update(ok=False)
         with self.assertRaises(ValueError):
             check_delayed(delayed_pairs(rows), True)
+
+    def test_backup_compares_matched_recovery_and_cold_reply(self):
+        from check_backup import pairs, gate
+
+        rows = []
+        for early in (False, True, True, False, False, True):
+            row = self.trial("passive")
+            row.update(early=early, carriers=[1 if early else 2]*4, cooldown_ms=31875,
+                       adaptive=True, secondary="reuse", frequency=4, replaced=True,
+                       warm=[dict(seq=1000+i, hy2=True, ok=True, lag_ms=0, ms=140)
+                             for i in range(24)])
+            row["samples"][0].update(ok=False, ms=2000)
+            for sample in row["samples"][1:130]:
+                sample.update(hy2=False)
+            row["samples"][1].update(ms=225 if early else 265)
+            rows.append(row)
+        result = pairs(rows)
+        self.assertEqual(result[0]["early"]["first_reply_ms"], 475)
+        gate(result)
+        for change in (dict(carriers=[0]*4), dict(early=False), dict(edge_loss="0.25%")):
+            with self.assertRaises(ValueError):
+                pairs(rows[:-1] + [dict(rows[-1], **change)])
+        rows[-1]["samples"][1].update(ms=260)
+        with self.assertRaises(ValueError):
+            gate(pairs(rows))
+        rows[-1]["samples"][1].update(ok=False)
+        with self.assertRaises(ValueError):
+            pairs(rows)
+
+    def test_carrier_identity_changes_are_not_latency_thresholds(self):
+        from check_backup import rollover
+
+        row = dict(frequency=4, early=True, mux=1, edge_loss="0%", throttles=0,
+                   samples=[dict(seq=n, ms=140, lag_ms=0, carriers=[1 if n < 15 else 2])
+                            for n in range(1, 391)])
+        row["samples"][8]["ms"] = 310
+        self.assertEqual([t["seq"] for t in rollover(row)["new_carriers"]], [1, 15])
+        row["samples"][3]["carriers"] = []
+        with self.assertRaises(ValueError):
+            rollover(row)

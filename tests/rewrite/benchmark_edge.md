@@ -753,3 +753,49 @@ more than two additional resting client FDs between first and last
 blocks in the candidate. These guardrails describe this workload only.
 An intentionally destroyed server has no surviving sentinel requirement.
 Do not pool the fixed-cooldown and mixed experiments.
+
+## First requests after an active peer replacement
+
+```sh
+set -e
+for mode in backup-cold backup-busy backup-weak
+do
+    python3 tests/rewrite/run_edge_remote.py lab-host "$mode" > "$mode.jsonl"
+    python3 tests/rewrite/check_backup.py --gate "$mode.jsonl"
+done
+```
+
+Run three AB, BA, AB pairs per mode with a new namespace and processes
+for every arm. Use adaptive Hysteria2 selection, one live stream per
+WebSocket carrier and a 31.875 s cooldown in both arms. Only B sends
+early data in the WebSocket upgrade over verified fixture TLS. Use
+synthetic data and a trusted terminator with request logging disabled.
+The 40 s schedule offers 4/s, 10/s in busy mode, or 4/s with 0.25%
+random loss in each access direction in weak mode.
+
+Count established server-side TCP connections to the isolated loopback
+WebSocket frontend at 2, 5, 20 and 30 s. These snapshots do not count
+every connection ever opened. Report the first three fallback durations
+in dispatch order, percentiles over all successful fallback exchanges,
+and the same percentiles excluding the first three. Measure first reply
+from the start of the schedule, including the wait for a new request.
+The gate requires equal first fallback sequence and fallback count,
+no failed fallback, no additional failures, successful final primary
+second, at least 20 ms improvement on both the first fallback operation
+and first successful reply, and at most 5% higher warm P95 in each pair.
+Do not infer an improvement in P99 from the cold gate.
+
+For an independent control with no peer loss, send 390 sequential
+verified exchanges on the early-data interactive port at 3/s and 4/s.
+After each echo assign local ordinal IDs to established TCP sockets
+observed at the loopback TLS listener. Only the ordinals leave the
+namespace. This measures socket turnover separately from reply latency.
+
+```sh
+set -e
+for mode in rollover-3 rollover-4
+do
+    python3 tests/rewrite/run_edge_remote.py lab-host "$mode" > "$mode.jsonl"
+    python3 tests/rewrite/check_backup.py --rollover "$mode.jsonl"
+done
+```

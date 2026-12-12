@@ -19,6 +19,8 @@ h2_pair=0
 h2_single=0
 h2_split=0
 h2_bound=0
+rollover=0
+backup=0
 delay=off
 cycles=1
 breaker=off
@@ -44,7 +46,8 @@ run_case() {
             --setenv="BENCH_SOAK_SECONDS=$soak" --setenv="BENCH_MIHOMO=$mihomo" \
             --setenv="BENCH_FAST=$fast" --setenv="BENCH_FAST_CLIENT=$fast_client" \
             --setenv="BENCH_PARENT_NET=$(readlink /proc/self/ns/net)" \
-            --setenv="BENCH_DELAY=$delay" --setenv="BENCH_CYCLES=$cycles" --setenv="BENCH_SECONDARY=$secondary" --setenv="BENCH_LEARN=$learn" --setenv="BENCH_FREQ=$frequency" \
+            --setenv="BENCH_ROLLOVER=$rollover" \
+            --setenv="BENCH_BACKUP=$backup" --setenv="BENCH_DELAY=$delay" --setenv="BENCH_CYCLES=$cycles" --setenv="BENCH_SECONDARY=$secondary" --setenv="BENCH_LEARN=$learn" --setenv="BENCH_FREQ=$frequency" \
             --setenv="BENCH_BREAKER=$breaker" --setenv="BENCH_REPLACE_PEER=$replace_peer" --setenv="BENCH_QUIC_IDLE=$quic_idle" \
             --setenv="BENCH_DUAL=$dual" --setenv="BENCH_LARGE=$large" --setenv="BENCH_HYBRID=$hybrid" \
             --setenv="BENCH_H2_SINGLE=$h2_single" --setenv="BENCH_H2_SPLIT=$h2_split" \
@@ -89,6 +92,31 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
+    rollover-3|rollover-4)
+        mixed=1
+        exit_edge=1
+        burst=1
+        rollover=${1##*-}
+        run_case 4 websocket 1 0% 0 1 ;;
+    backup-cold|backup-busy|backup-weak)
+        mixed=1
+        exit_edge=1
+        burst=1
+        dual=hy2
+        quic_idle=default
+        learn=1
+        breaker=passive
+        secondary=reuse
+        replace_peer=1
+        backup=1
+        loss=0%
+        case "$1" in
+            backup-busy) frequency=10 ;;
+            backup-weak) loss=0.25% ;;
+        esac
+        for early in 0 1 1 0 0 1; do
+            run_case 4 websocket 0 "$loss" 0 "$early"
+        done ;;
     delayed-origin|delayed-fault)
         mixed=1
         exit_edge=1

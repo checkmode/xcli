@@ -270,6 +270,8 @@ class EdgeModes(unittest.TestCase):
                 "h2-bound", "h2-bound-weak",
                 "hybrid", "hybrid-weak", "hybrid-soak", "hybrid-fault",
                 "dual-fast", "dual-fast-recover",
+                "rollover-3", "rollover-4",
+                "backup-cold", "backup-busy", "backup-weak",
                 "delayed-origin", "delayed-fault", "mixed-recovery-plain", "mixed-recovery-reuse",
                 "secondary-reuse", "secondary-busy", "recovery-plain", "recovery-reuse",
                 "breaker-loss", "breaker-clean", "breaker-weak", "adaptive-loss",
@@ -284,6 +286,26 @@ class EdgeModes(unittest.TestCase):
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
+                    if mode.startswith("rollover-"):
+                        row, = rows
+                        self.assertEqual(row["ROLLOVER"], mode[-1])
+                        self.assertEqual(row["WS_MUX"], "1")
+                        self.assertEqual(row["EARLY"], "1")
+                        self.assertEqual(row["DUAL"], "off")
+                        self.assertEqual(row["EXIT_EDGE"], "1")
+                        continue
+                    self.assertTrue(all(row["ROLLOVER"] == "0" for row in rows))
+                    if mode.startswith("backup-"):
+                        for row, arm in zip(rows, "011001", strict=True):
+                            self.assertEqual(row["EARLY"], arm)
+                            self.assertEqual(row["BACKUP"], "1")
+                            self.assertEqual(row["CYCLES"], "1")
+                            self.assertEqual(row["SECONDARY"], "reuse")
+                            self.assertEqual(row["REPLACE_PEER"], "1")
+                            self.assertEqual(row["FREQ"], "10" if mode == "backup-busy" else "4")
+                            self.assertEqual(row["LOSS"], "0.25%" if mode == "backup-weak" else "0%")
+                        continue
+                    self.assertTrue(all(row["BACKUP"] == "0" for row in rows))
                     if mode.startswith(("recovery-", "mixed-recovery-")):
                         row, = rows
                         self.assertEqual(row["SECONDARY"], mode.split("-")[-1])

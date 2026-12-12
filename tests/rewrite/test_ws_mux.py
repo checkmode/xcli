@@ -222,6 +222,24 @@ class MuxClient(unittest.TestCase):
         with self.assertRaises(ValueError):
             ws_mux.early_data(data)
 
+    def test_idle_backup_is_explicit_and_single_stream(self):
+        src = fixture()
+        self.assertEqual(ws_mux.idle_reuse(src), ws_mux.enable(src, 1))
+        expected = ws_mux.enable(ws_mux.early_data(src), 1)
+        self.assertEqual(ws_mux.idle_reuse(src, early=True), expected)
+        self.assertEqual(src, fixture())
+        with tempfile.TemporaryDirectory() as root:
+            source, dest = Path(root) / "source.json", Path(root) / "client.json"
+            source.write_text(json.dumps(src))
+            command = [sys.executable, str(CLIENT / "ws_mux.py"), str(source), str(dest),
+                       "--idle-reuse", "--early-data"]
+            for flags in (["--interactive-port", "1081"], ["--concurrency", "2"]):
+                self.assertNotEqual(subprocess.run(command + flags, capture_output=True).returncode, 0)
+                self.assertFalse(dest.exists())
+            subprocess.run(command, check=True)
+            self.assertEqual(json.loads(dest.read_text()), expected)
+            self.assertEqual(dest.stat().st_mode & 0o777, 0o600)
+
     def test_early_data_cli_is_explicit(self):
         with tempfile.TemporaryDirectory() as root:
             source, dest = Path(root) / "source.json", Path(root) / "client.json"

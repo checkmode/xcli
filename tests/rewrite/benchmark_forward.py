@@ -139,6 +139,15 @@ FREQ = int(os.getenv("BENCH_FREQ", "4"))
 SECONDARY = os.getenv("BENCH_SECONDARY", "off")
 CYCLES = int(os.getenv("BENCH_CYCLES", "1"))
 DELAY = os.getenv("BENCH_DELAY", "off")
+BACKUP = os.getenv("BENCH_BACKUP") == "1"
+ROLLOVER = int(os.getenv("BENCH_ROLLOVER", "0"))
+if ROLLOVER and (
+    ROLLOVER not in (3, 4) or not BURST or MUX != 1 or not EARLY
+    or not EXIT_EDGE or DUAL != "off" or GATE or FAST != "off"
+):
+    raise ValueError("rollover needs the split early idle-reuse profile")
+if BACKUP and (SECONDARY != "reuse" or DELAY != "off" or CYCLES != 1 or not REPLACE_PEER):
+    raise ValueError("cold backup requires one adaptive reuse replacement")
 if DELAY == "mixed" and CYCLES != 45:
     raise ValueError("mixed recovery requires 45 windows")
 if DELAY not in ("off", "mixed") and (
@@ -169,7 +178,7 @@ if DUAL != "off" and FAST != "off" and not (FAST == "exit" and QUIC_IDLE == "def
 if DUAL != "off" and (
     DUAL not in ("ws", "hy2") or MUX != int(DUAL == "ws") or not MIXED
     or LAYER != "websocket" or not EXIT_EDGE or HTTP_EXIT
-    or EARLY or MIHOMO or GATE or H2_PAIR or COMBINED or RATE != 60
+    or (EARLY and not BACKUP) or MIHOMO or GATE or H2_PAIR or COMBINED or RATE != 60
     or PARALLEL != 4 or not (BURST or PACED == 60)
 ):
     raise ValueError("dual comparison needs a matched fixed-exit profile")
@@ -419,6 +428,39 @@ def check_fixture_child(core):
         raise RuntimeError("missing temporary server child")
 
 
+def fixture_carriers():
+    """Established server-side sockets for the isolated WS listener only."""
+    entries = Path("/proc/net/tcp").read_text().splitlines()[1:]
+    return {fields[9] for fields in map(str.split, entries)
+            if fields[1] == f"0100007F:{19443:04X}" and fields[3] == "01"}
+
+
+def measure_rollover(core, connect):
+    check_fixture_child(core)
+    before = throttles()
+    ids = {}
+    samples = []
+    origin = time.monotonic()
+    for i in range(390):
+        scheduled = origin + i/ROLLOVER
+        time.sleep(max(0, scheduled-time.monotonic()))
+        payload = (i+1).to_bytes(8, "big")
+        start = time.monotonic()
+        with connect() as sock:
+            sock.settimeout(2)
+            sock.sendall(b"e"+payload)
+            if receive(sock, len(payload)) != payload:
+                raise RuntimeError("incorrect rollover response")
+            duration = time.monotonic()-start
+        live = fixture_carriers()
+        samples.append(dict(seq=i+1, lag_ms=round((start-scheduled)*1000, 3),
+                            ms=round(duration*1000, 3),
+                            carriers=sorted(ids.setdefault(k, len(ids)+1) for k in live)))
+    print(json.dumps(dict(frequency=ROLLOVER, early=EARLY, mux=MUX, samples=samples,
+                          throttles=throttles()-before, edge_loss=os.environ["BENCH_LOSS"])),
+          flush=True)
+
+
 def measure_breaker(core, env, connect, bulk_connect, client, nginx):
     """Fixed rate of numbered operations, with no application retry."""
     import importlib.util
@@ -430,7 +472,7 @@ def measure_breaker(core, env, connect, bulk_connect, client, nginx):
     spec.loader.exec_module(module)
     policy = module.TransportBreaker(
         adaptive=LEARN, late_window=1 if DELAY in ("grace", "mixed") else 0,
-        cooldown=31.875 if DELAY == "mixed" else 32,
+        cooldown=31.875 if DELAY == "mixed" or BACKUP else 32,
     ) if BREAKER == "passive" else None
 
     def request(seq, scheduled, slow=False):
@@ -472,6 +514,7 @@ def measure_breaker(core, env, connect, bulk_connect, client, nginx):
             slow_origin = cycle % 3 == 1 if DELAY == "mixed" else DELAY != "off" and not replaced
             check_fixture_child(core)
             snapshots = []
+            carriers = []
 
             def snapshot():
                 if CYCLES > 1:
@@ -497,6 +540,8 @@ def measure_breaker(core, env, connect, bulk_connect, client, nginx):
                     scheduled = start + index / FREQ
                     time.sleep(max(0, scheduled - time.monotonic()))
                     tasks.append(pool.submit(request, index + 1, scheduled, slow_origin and index == 0))
+                    if BACKUP and index in (2*FREQ, 5*FREQ, 20*FREQ, 30*FREQ):
+                        carriers.append(len(fixture_carriers()))
                     if index % (5 * FREQ) == 0:
                         snapshot()
                 samples = [task.result() for task in tasks]
@@ -513,6 +558,8 @@ def measure_breaker(core, env, connect, bulk_connect, client, nginx):
                     time.sleep(max(0, start + 40 - time.monotonic()))
                     snapshot()
             extra = dict(cycle=cycle, snapshots=snapshots) if CYCLES > 1 else {}
+            if BACKUP:
+                extra.update(early=EARLY, carriers=carriers, cooldown_ms=31875)
             if DELAY != "off":
                 extra.update(delay=DELAY, origin_delay_ms=600 if slow_origin else 0, sentinel=sentinel)
             if DELAY == "mixed":
@@ -1302,7 +1349,7 @@ def run():
                     streamSettings=probe_stream, tag="probe-in",
                 ))
             elif SECONDARY == "reuse":
-                client = ws_mux.enable(client, 1)
+                client = ws_mux.idle_reuse(client, early=EARLY)
             elif MUX and MIXED:
                 client = ws_mux.interactive(client, interactive_ports[0], early=EARLY)
             elif MUX:
@@ -1588,6 +1635,9 @@ http {{
                     def bulk_connect():
                         return socket.create_connection((HOST, local), timeout=10)
 
+                    if ROLLOVER:
+                        measure_rollover(core, connect)
+                        continue
                     if BREAKER != "off":
                         measure_breaker(core, env, connect, bulk_connect, client_proc, nginx)
                         continue

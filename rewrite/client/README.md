@@ -83,6 +83,26 @@ and test an actual short request through the complete trusted path.
 Return to the original file or regenerate without the early-data option
 to roll back. No server settings or subscription defaults are changed.
 
+### Dedicated WebSocket fallback port
+
+When a dedicated client file already contains only the authorized
+WebSocket backup, enable both optimizations on its existing port with
+
+```sh
+python3 rewrite/client/ws_mux.py backup.json backup-candidate.json --idle-reuse --early-data
+xray run -test -config backup-candidate.json
+```
+
+This applies to all TCP traffic in that file. Use a dedicated short
+request workload. The helper retains the existing inbound, user, TLS
+verification and route. It neither creates a Hysteria2 path nor chooses
+between transports. Idle reuse alone is equivalent to concurrency one.
+Early data still requires explicit opt-in and the trusted, header-safe
+path described above. For an unknown intermediary omit --early-data.
+Keep the original client file for rollback. The
+[paired benchmark](../../tests/rewrite/benchmark_edge.md#first-requests-after-an-active-peer-replacement)
+measures the initial cost separately from steady-state latency.
+
 ## Mihomo fixed exits
 
 The Rust panel accepts the optional boolean `clash_fixed_ws_early_data`

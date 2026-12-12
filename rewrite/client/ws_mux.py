@@ -68,9 +68,14 @@ def early_data(config):
     return result
 
 
+def idle_reuse(config, *, early=False):
+    """Dedicated backup, one live stream per carrier, optional early data."""
+    return enable(early_data(config) if early else config, 1)
+
+
 def interactive(config, port, *, early=False):
     """Keep the default path intact and opt a second loopback port into reuse."""
-    candidate = enable(early_data(config) if early else config, 1)
+    candidate = idle_reuse(config, early=early)
     inbound = candidate["inbounds"][0]
     outbound = candidate["outbounds"][0]
     if (
@@ -152,7 +157,7 @@ def main():
         "--early-data",
         action="store_true",
         help="place initial bytes in the TLS WebSocket upgrade header, without Mux "
-        "unless --interactive-port is specified. Only use with trusted proxies "
+        "unless --interactive-port or --idle-reuse is specified. Only use with trusted proxies "
         "that exclude this header from logs",
     )
     parser.add_argument(
@@ -161,6 +166,10 @@ def main():
         "port. Requires --interactive-port and a matching server route",
     )
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--idle-reuse", action="store_true",
+        help="reuse idle carriers on this dedicated port, one active stream per carrier",
+    )
     mode.add_argument(
         "--interactive-port",
         type=int,
@@ -183,6 +192,8 @@ def main():
             result = hybrid(source, args.interactive_port, args.bulk_xhttp_path)
         elif args.interactive_port is not None:
             result = interactive(source, args.interactive_port, early=args.early_data)
+        elif args.idle_reuse:
+            result = idle_reuse(source, early=args.early_data)
         elif args.early_data:
             result = early_data(source)
         else:
