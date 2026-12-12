@@ -164,10 +164,11 @@ if ROLLOVER and (
     or not EXIT_EDGE or DUAL != "off" or GATE or FAST != "off"
 ):
     raise ValueError("rollover needs the split early idle-reuse profile")
+RTO_LOAD = RTO in ("mixed", "paired")
 if RTO != "off" and (
-    RTO not in ("up", "down") or FLOOR not in (0, 60000) or ROLLOVER != 4
+    RTO not in ("up", "down", "mixed", "paired") or FLOOR not in (0, 60000) or ROLLOVER != 4
     or not MIXED or NATIVE or MIHOMO or LAYER != "websocket"
-    or os.getenv("BENCH_LOSS") != "3%" or os.getenv("BENCH_SEED") not in ("17", "43", "77")
+    or os.getenv("BENCH_LOSS") != ("1%" if RTO_LOAD else "3%") or os.getenv("BENCH_SEED") not in ("17", "43", "77")
 ):
     raise ValueError("unexpected directional TCP profile")
 JITTER = os.getenv("BENCH_JITTER", "off")
@@ -541,6 +542,10 @@ def measure_crossload(core, connect, bulk_connect, processes):
 
     before = throttles()
     short, transfers, beats, resources = [], [], [], []
+    count = 120 if RTO_LOAD else REQUESTS
+    timers = []
+    if RTO_LOAD:
+        initial = tcp_events()
     with ThreadPoolExecutor(max_workers=8) as pool, bulk_connect() as live:
         live.settimeout(4)
         live.sendall(b"einit")
@@ -556,10 +561,12 @@ def measure_crossload(core, connect, bulk_connect, processes):
             return round((time.monotonic()-stamp)*1000, 3)
 
         origin = time.monotonic()
-        for i in range(REQUESTS):
+        for i in range(count):
             scheduled = origin + i/ROLLOVER
             time.sleep(max(0, scheduled-time.monotonic()))
             short.append(pool.submit(exchange, i+1, scheduled, b"e"))
+            if RTO_LOAD and i % 20 == 16:
+                timers.append(socket_timers())
             if i % 20 == 0:
                 op = b"u" if i % 40 else b"d"
                 transfers.append(pool.submit(exchange, i+1, scheduled, op))
@@ -571,10 +578,16 @@ def measure_crossload(core, connect, bulk_connect, processes):
         samples = [task.result() for task in short]
         bulk = [task.result() for task in transfers]
         heartbeat_ms = [task.result() for task in beats]
-        time.sleep(max(0, origin + REQUESTS/ROLLOVER - time.monotonic()))
+        time.sleep(max(0, origin + count/ROLLOVER - time.monotonic()))
         resources.append(counters(processes))
+    if RTO_LOAD:
+        extra = dict(profile=RTO, floor_us=FLOOR, seed=int(os.environ["BENCH_SEED"]),
+                     hz=os.sysconf("SC_CLK_TCK"), timers=timers,
+                     events={k: v-initial[k] for k,v in tcp_events().items()})
+    else:
+        extra = dict(budget=NATIVE, digest=os.environ["BENCH_NATIVE_DIGEST"])
     print(json.dumps(dict(
-        budget=NATIVE, digest=os.environ["BENCH_NATIVE_DIGEST"], resources=resources,
+        **extra, resources=resources,
         elapsed=round(time.monotonic()-origin, 3), frequency=ROLLOVER, early=EARLY, mux=MUX,
         samples=samples, bulk=bulk, bytes_per_transfer=len(BLOCKS), heartbeat_ms=heartbeat_ms,
         throttles=throttles()-before, edge_loss=os.environ["BENCH_LOSS"],
@@ -607,7 +620,7 @@ def socket_timers():
 
 @contextlib.contextmanager
 def frontend(cmd):
-    if RTO != "down":
+    if RTO not in ("down", "paired"):
         with process(cmd) as child:
             yield child
         return
@@ -1586,7 +1599,7 @@ def run():
             elif MUX and MIXED:
                 client = ws_mux.interactive(
                     client, interactive_ports[0], early=EARLY,
-                    linux_rto=RTO == "up" and FLOOR == 60000,
+                    linux_rto=RTO in ("up", "mixed", "paired") and FLOOR == 60000,
                 )
             elif MUX:
                 client = ws_mux.enable(client, MUX)
@@ -1883,7 +1896,7 @@ http {{
                         processes = dict(client=client_proc, core=core, nginx=nginx)
                         if AGED:
                             measure_idle(connect, processes)
-                        elif CROSSLOAD:
+                        elif CROSSLOAD or RTO_LOAD:
                             measure_crossload(core, connect, bulk_connect, processes)
                         else:
                             measure_rollover(core, connect, processes)

@@ -274,7 +274,7 @@ class EdgeModes(unittest.TestCase):
                 "native-soak-128", "native-soak-1024",
                 "double-loss", "double-healthy", "double-weak", "double-backup",
                 "jitter-loss", "jitter-healthy", "jitter-weak", "jitter-backup",
-                "rollover-3", "rollover-4", "rto-up", "rto-down",
+                "rollover-3", "rollover-4", "rto-up", "rto-down", "rto-mixed", "rto-paired",
                 "backup-cold", "backup-busy", "backup-weak",
                 "delayed-origin", "delayed-fault", "mixed-recovery-plain", "mixed-recovery-reuse",
                 "secondary-reuse", "secondary-busy", "recovery-plain", "recovery-reuse",
@@ -326,7 +326,7 @@ class EdgeModes(unittest.TestCase):
                             self.assertEqual(row["RTO"], mode[4:])
                             self.assertEqual(row["FLOOR"], str(int(arm)*60000))
                             self.assertEqual(row["SEED"], str(seed))
-                            self.assertEqual(row["LOSS"], "3%")
+                            self.assertEqual(row["LOSS"], "1%" if mode in ("rto-mixed", "rto-paired") else "3%")
                             for key in ("EARLY", "EXIT_EDGE", "MIXED", "WS_MUX"):
                                 self.assertEqual(row[key], "1")
                         continue

@@ -923,3 +923,27 @@ Kernel event deltas cover the entire private namespace from the previous
 response to this response, including the idle gap. They cannot identify
 which exact packet triggered a loss probe. The seed fixes the random
 sequence, not application packetization or the number of drops.
+
+### Bidirectional mixed-load TCP timers
+
+Use the directional prerequisites above plus the pfifo qdisc. The
+`mixed` trial changes only the interactive Xray client dialer. The
+`paired` trial additionally changes the private Nginx listener, including
+bulk and heartbeat connections. Each has its own unchanged control.
+Both access directions get separate 20 ms ±10 ms netem queues with 1%
+loss and FIFO children. The exit stays at a constant 10 ms each way.
+
+```sh
+for mode in mixed paired; do
+    sh tests/rewrite/benchmark_edge.sh "rto-$mode" > "$mode.jsonl" || exit 1
+    python3 tests/rewrite/check_rto_load.py "$mode" "$mode.jsonl" || exit 1
+done
+```
+
+Each arm runs 30 seconds at four independently scheduled echo requests
+per second including cold start. The original client port carries a
+persistent 1 Hz heartbeat and alternating 1 MiB downloads and uploads
+every five seconds. Bulk rates divide verified payload bits by summed
+individual transfer time including setup, excluding idle time. The
+checker verifies counts, timers and ordering. A valid file can still
+show a performance regression. Compare individual pairs before pooling.

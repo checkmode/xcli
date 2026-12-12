@@ -277,3 +277,9 @@ The original port and downstream server are unchanged. Revert by using
 the original profile. No subscription or mobile client changes are needed.
 See the [directional trials](../../tests/rewrite/forwarding-rto-20261213.md)
 for measured conditions and limitations.
+
+The [mixed-load follow-up](../../tests/rewrite/forwarding-load-20261213.md)
+found little pooled client-only P99 improvement under bidirectional
+loss and jitter. Bulk rates and heartbeat tails varied considerably.
+Do not enable the flag for general use on the strength of the
+single-direction results.
