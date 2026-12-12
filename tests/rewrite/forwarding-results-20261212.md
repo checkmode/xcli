@@ -424,3 +424,86 @@ and after the experiments. No live provider capability was inferred.
 Keep the option per tag and off by default. Revert by discarding the
 candidate and retaining the original configuration. Client, subscription,
 DNS and server deployment defaults remain unchanged.
+
+## Direct cumulative A/B and HTTP/2 experiments, 2026-12-13
+
+See [matched reproduction steps](benchmark_edge.md#matched-combined-and-http2-experiments-2026-12-13).
+This is an isolated, shaped loopback experiment on the same Linux host.
+Separate cases sometimes ran concurrently in independent network namespaces,
+so CPU and memory figures are indicative. No CPU throttles were recorded.
+Each row below gives the median of three trial results. Each trial used
+fresh processes, a 40 ms access RTT and a further 20 ms to authenticated
+SOCKS. Throughput includes setup for 4 MiB bursts. Peak memory is the
+sum of three process high-water marks, which can occur at different times.
+With 96 probes per regular trial, nearest-rank P99 is the maximum.
+Weak-link loss is random and individual P99s vary substantially.
+
+### Original client versus split WebSocket plus exit Fast Open
+
+| Workload | Mixed P50 / P95 / P99 ms | Down / up Mbps | CPU s | Peak sum MiB | Cold ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4+4 original | 264.7 / 265.9 / 266.3 | 66.6 / 79.3 | 1.26 | 95.5 | 266.3 |
+| 4+4 combined | 122.0 / 122.9 / 123.2 | 69.4 / 79.4 | 1.08 | 87.1 | 267.4 |
+| 16+16 original | 266.6 / 270.1 / 272.5 | 77.8 / 95.1 | 2.67 | 113.9 | 267.2 |
+| 16+16 combined | 122.7 / 124.7 / 125.9 | 82.0 / 96.5 | 2.14 | 103.8 | 266.6 |
+| Weak original | 264.4 / 266.2 / 594.6 | 62.5 / 72.4 | 1.25 | 95.1 | 266.6 |
+| Weak combined | 121.8 / 122.8 / 123.8 | 64.5 / 72.7 | 1.14 | 87.4 | 266.9 |
+
+Mixed P95 fell by 53.84%, 53.63%, 53.91% at 4+4, by 53.68%, 53.75%,
+53.99% at 16+16, and by 54.24%, 53.97%, 53.65% with 0.25% access loss
+each way. All nine comparisons passed the kernel negotiation count checks.
+The weak candidate still had one 381 ms tail sample. The first exchange
+did not improve. The two-port client requires explicit workload selection,
+and the exit must accept Fast Open. Production support remains unverified.
+At 60 ms of imposed RTT even a one-round-trip echo has a floor around
+60 ms, so a 100-fold reduction from 266 ms to 2.66 ms is impossible for
+this operation at fixed distance.
+
+### XHTTP stream-one over TLS and HTTP/2
+
+The unpaced preread experiment increased median upload Mbps from
+45.52 to 107.48, 47.00 to 109.13 and 47.28 to 104.12 across pairs.
+Only Nginx request preread changed from 64 to 256 KiB. More buffer
+capacity per active request needs a separate concurrency budget.
+Download varied in both directions. The following paced tests use 256 KiB
+and compare against fresh one-port WebSocket controls without Fast Open.
+
+| Policy | Mixed P50 / P95 / P99 ms | Down / up Mbps | CPU s | Peak sum MiB | Cold ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Shared control | 264.4 / 266.5 / 267.6 | 66.6 / 79.3 | 1.23 | 95.7 | 266.6 |
+| Shared | 142.7 / 172.8 / 237.5 | 125.8 / 123.9 | 1.23 | 104.2 | 226.5 |
+| Shared weak control | 264.4 / 265.7 / 316.5 | 62.1 / 72.1 | 1.27 | 94.6 | 266.5 |
+| Shared weak | 142.7 / 223.1 / 454.4 | 112.9 / 92.6 | 1.25 | 103.5 | 226.5 |
+| Single control | 264.3 / 265.5 / 266.2 | 66.7 / 79.3 | 1.19 | 95.5 | 266.8 |
+| Single | 142.6 / 143.7 / 143.8 | 66.8 / 59.3 | 1.95 | 113.7 | 226.7 |
+| Single weak control | 264.4 / 265.7 / 548.2 | 61.5 / 73.2 | 1.22 | 95.0 | 266.3 |
+| Single weak | 142.6 / 143.3 / 144.2 | 66.9 / 61.7 | 1.76 | 111.8 | 226.2 |
+| Split control | 264.6 / 265.6 / 266.5 | 66.6 / 79.3 | 1.20 | 96.0 | 267.1 |
+| Split | 142.4 / 143.3 / 143.7 | 125.5 / 107.6 | 1.24 | 113.1 | 226.8 |
+| Split weak control | 264.7 / 265.9 / 630.6 | 61.5 / 72.5 | 1.22 | 95.4 | 266.3 |
+| Split weak | 142.5 / 143.6 / 432.0 | 115.8 / 101.9 | 1.23 | 114.0 | 226.2 |
+
+Shared H2 achieved 1.85–1.89x normal download but weak P95 regressed
+4.15% in one pair. Single-stream H2 reduced normal upload by about 25%
+in all three comparisons and used more CPU. Splitting probes onto their
+own single-stream pool while retaining a shared bulk pool reduced normal
+P95 by 46.09%, 46.02%, 45.97% and weak P95 by 45.66%, 46.16%, 46.00%.
+Download ratios were 1.883, 1.893, 1.879 and 1.921, 1.875, 1.837
+respectively. Weak split P99 reached 434 ms, including one pair where
+the control was faster at P99. The probe pool gets the 100 setup
+connections before the mixed phase. Bulk starts with its own cold pool.
+
+Cutting one TLS carrier interrupted one of four WebSocket streams, one
+or two of four shared H2 streams in two trials, and one of four single
+H2 streams. In separate split trials with two probes and four bulk streams,
+cutting the first carrier of either pool interrupted one stream each time.
+All streams in the other pool survived. All fault trials verified ten
+new exchanges. Shared bulk connections can still lose multiple streams.
+
+Keep split H2 in the lab. Peak sums rose by 17–19 MiB, the setup requires
+explicit workload selection and the results cover short bursts only.
+Before adoption, bound the pool and preread memory, then repeat long
+paired soaks and verify real client support. Earlier WebSocket soaks do
+not establish H2 stability. No production configuration changed. The
+benchmark code is in local commit `452cd5c`. Return to the ordinary
+WebSocket fixture by using the baseline runner mode.
