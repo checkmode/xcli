@@ -124,3 +124,56 @@ the identity, TLS verification settings and socket options. It requires
 a plain WebSocket path, no extra WebSocket headers and no existing routing
 policy. The client file contains private account data. Keep it local.
 Restore the original profile to return both workloads to WebSocket.
+
+## Passive transport selection for short operations
+
+[TransportBreaker](transport_breaker.py) is an experimental in-process
+Python policy for a caller that already owns two authorized transports
+to the same fixed exit. It runs no server and makes no connections on
+its own. The [fixture](../../tests/rewrite/benchmark_forward.py) uses
+Hysteria2 as primary and WebSocket as secondary. Existing subscriptions,
+Clash, Shadowrocket and Xray binaries do not invoke this Python policy.
+
+Use a separate instance per account, exit and workload class. Check
+both routes' permissions and fixed-exit mapping before use. Rebuild the
+instance when those mappings change. Never substitute a direct path.
+Only use for short operations whose response deadline and completion
+the caller understands. File transfers, streams and slow application
+responses can look like a stall. A failure after writing may mean that
+the remote side already processed the operation.
+
+```python
+from transport_breaker import TransportBreaker
+
+policy = TransportBreaker(adaptive=True)
+
+def request_once(operation, primary, secondary):
+    ticket = policy.begin()
+    transport = primary if ticket is not None else secondary
+    ok = False
+    try:
+        reply = transport.exchange_verified(operation, timeout=2)
+        ok = True
+        return reply
+    finally:
+        policy.finish(ticket, success=ok)
+```
+
+The example assumes an application-provided exchange function that raises
+on transport failure. Valid application error responses also prove that
+the transport works. Do not feed local validation errors into this policy.
+Bound application concurrency and always finish in a finally block.
+The policy retains one ticket per outstanding primary operation, stores
+up to 32 recent timings, and ignores late results from a prior generation.
+A secondary failure propagates to the caller. No request is replayed.
+
+The default hard stall is 450 ms. The optional adaptive threshold uses
+1.5 times the recent primary P95 after eight successes, with a 50 ms
+floor capped by the hard threshold. While a reply is overdue, new work
+can use the secondary. A success before the hard trip allows immediate
+return. A hard trip also occurs on an uncontradicted transport failure.
+After a 32 s cooldown only one new operation tests the primary. Other
+operations continue on the secondary until the test succeeds. All
+decisions are made on application activity. There are no timer threads
+or synthetic probes. To roll back, route new operations through the
+original transport and allow outstanding operations to finish.

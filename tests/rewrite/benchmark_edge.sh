@@ -19,6 +19,10 @@ h2_pair=0
 h2_single=0
 h2_split=0
 h2_bound=0
+breaker=off
+learn=0
+secondary=off
+frequency=4
 dual=off
 quic_idle=off
 replace_peer=0
@@ -38,7 +42,8 @@ run_case() {
             --setenv="BENCH_SOAK_SECONDS=$soak" --setenv="BENCH_MIHOMO=$mihomo" \
             --setenv="BENCH_FAST=$fast" --setenv="BENCH_FAST_CLIENT=$fast_client" \
             --setenv="BENCH_PARENT_NET=$(readlink /proc/self/ns/net)" \
-            --setenv="BENCH_REPLACE_PEER=$replace_peer" --setenv="BENCH_QUIC_IDLE=$quic_idle" \
+            --setenv="BENCH_SECONDARY=$secondary" --setenv="BENCH_LEARN=$learn" --setenv="BENCH_FREQ=$frequency" \
+            --setenv="BENCH_BREAKER=$breaker" --setenv="BENCH_REPLACE_PEER=$replace_peer" --setenv="BENCH_QUIC_IDLE=$quic_idle" \
             --setenv="BENCH_DUAL=$dual" --setenv="BENCH_LARGE=$large" --setenv="BENCH_HYBRID=$hybrid" \
             --setenv="BENCH_H2_SINGLE=$h2_single" --setenv="BENCH_H2_SPLIT=$h2_split" \
             --setenv="BENCH_H2_BOUND=$h2_bound" --setenv="BENCH_H2_PAIR=$h2_pair" --setenv="BENCH_CUT_TLS=$cut_tls" \
@@ -82,6 +87,37 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
+    secondary-reuse|secondary-busy)
+        mixed=1
+        exit_edge=1
+        burst=1
+        dual=hy2
+        quic_idle=default
+        learn=1
+        replace_peer=1
+        breaker=passive
+        if [ "$1" = secondary-busy ]; then frequency=10; fi
+        for secondary in plain reuse reuse plain plain reuse; do
+            run_case 4 websocket 0 0% 0
+        done ;;
+    breaker-loss|breaker-clean|breaker-weak|adaptive-loss|adaptive-clean|adaptive-weak|adaptive-busy)
+        mixed=1
+        exit_edge=1
+        burst=1
+        dual=hy2
+        quic_idle=default
+        loss=0%
+        case "$1" in
+            adaptive-*) learn=1 ;;
+        esac
+        case "$1" in
+            breaker-loss|adaptive-loss) replace_peer=1 ;;
+            breaker-weak|adaptive-weak) loss=0.25% ;;
+            adaptive-busy) replace_peer=1; frequency=10 ;;
+        esac
+        for breaker in control passive passive control control passive; do
+            run_case 4 websocket 0 "$loss" 0
+        done ;;
     dual-fast|dual-fast-recover)
         mixed=1
         exit_edge=1

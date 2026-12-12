@@ -604,3 +604,70 @@ python3 tests/rewrite/check_dual.py --recovery dual-fast-recover.jsonl
 python3 tests/rewrite/check_dual.py --recovery dual-recover.jsonl
 python3 tests/rewrite/check_dual.py --recovery dual-short-recover.jsonl
 ```
+
+## Active peer replacement and passive recovery
+
+Run each mode separately on the isolated test host. Each file contains
+three pairs in control/candidate, candidate/control, control/candidate
+order. Use stdout for measurements and stderr for diagnostics.
+
+```sh
+set -e
+for mode in breaker-loss breaker-clean breaker-weak adaptive-loss adaptive-clean adaptive-weak adaptive-busy
+do
+    python3 tests/rewrite/run_edge_remote.py lab-host "$mode" > "$mode.jsonl"
+    python3 tests/rewrite/check_breaker.py --gate "$mode.jsonl"
+done
+```
+
+Both arms expose the same two loopback ports, user, server listeners,
+authenticated fixed exit, 60 Mbps Hysteria2 profile and default QUIC
+timers. The control always selects Hysteria2. The candidate invokes the
+[passive policy](../../rewrite/client/README.md#passive-transport-selection-for-short-operations)
+before each new operation, with WebSocket as the secondary. Adaptive
+trials start both arms with 24 sequential verified primary operations.
+The fixed policy starts without that history. Compare within pairs.
+
+Verify one live primary stream. In loss and busy trials, replace only
+the disposable server child immediately after its reply, retaining the
+client. In clean and weak trials keep the peer alive and verify the same
+stream after the measurement. Weak trials apply 0.25% random packet
+loss per access direction. The other modes have no configured packet
+loss. The target allows 55 seconds of silence on the healthy control
+stream, avoiding the usual ten-second fixture read timeout.
+
+After the new peer's 160 ms startup allowance or a matched wait,
+schedule independent numbered echoes for 40 seconds at four per second,
+or ten per second in busy mode. Each operation has a two-second socket
+read timeout. The local loopback connect has its own timeout. Record the
+outcome, chosen path, dispatch lag and elapsed time even for a failure.
+The benchmark neither retries writes nor migrates an existing stream.
+The active stream to a replaced peer is necessarily lost and excluded
+from new-operation statistics. No request is sent to a real provider.
+
+First reply time is the minimum of scheduled offset plus measured lag
+and successful operation duration. Successful latency percentiles exclude
+failed attempts, so always report failure counts too. The gate requires
+fewer failed operations and earlier first success in each replacement
+pair. Healthy runs must have no errors or secondary selections. All
+candidates must finish the last second successfully on the primary.
+A run can yield valid data while failing the gate. Omit --gate to inspect
+such a run. The gate does not imply a fixed improvement factor.
+
+To isolate secondary connection reuse, keep adaptive selection and peer
+replacement in both arms. Compare ordinary WebSocket with the existing
+single-stream mux profile, permitting reuse after an exchange completes.
+
+```sh
+set -e
+for mode in secondary-reuse secondary-busy
+do
+    python3 tests/rewrite/run_edge_remote.py lab-host "$mode" > "$mode.jsonl"
+    python3 tests/rewrite/check_breaker.py --secondary --gate "$mode.jsonl"
+done
+```
+
+The secondary gate requires equal fallback counts, all fallback exchanges
+successful, lower fallback P95, no increase in total failures and verified
+return to the primary in both arms. It does not require the first fallback
+exchange to improve. That exchange still pays for a cold connection.

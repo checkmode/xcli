@@ -1,0 +1,77 @@
+"""Passive per-exit transport choice for short operations with a reply deadline."""
+from collections import OrderedDict, deque
+from math import ceil
+from threading import Lock
+from time import monotonic
+
+
+class TransportBreaker:
+    """Use one instance per identity, fixed exit and latency class.
+
+    Call begin once per new operation. A ticket selects the primary path,
+    None the same-exit secondary. Complete each ticket exactly once after
+    validating a reply or observing a transport failure. The caller owns
+    deadlines, authentication and cancellation. This object never retries.
+    """
+
+    def __init__(self, *, stall=0.45, cooldown=32.0, adaptive=False, clock=monotonic):
+        if not 0 < stall < cooldown < float("inf"):
+            raise ValueError("expected a finite positive stall below cooldown")
+        self._recent = deque(maxlen=32) if adaptive else None
+        self._soft = stall
+        self._stall = stall
+        self._cooldown = cooldown
+        self._clock = clock
+        self._lock = Lock()
+        self._pending = OrderedDict()
+        self._last_ok = float("-inf")
+        self._until = None
+        self._probe = None
+
+    def _open(self, now):
+        self._pending.clear()
+        self._probe = None
+        self._until = now + self._cooldown
+
+    def begin(self):
+        with self._lock:
+            now = self._clock()
+            if self._until is not None:
+                if self._probe is not None:
+                    if now - self._pending[self._probe] >= self._stall:
+                        self._open(now)
+                    return None
+                if now < self._until:
+                    return None
+            elif self._pending:
+                oldest = next(iter(self._pending.values()))
+                silence = now - max(oldest, self._last_ok)
+                if silence >= self._stall:
+                    self._open(now)
+                    return None
+                if silence >= self._soft:
+                    # Divert new work temporarily. A late good reply can
+                    # restore the primary without waiting for cooldown.
+                    return None
+            ticket = object()
+            self._pending[ticket] = now
+            if self._until is not None:
+                self._probe = ticket
+            return ticket
+
+    def finish(self, ticket, *, success):
+        with self._lock:
+            started = self._pending.pop(ticket, None)
+            if started is None:
+                return  # Late completion from a previous generation or secondary.
+            now = self._clock()
+            if success:
+                if self._recent is not None:
+                    self._recent.append(now - started)
+                    if len(self._recent) >= 8:
+                        p95 = sorted(self._recent)[ceil(len(self._recent)*0.95)-1]
+                        self._soft = min(self._stall, max(0.05, 1.5 * p95))
+                self._last_ok = now
+                self._until = self._probe = None
+            elif ticket is self._probe or started >= self._last_ok:
+                self._open(now)

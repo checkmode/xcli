@@ -133,6 +133,20 @@ if H2_SINGLE and LAYER != "h2":
 DUAL = os.getenv("BENCH_DUAL", "off")
 QUIC_IDLE = os.getenv("BENCH_QUIC_IDLE", "off")
 REPLACE_PEER = os.getenv("BENCH_REPLACE_PEER") == "1"
+BREAKER = os.getenv("BENCH_BREAKER", "off")
+LEARN = os.getenv("BENCH_LEARN") == "1"
+FREQ = int(os.getenv("BENCH_FREQ", "4"))
+SECONDARY = os.getenv("BENCH_SECONDARY", "off")
+if SECONDARY != "off" and (
+    SECONDARY not in ("plain", "reuse") or BREAKER != "passive" or not LEARN or not REPLACE_PEER
+):
+    raise ValueError("secondary comparison requires adaptive replacement")
+if FREQ not in (4, 10) or (FREQ == 10 and not LEARN) or (LEARN and BREAKER == "off"):
+    raise ValueError("invalid breaker load")
+if BREAKER != "off" and (
+    BREAKER not in ("control", "passive") or QUIC_IDLE != "default" or FAST != "off"
+):
+    raise ValueError("breaker needs the default dual profile")
 if REPLACE_PEER and QUIC_IDLE not in ("default", "keepalive", "short"):
     raise ValueError("peer replacement requires dual-recover")
 if QUIC_IDLE != "off" and (
@@ -218,7 +232,8 @@ class ExitServer(socketserver.ThreadingTCPServer):
 class Target(socketserver.BaseRequestHandler):
     def handle(self):
         s = self.request
-        s.settimeout(10)
+        # A healthy breaker run checks one silent stream again after 40 s.
+        s.settimeout(55 if BREAKER != "off" and not REPLACE_PEER else 10)
         if HTTP_EXIT:
             accept_fixture_connect(s)
         elif not DIRECT:
@@ -382,12 +397,90 @@ def udp_packets():
     return int(values[header.index("OutDatagrams")])
 
 
-def replace_fixture(core, env, connect, bulk_connect):
-    """Lose the temporary QUIC peer during a gap. Never replay a write."""
+def check_fixture_child(core):
     if Path("/proc/self/ns/net").readlink().as_posix() == os.environ["BENCH_PARENT_NET"]:
         raise RuntimeError("requires private loopback")
     if core.args != [XRAY, "run", "-c", "server.json"] or core.poll() is not None:
         raise RuntimeError("missing temporary server child")
+
+
+def measure_breaker(core, env, connect, bulk_connect):
+    """Fixed rate of numbered operations, with no application retry."""
+    import importlib.util
+
+    check_fixture_child(core)
+    path = Path(__file__).resolve().parents[2] / "rewrite/client/transport_breaker.py"
+    spec = importlib.util.spec_from_file_location("transport_breaker", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    policy = module.TransportBreaker(adaptive=LEARN) if BREAKER == "passive" else None
+
+    def request(seq, scheduled):
+        start = time.monotonic()
+        lag = start - scheduled
+        if lag > 0.1:
+            raise RuntimeError("missed scheduled operation")
+        ticket = policy.begin() if policy else None
+        primary = policy is None or ticket is not None
+        factory = connect if primary else bulk_connect
+        payload = seq.to_bytes(8, "big")
+        ok = False
+        try:
+            with factory() as sock:
+                sock.settimeout(2)
+                sock.sendall(b"e" + payload)
+                assert receive(sock, len(payload)) == payload
+                ok = True
+        except (ConnectionError, EOFError, TimeoutError):
+            pass
+        finally:
+            if policy:
+                policy.finish(ticket, success=ok)
+        return dict(seq=seq, hy2=primary, ok=ok, lag_ms=round(lag*1000, 3),
+                    ms=round((time.monotonic()-start)*1000, 3))
+
+    initial = udp_packets()
+    before = throttles()
+    with contextlib.ExitStack() as stack:
+        pool = stack.enter_context(ThreadPoolExecutor(max_workers=max(16, 3 * FREQ)))
+        warm = []
+        if LEARN:
+            warm = [request(1000+i, time.monotonic()) for i in range(24)]
+            assert all(t["ok"] and t["hy2"] for t in warm)
+        # Keep a working active stream until the peer disappears.
+        live = stack.enter_context(connect())
+        live.settimeout(2)
+        live.sendall(b"eactive")
+        assert receive(live, 6) == b"active"
+        if udp_packets() <= initial:
+            raise RuntimeError("missing QUIC traffic")
+        if REPLACE_PEER:
+            core.kill()
+            core.wait(timeout=5)
+            stack.enter_context(process(core.args, env))
+        else:
+            time.sleep(0.16)
+        start = time.monotonic()
+        tasks = []
+        for index in range(40 * FREQ):
+            scheduled = start + index / FREQ
+            time.sleep(max(0, scheduled - time.monotonic()))
+            tasks.append(pool.submit(request, index + 1, scheduled))
+        samples = [task.result() for task in tasks]
+        if not REPLACE_PEER:
+            live.sendall(b"end")
+            assert receive(live, 3) == b"end"
+        print(json.dumps(dict(
+            policy=BREAKER, replaced=REPLACE_PEER, samples=samples,
+            frequency=FREQ, adaptive=LEARN, warm=warm, secondary=SECONDARY,
+            edge_loss=os.environ["BENCH_LOSS"], exit_backlog=ExitServer.request_queue_size,
+            throttles=throttles()-before, udp_packets=udp_packets()-initial,
+        )), flush=True)
+
+
+def replace_fixture(core, env, connect, bulk_connect):
+    """Lose the temporary QUIC peer during a gap. Never replay a write."""
+    check_fixture_child(core)
 
     def echo(factory, number):
         sent = time.monotonic()
@@ -1136,7 +1229,7 @@ def run():
                     hMaxReusableSecs="1800-3000",
                 ),
             )
-        if MUX or HYBRID or (EARLY and not MIHOMO):
+        if MUX or HYBRID or SECONDARY == "reuse" or (EARLY and not MIHOMO):
             import importlib.util
 
             module = Path(__file__).resolve().parents[2] / "rewrite/client/ws_mux.py"
@@ -1158,6 +1251,8 @@ def run():
                     server["inbounds"][0], port=probe_port,
                     streamSettings=probe_stream, tag="probe-in",
                 ))
+            elif SECONDARY == "reuse":
+                client = ws_mux.enable(client, 1)
             elif MUX and MIXED:
                 client = ws_mux.interactive(client, interactive_ports[0], early=EARLY)
             elif MUX:
@@ -1443,6 +1538,9 @@ http {{
                     def bulk_connect():
                         return socket.create_connection((HOST, local), timeout=10)
 
+                    if BREAKER != "off":
+                        measure_breaker(core, env, connect, bulk_connect)
+                        continue
                     if REPLACE_PEER:
                         replace_fixture(core, env, connect, bulk_connect)
                         continue

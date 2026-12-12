@@ -1,0 +1,155 @@
+import sys
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "rewrite/client"))
+from transport_breaker import TransportBreaker
+
+
+class BreakerTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 0
+        self.b = TransportBreaker(stall=1, cooldown=10, clock=lambda: self.now)
+
+    def test_no_probe_or_background_work_on_idle(self):
+        for t in (0, 30, 300):
+            self.now = t
+            ticket = self.b.begin()
+            self.assertIsNotNone(ticket)
+            self.b.finish(ticket, success=True)
+
+    def test_stall_late_completion_and_half_open(self):
+        first = self.b.begin()
+        self.now = 0.9
+        second = self.b.begin()
+        self.assertIsNotNone(second)
+        self.now = 1
+        self.assertIsNone(self.b.begin())
+        self.b.finish(first, success=True)
+        self.b.finish(second, success=False)
+        self.b.finish(None, success=True)
+        self.assertIsNone(self.b.begin())
+        self.now = 11
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            attempts = list(pool.map(lambda _: self.b.begin(), range(100)))
+        probe, = [ticket for ticket in attempts if ticket is not None]
+        self.b.finish(probe, success=True)
+        self.assertIsNotNone(self.b.begin())
+
+    def test_failure_during_probe_extends_cooldown(self):
+        self.b.finish(self.b.begin(), success=False)
+        self.assertIsNone(self.b.begin())
+        self.now = 10
+        self.b.finish(self.b.begin(), success=False)
+        self.now = 19
+        self.assertIsNone(self.b.begin())
+        self.now = 20
+        probe = self.b.begin()
+        self.now = 22
+        self.assertIsNone(self.b.begin())
+        self.b.finish(probe, success=True)
+        self.assertIsNone(self.b.begin())
+        self.now = 32
+        self.assertIsNotNone(self.b.begin())
+
+    def test_slow_outlier_does_not_override_newer_reply(self):
+        first = self.b.begin()
+        self.now = 0.8
+        self.b.finish(self.b.begin(), success=True)
+        self.now = 1.1
+        self.assertIsNotNone(self.b.begin())
+        self.b.finish(first, success=False)
+        self.assertIsNotNone(self.b.begin())
+
+    def test_independent_instances(self):
+        self.b.finish(self.b.begin(), success=False)
+        self.assertIsNone(self.b.begin())
+        self.assertIsNotNone(TransportBreaker().begin())
+
+    def test_invalid_intervals(self):
+        for stall, cooldown in ((-1, 10), (0, 1), (1, 1), (2, 1), (1, float("inf"))):
+            with self.assertRaises(ValueError):
+                TransportBreaker(stall=stall, cooldown=cooldown)
+
+    def test_adaptive_pause_ends_on_late_success(self):
+        b = TransportBreaker(adaptive=True, clock=lambda: self.now)
+        for _ in range(24):
+            token = b.begin()
+            self.now += 0.14
+            b.finish(token, success=True)
+        delayed = b.begin()
+        self.now += 0.25
+        self.assertIsNone(b.begin())
+        b.finish(delayed, success=True)
+        self.assertIsNotNone(b.begin())
+
+
+class EvidenceTests(unittest.TestCase):
+    @staticmethod
+    def trial(policy):
+        return dict(
+            policy=policy, replaced=False, udp_packets=160, edge_loss="0%",
+            exit_backlog=128, throttles=0,
+            samples=[dict(seq=i+1, lag_ms=0, ms=140, hy2=True, ok=True) for i in range(160)],
+        )
+
+    def test_gate_distinguishes_switch_from_failure(self):
+        from check_breaker import ORDER, pairs, check_gate
+
+        rows = [self.trial(p) for p in ORDER]
+        check_gate(pairs(rows), False)
+        rows[1]["samples"][5]["hy2"] = False
+        with self.assertRaises(ValueError):
+            check_gate(pairs(rows), False)
+        for row in rows:
+            row["replaced"] = True
+            for i in range(120):
+                if row["policy"] == "control" or i < 2:
+                    row["samples"][i].update(ok=False, ms=2000)
+                else:
+                    row["samples"][i].update(hy2=False, ms=265)
+        result = pairs(rows)
+        check_gate(result, True)
+        self.assertEqual(result[1]["passive"]["first_reply_ms"], 765)
+        self.assertEqual(result[1]["control"]["failed"], 120)
+        rows[-1]["samples"][-1]["hy2"] = False
+        with self.assertRaises(ValueError):
+            check_gate(pairs(rows), True)
+
+    def test_refuses_inconsistent_evidence(self):
+        from check_breaker import ORDER, pairs
+
+        for change in (
+            dict(frequency=10), dict(adaptive=True), dict(udp_packets=0),
+            dict(samples=[]), dict(throttles=1), dict(edge_loss="0.25%"),
+            dict(policy="control"), dict(replaced=True),
+        ):
+            rows = [self.trial(p) for p in ORDER]
+            rows[-1].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                pairs(rows)
+        rows = [self.trial(p) for p in ORDER]
+        rows[1]["samples"][3]["seq"] = 2
+        with self.assertRaises(ValueError):
+            pairs(rows)
+
+    def test_secondary_checks_workload_and_order(self):
+        from check_breaker import secondary_pairs, check_secondary
+
+        rows = []
+        for arm in ("plain", "reuse", "reuse", "plain", "plain", "reuse"):
+            row = self.trial("passive")
+            row.update(secondary=arm, adaptive=True, frequency=4, replaced=True,
+                       warm=[dict(seq=1000+i, hy2=True, ok=True, lag_ms=0, ms=140)
+                             for i in range(24)])
+            row["samples"][0].update(ok=False)
+            for sample in row["samples"][1:130]:
+                sample.update(hy2=False, ms=265 if arm == "plain" else 142)
+            rows.append(row)
+        check_secondary(secondary_pairs(rows))
+        rows[-1]["samples"][1]["hy2"] = True
+        with self.assertRaises(ValueError):
+            check_secondary(secondary_pairs(rows))
+        with self.assertRaises(ValueError):
+            secondary_pairs(rows[::-1])

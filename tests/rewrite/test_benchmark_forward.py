@@ -270,6 +270,9 @@ class EdgeModes(unittest.TestCase):
                 "h2-bound", "h2-bound-weak",
                 "hybrid", "hybrid-weak", "hybrid-soak", "hybrid-fault",
                 "dual-fast", "dual-fast-recover",
+                "secondary-reuse", "secondary-busy",
+                "breaker-loss", "breaker-clean", "breaker-weak", "adaptive-loss",
+                "adaptive-clean", "adaptive-weak", "adaptive-busy",
                 "dual-recover", "dual-keepalive-check", "dual-short", "dual-short-recover",
                 "dual-idle", "dual-mixed", "dual-weak", "dual-timeout", "dual-client-only", "dual-keepalive",
                 "hybrid-4m", "hybrid-4m-four",
@@ -280,6 +283,22 @@ class EdgeModes(unittest.TestCase):
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
+                    if mode.startswith("secondary-"):
+                        for row, arm in zip(rows, "011001", strict=True):
+                            self.assertEqual(row["SECONDARY"], "reuse" if arm == "1" else "plain")
+                            self.assertEqual(row["BREAKER"], "passive")
+                            self.assertEqual(row["REPLACE_PEER"], "1")
+                            self.assertEqual(row["LEARN"], "1")
+                            self.assertEqual(row["FREQ"], "10" if "busy" in mode else "4")
+                        continue
+                    if mode.startswith(("breaker-", "adaptive-")):
+                        for row, arm in zip(rows, "011001", strict=True):
+                            self.assertEqual(row["BREAKER"], "passive" if arm == "1" else "control")
+                            self.assertEqual(row["LEARN"], str(int(mode.startswith("adaptive-"))))
+                            self.assertEqual(row["FREQ"], "10" if "busy" in mode else "4")
+                            self.assertEqual(row["REPLACE_PEER"], str(int("loss" in mode or "busy" in mode)))
+                            self.assertEqual(row["LOSS"], "0.25%" if "weak" in mode else "0%")
+                        continue
                     if mode.startswith("dual-"):
                         arms = {
                             "dual-client-only": "1", "dual-keepalive-check": "1",
