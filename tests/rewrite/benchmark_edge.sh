@@ -67,6 +67,7 @@ run_case() {
             --setenv="BENCH_PREREAD=$preread" --setenv="BENCH_FRAME_CHECK=$frames" \
             --setenv="BENCH_EARLY=${6:-0}" --setenv="BENCH_CARRIER_LOSS=$fault" \
             --setenv="BENCH_EXIT_EDGE=$exit_edge" --setenv="BENCH_PACED=$paced" \
+            --setenv="BENCH_ACCESS_DELAY=${access_delay:-20}" --setenv="BENCH_FIRST_WAVE=${first_wave:-0}" \
             --setenv="BENCH_HTTP_EXIT=$http_exit" --setenv="BENCH_DRAIN=$drain" \
             --setenv="BENCH_GATE=$gate" --setenv="BENCH_BURST=$burst" \
             --setenv="BENCH_COMBINED=$combined" \
@@ -108,7 +109,8 @@ run_case() {
                     tc qdisc add dev lo parent 1:4 handle 40: netem delay 20ms
                     tc qdisc add dev lo parent 1:2 handle 20: netem delay 20ms loss "$BENCH_LOSS" seed "$BENCH_SEED"
                 else
-                    tc qdisc add dev lo parent 1:2 handle 20: netem delay 20ms loss "$BENCH_LOSS"
+                    case "$BENCH_FIRST_WAVE/$BENCH_ACCESS_DELAY" in 1/10|1/20|0/20) ;; *) exit 2 ;; esac
+                    tc qdisc add dev lo parent 1:2 handle 20: netem delay "${BENCH_ACCESS_DELAY}ms" loss "$BENCH_LOSS"
                 fi
                 tc filter add dev lo parent 1: protocol ip prio 1 u32 match ip dport 19443 0xffff flowid 1:$up
                 tc filter add dev lo parent 1: protocol ip prio 2 u32 match ip sport 19443 0xffff flowid 1:$down
@@ -124,6 +126,14 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
+    hy2-first-wave|hy2-first-access|hy2-first-exit|hy2-first-both)
+        first_wave=1 exit_edge=1 exit_delay=20 access_delay=20
+        if [ "$1" = hy2-first-both ]; then access_delay=10 exit_delay=10; fi
+        if [ "$1" = hy2-first-access ]; then access_delay=10; fi
+        if [ "$1" = hy2-first-exit ]; then exit_delay=10; fi
+        for http_exit in 0 1 1 0 0 1; do
+            run_case 4 hysteria 0 0% 0
+        done ;;
     native-aged|native-mixed|native-weak|native-pairs|native-soak-128|native-soak-1024|native-cut)
         mixed=1
         exit_edge=1

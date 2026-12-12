@@ -274,6 +274,7 @@ class EdgeModes(unittest.TestCase):
                 "native-soak-128", "native-soak-1024",
                 "double-loss", "double-healthy", "double-weak", "double-backup",
                 "jitter-loss", "jitter-healthy", "jitter-weak", "jitter-backup",
+                "hy2-first-both", "hy2-first-wave", "hy2-first-access", "hy2-first-exit",
                 "dial-hy2-group", "dial-hy2-group-single-soak", "dial-hy2-group-cut", "dial-hy2-group-pairs", "dial-hy2-group-soak", "dial-hy2-group-weak",
                 "dial-hy2-overlap", "dial-hy2-predict", "dial-hy2-demand", "dial-hy2-meter", "dial-hy2-soak-stock", "dial-hy2-soak-append", "dial-hy2-soak-mapped",
                 "dial-weak", "dial-cut", "dial-paths", "dial-pairs", "dial-burst", "dial-soak-stock", "dial-soak-warm",
@@ -297,6 +298,16 @@ class EdgeModes(unittest.TestCase):
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
+                    if mode.startswith("hy2-first-"):
+                        self.assertEqual([r["HTTP_EXIT"] for r in rows], list("011001"))
+                        for r in rows:
+                            self.assertEqual(r["FIRST_WAVE"], "1")
+                            self.assertEqual(r["LAYER"], "hysteria")
+                            self.assertEqual(r["EXIT_EDGE"], "1")
+                            self.assertEqual(r["ACCESS_DELAY"], "10" if mode.endswith(("access", "both")) else "20")
+                            self.assertEqual(r["EXIT_DELAY"], "10" if mode.endswith(("exit", "both")) else "20")
+                        continue
+                    self.assertTrue(all(r["FIRST_WAVE"] == "0" and r["ACCESS_DELAY"] == "20" for r in rows))
                     if mode.startswith("native-"):
                         expected = ["128", "1024", "1024", "128", "128", "1024"]
                         if mode == "native-aged":

@@ -1133,3 +1133,32 @@ cuts is the sum of per-slot floors, so up to nine preparations per
 slot may remain after subtracting ten per cut. The two soak modes run
 single and adaptive respectively. Always compare like workloads and counters. Drop
 the trial server and use a standard mode to remove the experiment.
+
+### Hysteria2 first wave
+
+Use the stock executable on an isolated Linux host. Run from tests/rewrite.
+Each arm starts fresh processes, with no preflight traffic through the
+proxy. One burst of four simultaneous echoes starts each second for five
+seconds. The first burst includes transport setup. The next four open
+new application connections while the underlying transport can persist.
+The fixed synthetic TCP exit checks credentials, destination and payload.
+No alternate provider or production credentials are needed.
+
+```sh
+for arm in wave access exit both; do
+    python3 run_edge_remote.py "$LAB_HOST" "hy2-first-$arm" > "$OUT/$arm.jsonl" || exit 1
+done
+python3 check_first_wave.py "$OUT" > "$OUT/summary.json"
+```
+
+Within each profile the protocol order is SOCKS, HTTP, HTTP, SOCKS,
+SOCKS, HTTP. Access and exit RTTs in ms are 40/40, 20/40, 40/20 and 20/20
+respectively. Predict the last median as the sum of the middle two
+medians minus the first. The residual measures error on that held-out
+profile. Slopes are local estimates over this range only. For each sequence ID the seven monotonic timestamps
+relative to the first scheduled burst are due, application start,
+local TCP open, exit handler entry, CONNECT reply sent, full payload
+received at the fixture and first echoed byte read by the application.
+All times share a process clock. The benchmark verifies the rest of
+the echo before accepting the timing. Use the standard modes to
+omit the instrumentation.

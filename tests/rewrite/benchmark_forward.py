@@ -276,6 +276,17 @@ COUNT = (64 if PROFILE and not LARGE else 512) // BULK_WIDTH
 BLOCKS = CHUNK * COUNT
 
 
+FIRST_WAVE = os.getenv("BENCH_FIRST_WAVE") == "1"
+if FIRST_WAVE and (
+    LAYER != "hysteria" or not EXIT_EDGE or RATE != 60 or PARALLEL != 4
+    or (os.getenv("BENCH_ACCESS_DELAY"), os.getenv("BENCH_EXIT_DELAY")) not in
+       (("20", "20"), ("10", "20"), ("20", "10"), ("10", "10"))
+    or os.getenv("BENCH_LOSS") != "0%"
+    or SOAK or ROLLOVER or TRIAL_SERVER or MIHOMO or RESERVE != "off" or DUAL != "off"
+):
+    raise ValueError("first wave needs stock Hysteria2 and an isolated fixed exit")
+
+
 def receive(s, size):
     data = bytearray()
     while len(data) < size:
@@ -327,8 +338,12 @@ class Target(socketserver.BaseRequestHandler):
         s = self.request
         # A healthy breaker run checks one silent stream again after 40 s.
         s.settimeout(55 if BREAKER != "off" and (not REPLACE_PEER or CYCLES > 1) else 10)
+        if FIRST_WAVE:
+            accepted = time.monotonic_ns()
         if HTTP_EXIT:
             accept_fixture_connect(s)
+            if FIRST_WAVE:
+                connected = time.monotonic_ns()
         elif not DIRECT:
             version, n = receive(s, 2)
             methods = receive(s, n)
@@ -351,6 +366,8 @@ class Target(socketserver.BaseRequestHandler):
             if FAST != "off":
                 connect_at = time.monotonic()
             s.sendall(bytes([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]))
+            if FIRST_WAVE:
+                connected = time.monotonic_ns()
         op = s.recv(1)
         if FAST != "off" and op == b"e" and len(self.server.phases) < 101:
             self.server.phases.append((
@@ -358,6 +375,13 @@ class Target(socketserver.BaseRequestHandler):
                 (connect_at - auth_at) * 1000,
                 (time.monotonic() - connect_at) * 1000,
             ))
+        if FIRST_WAVE:
+            if op != b"e":
+                raise ValueError("unexpected first wave payload")
+            payload = receive(s, 8)
+            self.server.phases.append((int.from_bytes(payload, "big"), accepted, connected, time.monotonic_ns()))
+            s.sendall(payload)
+            return
         if op == b"d":
             s.sendall(BLOCKS)
         elif op == b"u":
@@ -599,6 +623,46 @@ def reserve_metrics(bridge, start_cpu):
         elif data:
             raise ValueError("reserve active in control")
     return extra
+
+
+def measure_first_wave(connect, target, processes):
+    """Correlate four simultaneous echoes by ID, using one monotonic clock."""
+    check_fixture_child(processes["core"])
+
+    def echo(seq, due):
+        payload = seq.to_bytes(8, "big")
+        start = time.monotonic_ns()
+        with connect() as sock:
+            opened = time.monotonic_ns()
+            sock.sendall(b"e" + payload)
+            first = receive(sock, 1)
+            stamp = time.monotonic_ns()
+            if first + receive(sock, 7) != payload:
+                raise RuntimeError("wrong echo")
+        return seq, due, start, opened, stamp
+
+    before = throttles()
+    records = [counters(processes)]
+    samples = []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        origin = time.monotonic_ns()
+        for wave in range(5):
+            due = origin + wave * 1_000_000_000
+            time.sleep(max(0, (due-time.monotonic_ns())/1e9))
+            tasks = [pool.submit(echo, wave*4+i, due) for i in range(1, 5)]
+            samples.extend(task.result() for task in tasks)
+            records.append(counters(processes))
+    phases = {seq: stamps for seq, *stamps in target.phases}
+    if len(phases) != len(target.phases) or len(phases) != len(samples):
+        raise RuntimeError("missing or repeated exit events")
+    output = []
+    for seq, due, start, opened, stamp in samples:
+        points = [due, start, opened, *phases[seq], stamp]
+        output.append(dict(seq=seq, offsets_ns=[t-origin for t in points]))
+    print(json.dumps(dict(layer=LAYER, rate=RATE, exit="http" if HTTP_EXIT else "socks",
+                          access_rtt_ms=2*int(os.environ["BENCH_ACCESS_DELAY"]),
+                          loss=os.environ["BENCH_LOSS"], exit_rtt_ms=2*int(os.environ["BENCH_EXIT_DELAY"]),
+                          samples=output, resources=records, throttles=throttles()-before)), flush=True)
 
 
 def measure_crossload(core, connect, bulk_connect, processes, bridge=None):
@@ -2058,6 +2122,9 @@ http {{
                     def bulk_connect():
                         return socket.create_connection((HOST, local), timeout=10)
 
+                    if FIRST_WAVE:
+                        measure_first_wave(connect, target, dict(client=client_proc, core=core))
+                        continue
                     if ROLLOVER:
                         processes = dict(client=client_proc, core=core, nginx=nginx)
                         if nginx is None:
