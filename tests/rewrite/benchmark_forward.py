@@ -49,6 +49,11 @@ if not 0 <= SOAK <= 3600 or SOAK and not PROFILE:
 FAULT = os.getenv("BENCH_CARRIER_LOSS") == "1"
 if FAULT and (not PROFILE or LAYER != "websocket" or MIHOMO or SOAK):
     raise ValueError("carrier loss requires a dedicated Xray WebSocket profile")
+PACED = int(os.getenv("BENCH_PACED", "0"))
+if PACED not in (0, 60, 300):
+    raise ValueError("BENCH_PACED must be 0, 60 or 300 seconds")
+if PACED and (not PROFILE or SOAK or FAULT or LAYER != "websocket"):
+    raise ValueError("paced mode needs a separate WebSocket profile")
 EXIT_EDGE = os.getenv("BENCH_EXIT_EDGE") == "1"
 if EXIT_EDGE and (not PROFILE or LAYER == "reality"):
     raise ValueError("BENCH_EXIT_EDGE needs a fixed SOCKS exit")
@@ -162,30 +167,28 @@ def throttles():
         return None
 
 
+def counters(processes):
+    return {
+        name: dict(
+            cpu=cpu(p.pid),
+            rss_kib=int(
+                Path(f"/proc/{p.pid}/status").read_text().split("VmRSS:")[1].split()[0]
+            ),
+            fds=len(list(Path(f"/proc/{p.pid}/fd").iterdir())),
+        )
+        for name, p in processes.items()
+    }
+
+
 def soak(connect, pool, first, processes):
     """Fail on the first disconnect or byte mismatch. Never reconnect the sentinel."""
-
-    def counters():
-        return {
-            name: dict(
-                cpu=cpu(p.pid),
-                rss_kib=int(
-                    Path(f"/proc/{p.pid}/status")
-                    .read_text()
-                    .split("VmRSS:")[1]
-                    .split()[0]
-                ),
-                fds=len(list(Path(f"/proc/{p.pid}/fd").iterdir())),
-            )
-            for name, p in processes.items()
-        }
 
     short, echo = [], []
     with connect() as sock:
         sock.sendall(b"eX")
         assert receive(sock, 1) == b"X"
         start = time.monotonic()
-        before = counters()
+        before = counters(processes)
         tick = 0
         while True:
             # Overlap new streams with the sentinel, including at the final tick.
@@ -212,7 +215,7 @@ def soak(connect, pool, first, processes):
                             short=len(short),
                             reuse_ms=percentiles(echo),
                             new_ms=percentiles(short),
-                            processes=counters(),
+                            processes=counters(processes),
                         )
                     ),
                     flush=True,
@@ -225,13 +228,13 @@ def soak(connect, pool, first, processes):
                     reuse_ms=percentiles(echo),
                     new_ms=percentiles(short),
                     before=before,
-                    after=counters(),
+                    after=counters(processes),
                 )
             tick += 1
             time.sleep(max(0, start + min(tick, SOAK) - time.monotonic()))
 
 
-def measure(connect, core, nginx):
+def measure(connect, core, nginx, client_proc):
     start_throttles = throttles()
 
     def first(_):
@@ -282,9 +285,32 @@ def measure(connect, core, nginx):
         processes = {"core": core}
         if nginx:
             processes["nginx"] = nginx
+        if PACED:
+            processes["client"] = client_proc
+            report["samples"] = []
         before = {key: cpu(proc.pid) for key, proc in processes.items()}
         speeds = {"d": [], "u": []}
-        for _ in range(4):
+        begin = time.monotonic()
+        for batch in range(PACED // 5 if PACED else 4):
+            if PACED:
+                # Give both clients the same offered bytes and time to drain.
+                delay = begin + 5 * batch - time.monotonic()
+                if delay < -0.25:
+                    raise RuntimeError("paced batch missed its slot")
+                time.sleep(max(0, delay))
+                report["samples"].append(counters(processes))
+                if PACED == 300 and batch % 6 == 0:
+                    print(
+                        json.dumps(
+                            dict(
+                                phase="sustained",
+                                ws_mux=MUX,
+                                seconds=batch * 5,
+                                processes=report["samples"][-1],
+                            )
+                        ),
+                        flush=True,
+                    )
             for op in speeds:
                 t = time.perf_counter()
                 list(pool.map(transfer, [op] * PARALLEL))
@@ -293,6 +319,12 @@ def measure(connect, core, nginx):
                         PARALLEL * len(BLOCKS) * 8 / (time.perf_counter() - t) / 1e6, 2
                     )
                 )
+        if PACED:
+            deadline = begin + PACED
+            if time.monotonic() > deadline:
+                raise RuntimeError("last batch missed its slot")
+            time.sleep(max(0, deadline - time.monotonic()))
+            report["samples"].append(counters(processes))
         report["mbps"] = speeds
         report["cpu_s"] = {
             key: round(cpu(proc.pid) - before[key], 3)
@@ -695,8 +727,8 @@ def run():
                     if MIHOMO
                     else [XRAY, "run", "-c", "client.json"]
                 )
-                stack.enter_context(process(command, env))
-                return server_proc
+                client_proc = stack.enter_context(process(command, env))
+                return server_proc, client_proc
 
             proxy_port = ws
             if FAULT:
@@ -710,7 +742,7 @@ def run():
                 threading.Thread(target=bridge.serve_forever, daemon=True).start()
                 stack.callback(bridge.shutdown)
             if COLD != "target-first":
-                core = start_pair()
+                core, client_proc = start_pair()
             trials = [0, 16, 8, 8, 16, 0, 16, 0, 8, 0, 8, 16]
             if LAYER == "stream":
                 trials = [0, 32, 32, 0, 32, 0, 0, 32]
@@ -820,7 +852,7 @@ http {{
                         continue
 
                     if PROFILE:
-                        measure(connect, core, nginx)
+                        measure(connect, core, nginx, client_proc)
                         continue
                     times = []
                     for _ in range(15):

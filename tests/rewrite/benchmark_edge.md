@@ -98,3 +98,27 @@ Other modes keep the original local fixture with no added provider delay.
 The shell runner requires systemd-run with `--expand-environment=no` to
 pass all positional arguments to the nested shell unchanged. Benchmark
 JSON is written to stdout. Redirect it separately from stderr diagnostics.
+
+## Matched traffic and resource sampling
+
+`sh tests/rewrite/benchmark_edge.sh paced` uses the two delayed legs with the
+same three WebSocket pairs as chain. Each trial sends twelve batches at
+five-second intervals. Every batch transfers 4 MiB down then 4 MiB up,
+across four streams. This fixes volume at 96 MiB in one minute for both
+profiles. The trial fails if a batch misses its slot by more than 250 ms
+or the last batch exceeds the deadline.
+
+In this mode the CPU and peak RSS fields include the client. The samples
+array captures cumulative CPU seconds, current RSS in KiB and open file
+descriptors for each process before each burst and after the final drain.
+Compare changes between the first and last samples and the median of the
+twelve post-burst samples. Peaks for different processes need not coincide.
+An idle pooled connection holds descriptors even when there is no traffic.
+
+`sh tests/rewrite/benchmark_edge.sh sustained` repeats the same pattern for
+five minutes per variant (idle reuse followed by no mux). Each profile
+checks 480 MiB in 60 batches. Every 30 seconds an intermediate JSON row
+reports current process counters. For the final comparison require two rows
+with 61 samples and 60 throughput entries per direction. This test complements
+the 30-minute low-rate heartbeat check. It cannot prove memory stays bounded
+for all traffic patterns.
