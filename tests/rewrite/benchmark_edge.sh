@@ -20,6 +20,7 @@ h2_single=0
 h2_split=0
 h2_bound=0
 hybrid=0
+large=0
 cut_tls=0
 fast=off
 fast_client=0
@@ -34,7 +35,7 @@ run_case() {
             --setenv="BENCH_SOAK_SECONDS=$soak" --setenv="BENCH_MIHOMO=$mihomo" \
             --setenv="BENCH_FAST=$fast" --setenv="BENCH_FAST_CLIENT=$fast_client" \
             --setenv="BENCH_PARENT_NET=$(readlink /proc/self/ns/net)" \
-            --setenv="BENCH_HYBRID=$hybrid" --setenv="BENCH_H2_SINGLE=$h2_single" --setenv="BENCH_H2_SPLIT=$h2_split" \
+            --setenv="BENCH_LARGE=$large" --setenv="BENCH_HYBRID=$hybrid" --setenv="BENCH_H2_SINGLE=$h2_single" --setenv="BENCH_H2_SPLIT=$h2_split" \
             --setenv="BENCH_H2_BOUND=$h2_bound" --setenv="BENCH_H2_PAIR=$h2_pair" --setenv="BENCH_CUT_TLS=$cut_tls" \
             --setenv="BENCH_PREREAD=$preread" --setenv="BENCH_FRAME_CHECK=$frames" \
             --setenv="BENCH_EARLY=${6:-0}" --setenv="BENCH_CARRIER_LOSS=$fault" \
@@ -76,6 +77,18 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
+    hybrid-window|hybrid-window-four)
+        h2_pair=1
+        mixed=1
+        exit_edge=1
+        paced=80
+        hybrid=1
+        h2_split=1
+        large=1
+        if [ "$1" = hybrid-window-four ]; then large=4; fi
+        for preread in 256 2048 2048 256 256 2048; do
+            run_case 4 h2 0 0% 0
+        done ;;
     hybrid-fault|hybrid-soak)
         hybrid=1
         mixed=1
@@ -148,7 +161,7 @@ case "${1:-baseline}" in
         run_case 4 h2 0 0% 0
         h2_single=1
         run_case 4 h2 0 0% 0 ;;
-    hybrid|hybrid-weak|h2-mixed|h2-weak|h2-single|h2-single-weak|h2-split|h2-split-weak)
+    hybrid-4m|hybrid-4m-four|hybrid-large|hybrid-large-four|hybrid|hybrid-weak|h2-mixed|h2-weak|h2-single|h2-single-weak|h2-split|h2-split-weak)
         h2_pair=1
         mixed=1
         exit_edge=1
@@ -156,6 +169,10 @@ case "${1:-baseline}" in
         loss=0%
         case "$1" in
             hybrid-weak|h2-weak|h2-single-weak|h2-split-weak) loss=0.25% ;;
+        esac
+        case "$1" in
+            hybrid-4m|hybrid-large) large=1; paced=80 ;;
+            hybrid-4m-four|hybrid-large-four) large=4; paced=80 ;;
         esac
         for transport in websocket h2 h2 websocket websocket h2; do
             preread=64
@@ -165,7 +182,8 @@ case "${1:-baseline}" in
             if [ "$transport" = h2 ]; then
                 preread=256
                 case "$1" in
-                    hybrid|hybrid-weak) hybrid=1; h2_split=1 ;;
+                    hybrid-4m|hybrid-4m-four) hybrid=1; h2_split=1; preread=4096 ;;
+                    hybrid|hybrid-weak|hybrid-large|hybrid-large-four) hybrid=1; h2_split=1 ;;
                     h2-single|h2-single-weak) h2_single=1 ;;
                     h2-split|h2-split-weak) h2_single=1; h2_split=1 ;;
                 esac
@@ -337,5 +355,5 @@ case "${1:-baseline}" in
     soak-base) run_case 4 websocket 0 0% 1800 ;;
     soak-reuse) run_case 4 websocket 1 0% 1800 ;;
     soak-mux) run_case 4 websocket 4 0% 1800 ;;
-    *) echo "usage: $0 [baseline|hybrid|hybrid-weak|hybrid-fault|hybrid-soak|h2-bound|h2-bound-weak|h2-bound-fault|h2-bound-soak|h2-base|h2-split-soak|h2-split-fault|h2-fault|h2-window|h2-mixed|h2-weak|h2-single|h2-single-weak|h2-split|h2-split-weak|combined|combined-wide|combined-weak|fast-fault|fast-base|fast-soak|fast-exit|fast-access|fast-fallback|fast-both|fast-stack|fast-hy2|cold-ws|cold-split|cold-weak|cold-fault|cold-soak|mux|weak|reuse|reuse-weak|mihomo|mihomo-weak|chain|chain-http|paced|mixed|mixed-weak|mixed-http|burst|burst-gate|burst-pairs|mixed-fault|mixed-base|mixed-reuse|tail-base|tail-reuse|sustained|drain|fault|soak-base|soak-reuse|soak-mux]" >&2; exit 2 ;;
+    *) echo "usage: $0 [baseline|hybrid-4m|hybrid-4m-four|hybrid-window|hybrid-window-four|hybrid-large|hybrid-large-four|hybrid|hybrid-weak|hybrid-fault|hybrid-soak|h2-bound|h2-bound-weak|h2-bound-fault|h2-bound-soak|h2-base|h2-split-soak|h2-split-fault|h2-fault|h2-window|h2-mixed|h2-weak|h2-single|h2-single-weak|h2-split|h2-split-weak|combined|combined-wide|combined-weak|fast-fault|fast-base|fast-soak|fast-exit|fast-access|fast-fallback|fast-both|fast-stack|fast-hy2|cold-ws|cold-split|cold-weak|cold-fault|cold-soak|mux|weak|reuse|reuse-weak|mihomo|mihomo-weak|chain|chain-http|paced|mixed|mixed-weak|mixed-http|burst|burst-gate|burst-pairs|mixed-fault|mixed-base|mixed-reuse|tail-base|tail-reuse|sustained|drain|fault|soak-base|soak-reuse|soak-mux]" >&2; exit 2 ;;
 esac

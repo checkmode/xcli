@@ -466,3 +466,45 @@ python3 tests/rewrite/check_mixed.py --hybrid-long h2-base.jsonl hybrid-soak.jso
 The fault workload is identical to h2-bound-fault except that eight
 active interactive streams must have eight independent carriers. The
 bulk carriers can still interrupt several bulk streams at once.
+
+### Large transfers
+
+```sh
+set -e
+for mode in hybrid-large hybrid-large-four
+do
+    python3 tests/rewrite/run_edge_remote.py lab-host "$mode" > "$mode.jsonl"
+    python3 tests/rewrite/check_mixed.py --hybrid-large "$mode.jsonl"
+done
+```
+
+Both modes run three matched WebSocket versus hybrid pairs at zero
+configured loss. Each trial sends four batches spaced 20 seconds apart,
+each with 32 MiB down then 32 MiB up. The first mode uses one transfer
+per direction and the second uses four concurrent transfers of 8 MiB each.
+The same four probes start 350 ms after each transfer barrier, with their
+own latency clock starting after that delay. Fail the trial if the main
+thread has already observed batch completion at probe start. Byte checks
+and setup remain in the bulk timer. Compare within each workload. These
+short runs cannot establish sustained link capacity.
+
+Use the same 32 MiB workload to isolate preread size, then compare a
+larger candidate directly against ordinary WebSocket. These are isolated
+capacity experiments. Multi-MiB preread can multiply memory requirements
+across concurrent requests and is never installed by this runner.
+
+```sh
+set -e
+for mode in hybrid-window hybrid-window-four hybrid-4m hybrid-4m-four
+do
+    python3 tests/rewrite/run_edge_remote.py lab-host "$mode" > "$mode.jsonl"
+    case "$mode" in
+        hybrid-window*) python3 tests/rewrite/check_mixed.py --hybrid-window "$mode.jsonl" ;;
+        hybrid-4m*) python3 tests/rewrite/check_mixed.py --hybrid-large "$mode.jsonl" ;;
+    esac
+done
+```
+
+Window pairs change only HTTP/2 preread from 256 to 2048 KiB. The 4m
+pairs compare the one-port WebSocket client with the hybrid fixture at
+4096 KiB preread. The suffix four uses four concurrent transfers.

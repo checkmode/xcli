@@ -200,11 +200,36 @@ class MixedResults(unittest.TestCase):
         ws = dict(a, layer="websocket", h2_single=False, h2_split=False, client_ports=1)
         hybrid = dict(b, h2_bound=0, hybrid=True)
         complete([ws, hybrid], [0, 1], 360, hybrid=True)
+        order = [0, 1, 1, 0, 0, 1]
+        big = []
+        for arm in order:
+            row = hybrid if arm else ws
+            big.append(dict(
+                row, bulk_streams=1, bulk_bytes=32 * 1024**2, samples=[{}] * 5,
+                mixed_count=32, mixed_samples_ms=row["mixed_samples_ms"][:32],
+                mbps=dict(d=[130] * 4, u=[100] * 4),
+            ))
+        complete(big, order, 4, hybrid=True)
+        wide = [dict(row, preread_kib=4096) if arm else row
+                for row, arm in zip(big, order)]
+        complete(wide, order, 4, hybrid=True)
+        with self.assertRaises(ValueError):
+            complete(wide[:-1] + [big[-1]], order, 4, hybrid=True)
+        window = [dict(big[1], preread_kib=2048 if i else 256,
+                       mbps=dict(d=[130]*4, u=[150 if i else 50]*4)) for i in order]
+        pairs = compare(complete(window, order, 4, window=True))
+        self.assertEqual([p["bulk_ratio"]["u"] for p in pairs], [3] * 3)
+        with self.assertRaises(ValueError):
+            complete([dict(window[0], preread_kib=64)] + window[1:], order, 4, window=True)
+        for change in (dict(bulk_bytes=0), dict(bulk_streams=4), dict(edge_loss="0.25%")):
+            with self.assertRaises(ValueError):
+                complete(big[:-1] + [dict(big[-1], **change)], order, 4, hybrid=True)
         for bad in (a, b, dict(hybrid, h2_single=True), dict(hybrid, client_ports=1)):
             with self.assertRaises(ValueError):
                 complete([ws, bad], [0, 1], 360, hybrid=True)
         with self.assertRaises(ValueError):
             complete([ws, hybrid], [0, 1], 360, h2_pair=True)
+        del a["h2_bound"]
         rows = complete([a, b], [0, 1], 360, bounded=True)
         self.assertEqual(next(compare(rows))["p95_reduction_pct"], 20)
         for change in (
@@ -244,16 +269,29 @@ class EdgeModes(unittest.TestCase):
                 "h2-base", "h2-split-soak", "h2-bound-soak", "h2-bound-fault",
                 "h2-bound", "h2-bound-weak",
                 "hybrid", "hybrid-weak", "hybrid-soak", "hybrid-fault",
+                "hybrid-4m", "hybrid-4m-four",
+                "hybrid-large", "hybrid-large-four", "hybrid-window", "hybrid-window-four",
             ):
                 with self.subTest(mode=mode):
                     output = subprocess.check_output(["sh", script, mode], env=env, text=True)
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
+                    if mode.startswith("hybrid-window"):
+                        for row, arm in zip(rows, "011001", strict=True):
+                            self.assertEqual(row["HYBRID"], "1")
+                            self.assertEqual(row["PREREAD"], "2048" if arm == "1" else "256")
+                            self.assertEqual(row["LARGE"], "4" if "four" in mode else "1")
+                        continue
                     if mode.startswith("hybrid"):
                         arms = {"hybrid-fault": "11", "hybrid-soak": "1"}.get(mode, "011001")
                         for row, arm in zip(rows, arms, strict=True):
                             self.assertEqual(row["HYBRID"], arm)
+                            if "4m" in mode:
+                                self.assertEqual(row["PREREAD"], "4096" if arm == "1" else "64")
+                            if "large" in mode or "4m" in mode:
+                                self.assertEqual(row["PACED"], "80")
+                                self.assertEqual(row["LARGE"], "4" if "four" in mode else "1")
                             self.assertEqual(row["H2_SPLIT"], arm)
                             self.assertEqual(row["LAYER"], "h2" if arm == "1" else "websocket")
                             self.assertEqual(row["LOSS"], "0.25%" if "weak" in mode else "0%")

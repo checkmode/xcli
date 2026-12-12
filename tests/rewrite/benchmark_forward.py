@@ -52,8 +52,9 @@ FAULT = os.getenv("BENCH_CARRIER_LOSS") == "1"
 if FAULT and (not PROFILE or LAYER not in ("websocket", "h2") or MIHOMO or SOAK):
     raise ValueError("carrier loss requires a dedicated Xray WebSocket or HTTP/2 profile")
 PACED = int(os.getenv("BENCH_PACED", "0"))
-if PACED not in (0, 60, 300, 1800):
-    raise ValueError("BENCH_PACED must be 0, 60, 300 or 1800 seconds")
+LARGE = int(os.getenv("BENCH_LARGE", "0"))
+if PACED not in (0, 60, 80, 300, 1800):
+    raise ValueError("BENCH_PACED must be 0, 60, 80, 300 or 1800 seconds")
 if PACED and (not PROFILE or SOAK or FAULT or LAYER not in ("websocket", "h2")):
     raise ValueError("paced mode needs a WebSocket or HTTP/2 profile")
 GATE = os.getenv("BENCH_GATE") == "1"
@@ -109,7 +110,7 @@ if COLD and (LAYER != "reality" or PROFILE):
     raise ValueError("BENCH_COLD requires BENCH_LAYER=reality")
 PARALLEL = int(os.getenv("BENCH_STREAMS", "1"))
 PREREAD = int(os.getenv("BENCH_PREREAD", "64"))
-if PREREAD != 64 and (PREREAD != 256 or LAYER != "h2"):
+if PREREAD != 64 and (PREREAD not in (256, 2048, 4096) or LAYER != "h2"):
     raise ValueError("only HTTP/2 accepts a larger preread buffer")
 COMBINED = os.getenv("BENCH_COMBINED") == "1"
 H2_PAIR = os.getenv("BENCH_H2_PAIR") == "1"
@@ -117,6 +118,8 @@ H2_SINGLE = os.getenv("BENCH_H2_SINGLE") == "1"
 H2_SPLIT = os.getenv("BENCH_H2_SPLIT") == "1"
 H2_BOUND = int(os.getenv("BENCH_H2_BOUND", "0"))
 HYBRID = os.getenv("BENCH_HYBRID") == "1"
+if PREREAD >= 2048 and not (HYBRID and LARGE):
+    raise ValueError("multi-MiB preread requires a large hybrid comparison")
 if HYBRID and (not H2_SPLIT or H2_SINGLE or H2_BOUND or MUX or EARLY):
     raise ValueError("hybrid requires a dedicated WebSocket probe path")
 if H2_BOUND and (H2_BOUND != 4 or not H2_SPLIT or H2_SINGLE):
@@ -128,8 +131,10 @@ if H2_SPLIT and not (
 if H2_SINGLE and LAYER != "h2":
     raise ValueError("single-stream H2 requires the H2 transport")
 SYNC = COMBINED or H2_PAIR or H2_SPLIT
+if LARGE not in (0, 1, 4) or bool(LARGE) != (PACED == 80) or (LARGE and not H2_PAIR):
+    raise ValueError("large transfers require an 80-second HTTP/2 comparison")
 if H2_PAIR and (
-    not MIXED or PACED not in (60, 1800) or FAST != "off" or MUX or EARLY
+    not MIXED or PACED not in (60, 80, 1800) or FAST != "off" or MUX or EARLY
     or COMBINED or not EXIT_EDGE or PARALLEL != 4
 ):
     raise ValueError("HTTP/2 comparison requires a mixed profile")
@@ -141,7 +146,8 @@ if COMBINED:
         raise ValueError("expected matched single-port or split + Fast Open profile")
 elif PARALLEL not in (1, 4):
     raise ValueError("BENCH_STREAMS must be 1 or 4")
-COUNT = (64 if PROFILE else 512) // PARALLEL
+BULK_WIDTH = LARGE or PARALLEL
+COUNT = (64 if PROFILE and not LARGE else 512) // BULK_WIDTH
 BLOCKS = CHUNK * COUNT
 
 
@@ -433,6 +439,10 @@ def measure(connect, core, nginx, client_proc, bulk_connect, target):
     def first(_):
         if SYNC and barrier is not None:
             barrier.wait(timeout=5)
+            if LARGE:
+                time.sleep(0.35)
+                if bulk_done.is_set():
+                    raise RuntimeError("large transfer ended before probe")
         start = time.perf_counter()
         with connect() as s:
             s.sendall(b"eX")
@@ -476,6 +486,9 @@ def measure(connect, core, nginx, client_proc, bulk_connect, target):
             report["h2_split"] = H2_SPLIT
             report["h2_bound"] = H2_BOUND
             report["hybrid"] = HYBRID
+        if LARGE:
+            report.update(bulk_streams=BULK_WIDTH, bulk_bytes=BULK_WIDTH * len(BLOCKS))
+            bulk_done = threading.Event()
         if SYNC:
             report["client_ports"] = 2 if MUX or H2_SPLIT else 1
         report["new_ms"] = percentiles(list(pool.map(first, range(100))))
@@ -547,10 +560,11 @@ def measure(connect, core, nginx, client_proc, bulk_connect, target):
         before = {key: cpu(proc.pid) for key, proc in processes.items()}
         speeds = {"d": [], "u": []}
         begin = time.monotonic()
-        for batch in range(PACED // 5 if PACED else 4):
+        interval = 20 if LARGE else 5
+        for batch in range(PACED // interval if PACED else 4):
             if PACED:
                 # Give both clients the same offered bytes and time to drain.
-                delay = begin + 5 * batch - time.monotonic()
+                delay = begin + interval * batch - time.monotonic()
                 if delay < -0.25:
                     raise RuntimeError("paced batch missed its slot")
                 time.sleep(max(0, delay))
@@ -569,18 +583,22 @@ def measure(connect, core, nginx, client_proc, bulk_connect, target):
                     )
             for op in speeds:
                 if SYNC:
-                    barrier = threading.Barrier(2 * PARALLEL)
+                    barrier = threading.Barrier(PARALLEL + BULK_WIDTH)
+                if LARGE:
+                    bulk_done.clear()
                 t = time.perf_counter()
                 if MIXED:
                     probes = [pool.submit(first, None) for _ in range(PARALLEL)]
-                transfers = [pool.submit(transfer, op) for _ in range(PARALLEL)]
+                transfers = [pool.submit(transfer, op) for _ in range(BULK_WIDTH)]
                 if PACED == 1800 and op == "d":
                     check_stream(batch)
                 for task in transfers:
                     task.result()
+                if LARGE:
+                    bulk_done.set()
                 speeds[op].append(
                     round(
-                        PARALLEL * len(BLOCKS) * 8 / (time.perf_counter() - t) / 1e6, 2
+                        BULK_WIDTH * len(BLOCKS) * 8 / (time.perf_counter() - t) / 1e6, 2
                     )
                 )
                 if MIXED:
