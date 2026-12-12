@@ -130,7 +130,25 @@ if H2_SPLIT and not (
     raise ValueError("invalid HTTP/2 split profile")
 if H2_SINGLE and LAYER != "h2":
     raise ValueError("single-stream H2 requires the H2 transport")
-SYNC = COMBINED or H2_PAIR or H2_SPLIT
+DUAL = os.getenv("BENCH_DUAL", "off")
+QUIC_IDLE = os.getenv("BENCH_QUIC_IDLE", "off")
+REPLACE_PEER = os.getenv("BENCH_REPLACE_PEER") == "1"
+if REPLACE_PEER and QUIC_IDLE not in ("default", "keepalive", "short"):
+    raise ValueError("peer replacement requires dual-recover")
+if QUIC_IDLE != "off" and (
+    QUIC_IDLE not in ("default", "client", "both", "keepalive", "short") or DUAL != "hy2" or not BURST
+):
+    raise ValueError("QUIC idle comparison requires the HY2 interactive port")
+if DUAL != "off" and FAST != "off" and not (FAST == "exit" and QUIC_IDLE == "default"):
+    raise ValueError("dual Fast Open requires default QUIC timers and a fixed exit")
+if DUAL != "off" and (
+    DUAL not in ("ws", "hy2") or MUX != int(DUAL == "ws") or not MIXED
+    or LAYER != "websocket" or not EXIT_EDGE or HTTP_EXIT
+    or EARLY or MIHOMO or GATE or H2_PAIR or COMBINED or RATE != 60
+    or PARALLEL != 4 or not (BURST or PACED == 60)
+):
+    raise ValueError("dual comparison needs a matched fixed-exit profile")
+SYNC = COMBINED or H2_PAIR or H2_SPLIT or DUAL != "off"
 if LARGE not in (0, 1, 4) or bool(LARGE) != (PACED == 80) or (LARGE and not H2_PAIR):
     raise ValueError("large transfers require an 80-second HTTP/2 comparison")
 if H2_PAIR and (
@@ -358,9 +376,68 @@ def soak(connect, pool, first, processes):
             time.sleep(max(0, start + min(tick, SOAK) - time.monotonic()))
 
 
+def udp_packets():
+    lines = Path("/proc/net/snmp").read_text().splitlines()
+    header, values = [line.split() for line in lines if line.startswith("Udp:")]
+    return int(values[header.index("OutDatagrams")])
+
+
+def replace_fixture(core, env, connect, bulk_connect):
+    """Lose the temporary QUIC peer during a gap. Never replay a write."""
+    if Path("/proc/self/ns/net").readlink().as_posix() == os.environ["BENCH_PARENT_NET"]:
+        raise RuntimeError("requires private loopback")
+    if core.args != [XRAY, "run", "-c", "server.json"] or core.poll() is not None:
+        raise RuntimeError("missing temporary server child")
+
+    def echo(factory, number):
+        sent = time.monotonic()
+        token = number.to_bytes(8, "big")
+        with factory() as sock:
+            sock.settimeout(2)
+            sock.sendall(b"e" + token)
+            assert receive(sock, 8) == token
+        return round((time.monotonic() - sent) * 1000, 3)
+
+    cold = echo(connect, 0)
+    if FAST != "off":
+        initial = fast_counts()
+    start = time.monotonic()
+    time.sleep(25)
+    core.kill()
+    core.wait(timeout=5)
+    with process(core.args, env):
+        time.sleep(max(0, start + 35 - time.monotonic()))
+        samples = []
+        for i in range(16):
+            time.sleep(max(0, start + 35 + 3 * i - time.monotonic()))
+            try:
+                samples.append(echo(connect, i + 1))
+            except (ConnectionError, EOFError, TimeoutError):
+                samples.append(None)
+            if i == 0:
+                bulk = echo(bulk_connect, 100)
+        result = dict(quic_idle=QUIC_IDLE, cold_ms=cold, new_ms=samples,
+                      ws_control_ms=bulk, failures=samples.count(None))
+        if FAST != "off":
+            result.update(fast_client=FAST_CLIENT, fast_resume=check_resume(initial, 17))
+        print(json.dumps(result), flush=True)
+
+
+def check_resume(initial, count):
+    totals = {k: v - initial[k] for k, v in fast_counts().items()}
+    expected = count if FAST_CLIENT else 0
+    if (
+        totals["TCPFastOpenActive"] != expected or totals["TCPFastOpenPassive"] != expected
+        or totals["TCPFastOpenActiveFail"] or totals["TCPFastOpenPassiveFail"]
+        or totals["TCPFastOpenListenOverflow"]
+    ):
+        raise RuntimeError("unexpected post-idle Fast Open counters")
+    return totals
+
+
 def burst(connect, processes):
     """Measure residual carriers after synchronized spikes using verified replies."""
-    width = 32
+    width = 4 if DUAL != "off" else 32
     before = counters(processes)
     start_throttles = throttles()
     if start_throttles is None:
@@ -382,22 +459,44 @@ def burst(connect, processes):
         futures = [pool.submit(probe, verified + i, gate) for i in range(n)]
         times = [f.result() for f in futures]
         verified += len(times)
-        return percentiles(times)
+        result = percentiles(times)
+        if DUAL != "off":
+            result["samples"] = [round(ms, 3) for ms in times]
+        return result
 
     rounds = []
     with ThreadPoolExecutor(max_workers=width) as pool:
-        for gap in (2, 18, 35):
+        gaps = (35, 50) if QUIC_IDLE != "off" else (2, 18, 35)
+        if FAST != "off":
+            gaps = (35,)
+        for gap in gaps:
+            if DUAL != "off":
+                udp_before = udp_packets()
             spike = wave(width)
+            if DUAL != "off":
+                udp_start = udp_packets()
             start = time.monotonic()
             idle = []
-            for offset in (1, 8, 15, 17, 24, 31, 34):
+            for offset in (1, 8, 15, 17, 24, 31, 34, 44, 47, 49):
                 if offset >= gap:
                     break
                 time.sleep(max(0, start + offset - time.monotonic()))
                 idle.append(dict(seconds=offset, processes=counters(processes)))
+                if QUIC_IDLE != "off":
+                    idle[-1]["udp"] = udp_packets() - udp_start
             time.sleep(max(0, start + gap - time.monotonic()))
+            if DUAL != "off":
+                udp_idle = udp_packets()
+            if FAST != "off":
+                initial = fast_counts()
             resume = wave(4)
-            rounds.append(dict(gap=gap, spike=spike, idle=idle, resume=resume))
+            trial = dict(gap=gap, spike=spike, idle=idle, resume=resume)
+            if DUAL != "off":
+                trial.update(udp_spike=udp_start - udp_before, udp_idle=udp_idle - udp_start,
+                             udp_resume=udp_packets() - udp_idle)
+            if FAST != "off":
+                trial["fast_resume"] = check_resume(initial, 4)
+            rounds.append(trial)
             print(
                 json.dumps(dict(phase="burst", ws_mux=MUX, gate=GATE, **rounds[-1])),
                 flush=True,
@@ -418,6 +517,10 @@ def burst(connect, processes):
         verified=verified,
         throttles=end_throttles - start_throttles,
     )
+    if DUAL != "off":
+        report.update(dual=DUAL, brutal_mbps=RATE, quic_idle=QUIC_IDLE)
+        if FAST != "off":
+            report.update(fast_leg=FAST, fast_client=FAST_CLIENT)
     print(json.dumps(report), flush=True)
 
 
@@ -490,7 +593,10 @@ def measure(connect, core, nginx, client_proc, bulk_connect, target):
             report.update(bulk_streams=BULK_WIDTH, bulk_bytes=BULK_WIDTH * len(BLOCKS))
             bulk_done = threading.Event()
         if SYNC:
-            report["client_ports"] = 2 if MUX or H2_SPLIT else 1
+            report["client_ports"] = 2 if MUX or H2_SPLIT or DUAL != "off" else 1
+        if DUAL != "off":
+            report.update(dual=DUAL, brutal_mbps=RATE)
+            udp_start = udp_packets()
         report["new_ms"] = percentiles(list(pool.map(first, range(100))))
         if FAST != "off":
             if len(target.phases) != 101:
@@ -622,6 +728,8 @@ def measure(connect, core, nginx, client_proc, bulk_connect, target):
                     report["bulk_heartbeat_ms"] = percentiles(bulk_heartbeat)
                 report["duration_s"] = round(time.monotonic() - begin, 3)
             report["samples"].append(counters(processes))
+        if DUAL != "off":
+            report["udp_packets"] = udp_packets() - udp_start
         report["mbps"] = speeds
         report["cpu_s"] = {
             key: round(cpu(proc.pid) - before[key], 3)
@@ -1077,14 +1185,15 @@ def run():
             server["outbounds"][0]["settings"]["servers"][0]["users"] = [
                 {"user": "fixture", "pass": "local"}
             ]
-        if LAYER == "hysteria":
+        if LAYER == "hysteria" or DUAL != "off":
+            hy_port = ws if DUAL == "off" else front
             params = (
                 dict(congestion="force-brutal", brutalUp=f"{RATE} mbps")
                 if RATE
                 else dict(congestion="bbr")
             )
-            server["inbounds"][0].update(
-                protocol="hysteria",
+            hy_in = dict(
+                listen=HOST, port=hy_port, protocol="hysteria",
                 settings=dict(
                     version=2, clients=[dict(auth=client_id, email="fixture")]
                 ),
@@ -1104,9 +1213,9 @@ def run():
                     finalmask=dict(quicParams=params),
                 ),
             )
-            client["outbounds"][0] = dict(
+            hy_out = dict(
                 protocol="hysteria",
-                settings=dict(version=2, address=HOST, port=ws),
+                settings=dict(version=2, address=HOST, port=hy_port),
                 streamSettings=dict(
                     network="hysteria",
                     security="tls",
@@ -1116,6 +1225,30 @@ def run():
                     ),
                     finalmask=dict(quicParams=dict(congestion="bbr")),
                 ),
+            )
+            if QUIC_IDLE in ("both", "client"):
+                hy_out["streamSettings"]["finalmask"]["quicParams"]["maxIdleTimeout"] = 45
+                if QUIC_IDLE == "both":
+                    params["maxIdleTimeout"] = 45
+            if DUAL == "off":
+                server["inbounds"][0] = hy_in
+                client["outbounds"][0] = hy_out
+            else:
+                server["inbounds"].append(dict(hy_in, tag="probe-in"))
+                if DUAL == "hy2":
+                    client["inbounds"].append(dict(
+                        client["inbounds"][0], port=interactive_ports[0], tag="interactive-in"
+                    ))
+                    client["outbounds"].append(dict(hy_out, tag="interactive-out"))
+                    client["routing"] = dict(rules=[dict(
+                        type="field", inboundTag=["interactive-in"], network="tcp",
+                        outboundTag="interactive-out",
+                    )])
+        if QUIC_IDLE == "keepalive":
+            client["outbounds"][-1]["streamSettings"]["finalmask"]["quicParams"]["keepAlivePeriod"] = 12
+        if QUIC_IDLE == "short":
+            client["outbounds"][-1]["streamSettings"]["finalmask"]["quicParams"].update(
+                keepAlivePeriod=3, maxIdleTimeout=8
             )
         if FAST_CLIENT and FAST in ("access", "both"):
             client["outbounds"][-1]["streamSettings"]["sockopt"] = dict(tcpFastOpen=True)
@@ -1128,7 +1261,7 @@ def run():
                 rules=[
                     dict(
                         type="field",
-                        inboundTag=["fixed-in", "probe-in"] if HYBRID else ["fixed-in"],
+                        inboundTag=["fixed-in", "probe-in"] if HYBRID or DUAL != "off" else ["fixed-in"],
                         user=["fixture"],
                         network="tcp",
                         outboundTag="fixed-out",
@@ -1302,7 +1435,7 @@ http {{
                 ) as nginx:
 
                     def connect():
-                        separate = MIXED and (not SYNC or MUX or H2_SPLIT)
+                        separate = MIXED and (not SYNC or MUX or H2_SPLIT or DUAL != "off")
                         port_number = interactive_ports[-1] if separate else local
                         sock = socket.create_connection((HOST, port_number), timeout=10)
                         return mihomo_connect(sock) if MIHOMO else sock
@@ -1310,6 +1443,9 @@ http {{
                     def bulk_connect():
                         return socket.create_connection((HOST, local), timeout=10)
 
+                    if REPLACE_PEER:
+                        replace_fixture(core, env, connect, bulk_connect)
+                        continue
                     if BURST:
                         processes = dict(core=core, nginx=nginx, client=client_proc)
                         if GATE:

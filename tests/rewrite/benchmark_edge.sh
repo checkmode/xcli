@@ -19,6 +19,9 @@ h2_pair=0
 h2_single=0
 h2_split=0
 h2_bound=0
+dual=off
+quic_idle=off
+replace_peer=0
 hybrid=0
 large=0
 cut_tls=0
@@ -35,7 +38,9 @@ run_case() {
             --setenv="BENCH_SOAK_SECONDS=$soak" --setenv="BENCH_MIHOMO=$mihomo" \
             --setenv="BENCH_FAST=$fast" --setenv="BENCH_FAST_CLIENT=$fast_client" \
             --setenv="BENCH_PARENT_NET=$(readlink /proc/self/ns/net)" \
-            --setenv="BENCH_LARGE=$large" --setenv="BENCH_HYBRID=$hybrid" --setenv="BENCH_H2_SINGLE=$h2_single" --setenv="BENCH_H2_SPLIT=$h2_split" \
+            --setenv="BENCH_REPLACE_PEER=$replace_peer" --setenv="BENCH_QUIC_IDLE=$quic_idle" \
+            --setenv="BENCH_DUAL=$dual" --setenv="BENCH_LARGE=$large" --setenv="BENCH_HYBRID=$hybrid" \
+            --setenv="BENCH_H2_SINGLE=$h2_single" --setenv="BENCH_H2_SPLIT=$h2_split" \
             --setenv="BENCH_H2_BOUND=$h2_bound" --setenv="BENCH_H2_PAIR=$h2_pair" --setenv="BENCH_CUT_TLS=$cut_tls" \
             --setenv="BENCH_PREREAD=$preread" --setenv="BENCH_FRAME_CHECK=$frames" \
             --setenv="BENCH_EARLY=${6:-0}" --setenv="BENCH_CARRIER_LOSS=$fault" \
@@ -77,6 +82,63 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
+    dual-fast|dual-fast-recover)
+        mixed=1
+        exit_edge=1
+        burst=1
+        dual=hy2
+        fast=exit
+        quic_idle=default
+        order="0 1 1 0 0 1"
+        if [ "$1" = dual-fast-recover ]; then
+            replace_peer=1
+            order="0 1"
+        fi
+        for fast_client in $order; do
+            run_case 4 websocket 0 0% 0
+        done ;;
+    dual-recover|dual-short-recover)
+        mixed=1
+        exit_edge=1
+        burst=1
+        dual=hy2
+        replace_peer=1
+        candidate=keepalive
+        if [ "$1" = dual-short-recover ]; then candidate=short; fi
+        for quic_idle in default "$candidate"; do
+            run_case 4 websocket 0 0% 0
+        done ;;
+    dual-timeout|dual-client-only|dual-keepalive|dual-keepalive-check|dual-short)
+        mixed=1
+        exit_edge=1
+        burst=1
+        dual=hy2
+        if [ "$1" = dual-client-only ] || [ "$1" = dual-keepalive-check ]; then
+            quic_idle=client
+            if [ "$1" = dual-keepalive-check ]; then quic_idle=keepalive; fi
+            run_case 4 websocket 0 0% 0
+        else
+            candidate=both
+            if [ "$1" = dual-keepalive ]; then candidate=keepalive; fi
+            if [ "$1" = dual-short ]; then candidate=short; fi
+            for quic_idle in default "$candidate" "$candidate" default default "$candidate"; do
+                run_case 4 websocket 0 0% 0
+            done
+        fi ;;
+    dual-idle|dual-mixed|dual-weak)
+        mixed=1
+        exit_edge=1
+        loss=0%
+        case "$1" in
+            dual-idle) burst=1 ;;
+            dual-mixed) paced=60 ;;
+            dual-weak) paced=60; loss=0.25% ;;
+        esac
+        for dual in ws hy2 hy2 ws ws hy2; do
+            limit=1
+            if [ "$dual" = hy2 ]; then limit=0; fi
+            run_case 4 websocket "$limit" "$loss" 0
+        done ;;
     hybrid-window|hybrid-window-four)
         h2_pair=1
         mixed=1

@@ -508,3 +508,99 @@ done
 Window pairs change only HTTP/2 preread from 256 to 2048 KiB. The 4m
 pairs compare the one-port WebSocket client with the hybrid fixture at
 4096 KiB preread. The suffix four uses four concurrent transfers.
+
+## Existing transports after idle gaps
+
+Use Xray on both sides. The fixture exposes WebSocket over TCP and
+Hysteria2 over UDP at the same numeric access port. Both match the same
+synthetic user and the same authenticated SOCKS exit. The client keeps
+its default WebSocket outbound for bulk. Its interactive port uses either
+idle WebSocket reuse (one active stream per carrier) or Hysteria2. QUIC
+uses client BBR and the server's 60 Mbps force-brutal profile.
+
+```sh
+set -e
+for mode in dual-idle dual-mixed dual-weak dual-timeout dual-client-only
+do
+    python3 tests/rewrite/run_edge_remote.py lab-host "$mode" > "$mode.jsonl"
+done
+python3 tests/rewrite/check_dual.py --idle dual-idle.jsonl
+python3 tests/rewrite/check_dual.py dual-mixed.jsonl
+python3 tests/rewrite/check_dual.py dual-weak.jsonl
+python3 tests/rewrite/check_dual.py --timeout dual-timeout.jsonl
+```
+
+The idle case issues four simultaneous numbered echoes, waits 2, 18 or
+35 seconds and repeats the four-way wave. Each gap has its own initial
+wave. Report the maximum per wave. The two mixed modes use the standard
+4+4 workload with 12 batches at five-second intervals. The weak mode adds
+0.25% loss in each access direction. All paired modes alternate A/B, B/A,
+A/B in fresh namespaces. UDP counts are namespace-wide OutDatagrams,
+including both directions, acknowledgments and traffic after a wave.
+Only Hysteria2 uses UDP in this fixture. No application keepalive is sent.
+
+### Idle lifetime and peer loss
+
+The timeout variants compare four interactive requests after each of
+35 and 50 seconds of inactivity. The control leaves QUIC parameters at
+their defaults. The timeout candidate requests 45 seconds on both sides.
+The client-only single trial is a negative control. The keepalive variant
+instead applies a 12-second QUIC keepalive to the interactive client
+outbound only. No extra proxy stream or application heartbeat is opened.
+
+```sh
+set -e
+for mode in dual-keepalive dual-keepalive-check dual-recover
+do
+    python3 tests/rewrite/run_edge_remote.py lab-host "$mode" > "$mode.jsonl"
+done
+python3 tests/rewrite/check_dual.py --timeout dual-timeout.jsonl
+python3 tests/rewrite/check_dual.py --keepalive dual-keepalive.jsonl
+```
+
+The single keepalive check exercises the same candidate once more.
+Compare the idle UDP counter at eight seconds with the final counter to
+exclude much of the post-wave traffic. File descriptors at 34 and 49
+seconds help distinguish retention from a new handshake.
+
+The recovery trial deliberately ends only the disposable server child
+inside the private network namespace 25 seconds into the gap. A fresh
+child starts with the same temporary profile. At 35 seconds the client
+starts sixteen unique operations spaced three seconds apart, each with
+a two-second receive timeout. A null value denotes a failed operation.
+A WebSocket control follows the first attempt. Check failures explicitly,
+since the test records them without retrying and exits successfully if
+the measurement completed. A live production process is never selected.
+
+### Recovery controls and exit setup
+
+```sh
+set -e
+for mode in dual-short dual-short-recover dual-fast dual-fast-recover
+do
+    python3 tests/rewrite/run_edge_remote.py lab-host "$mode" > "$mode.jsonl"
+done
+python3 tests/rewrite/check_dual.py --short dual-short.jsonl
+python3 tests/rewrite/check_dual.py --fast dual-fast.jsonl
+```
+
+Short asks the client for a three-second keepalive and eight-second
+maximum idle timeout. These are requested settings. Measure the actual
+behavior, particularly after a peer change. The Fast Open comparison
+keeps both QUIC timers at their defaults and uses a 35-second gap only.
+The first wave primes the isolated fixture. Check exact kernel active and
+passive success counts for four post-gap dials when enabled and zero
+when disabled. Both arms have a capable listener. Fast recovery checks
+17 dials after priming, including the independent WebSocket control.
+The namespace is discarded at exit. No host TCP setting is changed.
+
+Use the following gate for each recovery file. It requires all 16 fresh
+operations to succeed on both sides and rejects missing samples. For the
+Fast Open pair it also checks kernel counts on both arms. Both keepalive
+experiments failed this gate in the December 13 runs.
+
+```sh
+python3 tests/rewrite/check_dual.py --recovery dual-fast-recover.jsonl
+python3 tests/rewrite/check_dual.py --recovery dual-recover.jsonl
+python3 tests/rewrite/check_dual.py --recovery dual-short-recover.jsonl
+```

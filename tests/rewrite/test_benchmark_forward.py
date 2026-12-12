@@ -269,6 +269,9 @@ class EdgeModes(unittest.TestCase):
                 "h2-base", "h2-split-soak", "h2-bound-soak", "h2-bound-fault",
                 "h2-bound", "h2-bound-weak",
                 "hybrid", "hybrid-weak", "hybrid-soak", "hybrid-fault",
+                "dual-fast", "dual-fast-recover",
+                "dual-recover", "dual-keepalive-check", "dual-short", "dual-short-recover",
+                "dual-idle", "dual-mixed", "dual-weak", "dual-timeout", "dual-client-only", "dual-keepalive",
                 "hybrid-4m", "hybrid-4m-four",
                 "hybrid-large", "hybrid-large-four", "hybrid-window", "hybrid-window-four",
             ):
@@ -277,6 +280,30 @@ class EdgeModes(unittest.TestCase):
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
+                    if mode.startswith("dual-"):
+                        arms = {
+                            "dual-client-only": "1", "dual-keepalive-check": "1",
+                            "dual-fast-recover": "01", "dual-recover": "01", "dual-short-recover": "01",
+                        }.get(mode, "011001")
+                        for row, arm in zip(rows, arms, strict=True):
+                            quic = mode not in ("dual-idle", "dual-mixed", "dual-weak")
+                            self.assertEqual(row["REPLACE_PEER"], str(int(mode.endswith("-recover"))))
+                            self.assertEqual(row["DUAL"], "hy2" if quic or arm == "1" else "ws")
+                            self.assertEqual(row["WS_MUX"], str(int(row["DUAL"] == "ws")))
+                            self.assertEqual(row["BURST"], str(int(quic or mode == "dual-idle")))
+                            self.assertEqual(row["LOSS"], "0.25%" if mode == "dual-weak" else "0%")
+                            if mode.startswith("dual-fast"):
+                                self.assertEqual(row["FAST"], "exit")
+                                self.assertEqual(row["FAST_CLIENT"], arm)
+                                self.assertEqual(row["QUIC_IDLE"], "default")
+                            elif quic:
+                                expected = "client" if len(arms) == 1 else ("both" if arm == "1" else "default")
+                                if arm == "1" and mode in ("dual-recover", "dual-keepalive", "dual-keepalive-check"):
+                                    expected = "keepalive"
+                                if arm == "1" and mode.startswith("dual-short"):
+                                    expected = "short"
+                                self.assertEqual(row["QUIC_IDLE"], expected)
+                        continue
                     if mode.startswith("hybrid-window"):
                         for row, arm in zip(rows, "011001", strict=True):
                             self.assertEqual(row["HYBRID"], "1")
