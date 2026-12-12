@@ -166,7 +166,7 @@ DEMAND = os.getenv("BENCH_DEMAND", "off")
 PATTERN = int(os.getenv("BENCH_PATTERN", "0"))
 GROUP = os.getenv("BENCH_GROUP", "off")
 if GROUP != "off" and (
-    GROUP not in ("single", "eager", "adaptive") or DEMAND != "off" or METER != "mapped"
+    GROUP not in ("single", "eager", "adaptive", "observed") or DEMAND != "off" or METER != "mapped"
     or PATTERN not in (0, 17, 43, 77) or (SOAK and (PATTERN or GROUP == "eager"))
 ):
     raise ValueError("requires the grouped arrival fixture")
@@ -181,7 +181,7 @@ if METER != "off" and (
     or (METER == "stock") != (os.getenv("BENCH_RESERVE") == "stock")
 ):
     raise ValueError("requires Hysteria2 meter comparison")
-GROUP_CUT = GROUP in ("single", "adaptive") and not PATTERN and not SOAK and os.getenv("BENCH_RESERVE") == "cut"
+GROUP_CUT = GROUP in ("single", "adaptive", "observed") and not PATTERN and not SOAK and os.getenv("BENCH_RESERVE") == "cut"
 if PLAIN_PATH and (
     not TRIAL_SERVER or not PROFILE or ROLLOVER != 4 or MUX or EARLY or BURST or MIXED
     or LAYER not in ("reality", "hysteria", "websocket") or EXIT_EDGE == DIRECT
@@ -277,14 +277,34 @@ BLOCKS = CHUNK * COUNT
 
 
 FIRST_WAVE = os.getenv("BENCH_FIRST_WAVE") == "1"
+JOINT = os.getenv("BENCH_JOINT", "off")
+FEEDBACK = JOINT in ("periodic", "sparse", "double", "long", "cut")
+if JOINT == "cut" and GROUP != "observed":
+    raise ValueError("fault control requires observed admission")
+if JOINT == "long" and (SOAK != 1800 or GROUP not in ("adaptive", "observed")):
+    raise ValueError("invalid sustained burst trial")
+if GROUP == "observed" and not FEEDBACK:
+    raise ValueError("observed admission requires a feedback trial")
+if JOINT != "off" and (
+    (not FEEDBACK and JOINT not in ("pairs", "quads", "boundary")) or not FIRST_WAVE or not PLAIN_PATH
+    or os.getenv("BENCH_LEAD") not in ("none", "120") or PATTERN or DEMAND != "off"
+    or (RESERVE, GROUP, METER) not in (
+        ("stock", "off", "stock"), ("warm", "adaptive", "mapped"), ("warm", "eager", "mapped"),
+        ("warm", "observed", "mapped"), ("cut", "observed", "mapped"))
+    or (GROUP == "eager" and JOINT != "boundary" and not FEEDBACK)
+    or (RESERVE == "cut" and JOINT != "cut")
+    or ((JOINT == "boundary" or FEEDBACK) and (RESERVE == "stock" or os.getenv("BENCH_LEAD") != "120"))
+):
+    raise ValueError("invalid joint preparation profile")
 if FIRST_WAVE and (
     LAYER != "hysteria" or not EXIT_EDGE or RATE != 60 or PARALLEL != 4
     or (os.getenv("BENCH_ACCESS_DELAY"), os.getenv("BENCH_EXIT_DELAY")) not in
        (("20", "20"), ("10", "20"), ("20", "10"), ("10", "10"))
     or os.getenv("BENCH_LOSS") != "0%"
-    or SOAK or ROLLOVER or TRIAL_SERVER or MIHOMO or RESERVE != "off" or DUAL != "off"
+    or (SOAK and JOINT != "long") or MIHOMO or DUAL != "off"
+    or (JOINT == "off" and (ROLLOVER or TRIAL_SERVER or RESERVE != "off"))
 ):
-    raise ValueError("first wave needs stock Hysteria2 and an isolated fixed exit")
+    raise ValueError("first wave needs Hysteria2 and an isolated fixed exit")
 
 
 LEAD = os.getenv("BENCH_LEAD", "off")
@@ -396,6 +416,9 @@ class Target(socketserver.BaseRequestHandler):
             payload = receive(s, 8)
             self.server.phases.append((int.from_bytes(payload, "big"), accepted, connected, time.monotonic_ns()))
             s.sendall(payload)
+            if JOINT == "long" and int.from_bytes(payload, "big") == 1:
+                for _ in range(SOAK):
+                    s.sendall(receive(s, 8))
             return
         if op == b"d":
             s.sendall(BLOCKS)
@@ -690,10 +713,18 @@ def measure_first_wave(connect, target, processes):
     """Correlate four simultaneous echoes by ID, using one monotonic clock."""
     check_fixture_child(processes["core"])
 
+    live = []
+    beats = []
+
     def echo(seq, due):
         payload = seq.to_bytes(8, "big")
         start = time.monotonic_ns()
-        with connect() as sock:
+        if JOINT == "long" and seq == 1:
+            live.append(stack.enter_context(connect()))
+            context = contextlib.nullcontext(live[0])
+        else:
+            context = connect()
+        with context as sock:
             opened = time.monotonic_ns()
             sock.sendall(b"e" + payload)
             first = receive(sock, 1)
@@ -703,6 +734,7 @@ def measure_first_wave(connect, target, processes):
         return seq, due, start, opened, stamp
 
     before = throttles()
+    start_cpu = time.process_time()
     records = [counters(processes)]
     samples = []
     extra = {}
@@ -721,12 +753,30 @@ def measure_first_wave(connect, target, processes):
                 probe = pool.submit(ingress_echo, listener, signal)
         else:
             origin = time.monotonic_ns()
-        for wave in range(5):
-            due = origin + wave * 1_000_000_000
+        width = 2 if JOINT in ("pairs", "double") else 4
+        spacing = 400_000_000 if JOINT == "sparse" else 250_000_000
+        count = SOAK*4 if SOAK else (48 if JOINT == "cut" else 20)
+        for index in range(0, count, width):
+            due = origin + index * spacing
             time.sleep(max(0, (due-time.monotonic_ns())/1e9))
-            tasks = [pool.submit(echo, wave*4+i, due) for i in range(1, 5)]
+            tasks = [pool.submit(echo, index+i, due) for i in range(1, width+1)]
             samples.extend(task.result() for task in tasks)
-            records.append(counters(processes))
+            if JOINT == "long":
+                payload = (index+10000).to_bytes(8, "big")
+                started = time.monotonic_ns()
+                live[0].sendall(payload)
+                if receive(live[0], 8) != payload:
+                    raise RuntimeError("persistent echo lost")
+                beats.append(round((time.monotonic_ns()-started)/1e6, 3))
+            if len(samples) % (20 if SOAK else 4) == 0:
+                records.append(counters(processes))
+        if JOINT == "long":
+            time.sleep(max(0, (origin+SOAK*10**9-time.monotonic_ns())/1e9))
+            extra.update(heartbeat_ms=beats, elapsed_ns=time.monotonic_ns()-origin)
+        if JOINT != "off":
+            time.sleep(1.3)
+            extra.update(joint=JOINT, outbound=reserve_metrics(None, start_cpu),
+                         drained=counters(processes))
         if LEAD != "off":
             extra.update(lead=LEAD, ready_ns=origin-signal, **(probe.result() if probe else dict(probe_ns=[])),
                          exit_accept_ns=[t-signal for t in target.accepts])

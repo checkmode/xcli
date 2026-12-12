@@ -57,3 +57,21 @@ func TestDiscardClosedSlotWithoutLosingOtherSpare(t *testing.T) {
 		t.Fatal("duplicate handoff")
 	}
 }
+
+func TestObservedGroup(t *testing.T) {
+	var b groupBudget
+	for _, x := range []struct {
+		ms    int64
+		hit   bool
+		limit int
+	}{
+		{0, false, 4}, {5, false, 4}, {1002, true, 4},
+		{1004, false, 4}, {2005, true, 4}, {3610, false, 1},
+		{3612, false, 1}, {5120, false, 0}, {5125, false, 0},
+		{5610, false, 4}, {6620, false, 1}, {6621, true, 4},
+	} {
+		if got := b.observe(time.UnixMilli(x.ms), x.hit); got != x.limit {
+			t.Fatalf("offset %d: got %d, want %d", x.ms, got, x.limit)
+		}
+	}
+}

@@ -67,7 +67,7 @@ run_case() {
             --setenv="BENCH_PREREAD=$preread" --setenv="BENCH_FRAME_CHECK=$frames" \
             --setenv="BENCH_EARLY=${6:-0}" --setenv="BENCH_CARRIER_LOSS=$fault" \
             --setenv="BENCH_EXIT_EDGE=$exit_edge" --setenv="BENCH_PACED=$paced" \
-            --setenv="BENCH_LEAD=${lead:-off}" --setenv="BENCH_ACCESS_DELAY=${access_delay:-20}" --setenv="BENCH_FIRST_WAVE=${first_wave:-0}" \
+            --setenv="BENCH_JOINT=${joint:-off}" --setenv="BENCH_LEAD=${lead:-off}" --setenv="BENCH_ACCESS_DELAY=${access_delay:-20}" --setenv="BENCH_FIRST_WAVE=${first_wave:-0}" \
             --setenv="BENCH_HTTP_EXIT=$http_exit" --setenv="BENCH_DRAIN=$drain" \
             --setenv="BENCH_GATE=$gate" --setenv="BENCH_BURST=$burst" \
             --setenv="BENCH_COMBINED=$combined" \
@@ -126,6 +126,44 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
+    dial-hy2-joint-cut)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        first_wave=1 exit_edge=1 exit_delay=20 access_delay=20 rollover=4 plain_path=1
+        joint=cut lead=120 meter=mapped group=observed
+        for reserve in warm cut cut warm warm cut; do
+            run_case 4 hysteria 0 0% 0
+        done ;;
+    dial-hy2-joint-long-adaptive|dial-hy2-joint-long-observed)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        first_wave=1 exit_edge=1 exit_delay=20 access_delay=20 rollover=4 plain_path=1
+        joint=long lead=120 reserve=warm meter=mapped group=${1##*-}
+        run_case 4 hysteria 0 0% 1800 ;;
+    dial-hy2-joint-feedback)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        first_wave=1 exit_edge=1 exit_delay=20 access_delay=20 rollover=4 plain_path=1
+        lead=120 reserve=warm meter=mapped
+        for joint in periodic sparse double; do
+            for group in adaptive eager observed eager observed adaptive observed adaptive eager; do
+                run_case 4 hysteria 0 0% 0
+            done
+        done ;;
+    dial-hy2-joint-boundary)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        first_wave=1 exit_edge=1 exit_delay=20 access_delay=20 rollover=4 plain_path=1
+        joint=boundary lead=120 reserve=warm meter=mapped
+        for group in adaptive eager eager adaptive adaptive eager; do
+            run_case 4 hysteria 0 0% 0
+        done ;;
+    dial-hy2-joint-pairs|dial-hy2-joint-quads)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        first_wave=1 exit_edge=1 exit_delay=20 access_delay=20 rollover=4 plain_path=1
+        joint=${1##*-}
+        for arm in base ingress both exit exit both ingress base ingress exit base both; do
+            lead=none reserve=stock group=off meter=stock
+            case "$arm" in ingress|both) lead=120 ;; esac
+            case "$arm" in exit|both) reserve=warm group=adaptive meter=mapped ;; esac
+            run_case 4 hysteria 0 0% 0
+        done ;;
     hy2-lead-fault)
         first_wave=1 exit_edge=1 exit_delay=20 access_delay=20 lead=fault
         for http_exit in 0 1 1 0 0 1; do

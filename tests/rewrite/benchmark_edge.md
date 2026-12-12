@@ -1191,3 +1191,55 @@ replying. Record its close time and the client's observed EOF, reset or
 timeout within a further 250 ms. Compare the latest first byte in the
 initial group to the listener close time. The data requests do not
 join the probe future. Normal modes omit both the route and probe.
+
+### Joint ingress and exit preparation
+
+Use the same restricted Linux host, stock client and pinned Xray
+source as in [the arrival tests](#overlap-and-arrival-groups).
+Run from tests/rewrite. Use a fresh absolute output directory.
+The original three comparisons used the overlay at 2c81dad. To
+rebuild it, extract only the builder and includes from that commit
+in the repository root and run the extracted builder for OLD.
+Use the current runner and verifier throughout.
+
+```sh
+mkdir -p "$OUT/previous"
+git -C ../.. archive 2c81dad tests/rewrite | tar -xf - -C "$OUT/previous"
+OLD="$OUT/previous/tests/rewrite/build_reserve.py"
+GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH) CGO_ENABLED=1 python3 build_reserve.py "$XRAY_SOURCE" --race --meter --cohort
+export GOOS=linux GOARCH=amd64 CGO_ENABLED=0
+python3 "$OLD" "$XRAY_SOURCE" "$OUT/old" --meter --cohort
+python3 build_reserve.py "$XRAY_SOURCE" "$OUT/new" --meter --cohort
+for mode in pairs quads boundary feedback cut long-adaptive long-observed; do
+    case "$mode" in
+        pairs|quads|boundary) bin="$OUT/old" ;;
+        *) bin="$OUT/new" ;;
+    esac
+    sha=$(shasum -a 256 "$bin" | cut -d ' ' -f1)
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-joint-$mode" --trial-server "$bin" > "$OUT/$mode.jsonl" || exit 1
+    case "$mode" in
+        long-*) continue ;;
+    esac
+    python3 check_joint.py "$mode" "$sha" "$OUT/$mode.jsonl" || exit 1
+done
+python3 check_joint.py long "$sha" "$OUT/long-adaptive.jsonl" "$OUT/long-observed.jsonl"
+```
+
+The signal precedes actual application readiness by 120 ms in all
+arms. The two-by-two comparison enables neither optimization, one
+or the other, or both. Pairs arrive every 500 ms and quads each
+second. Boundary compares adaptive and eager with ingress preparation.
+Feedback rotates adaptive, eager and observed within each of three
+schedules. Sparse quadruplets are 1.6 seconds apart. In the output,
+"both" means ingress plus the original adaptive policy. Cut shuts down
+every tenth prepared socket per slot, alternating with a clean control.
+Long trials issue four requests per second for 30 minutes. The first
+request socket stays open to carry one additional heartbeat after
+every group. No heartbeat opens an extra exit socket.
+
+All joint runs wait 1.3 seconds after traffic to count expired
+preparations. Exit handler entry may precede local socket open for
+a hit. The verifier checks that these early handlers match recorded
+hits, all preparations are accounted for, and total accepts match
+verified requests plus discarded preparations. Use ordinary modes
+without a trial binary to remove both experiments.

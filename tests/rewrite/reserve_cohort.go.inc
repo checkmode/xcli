@@ -28,6 +28,19 @@ func (b *groupBudget) update(now time.Time) int {
     return b.limit
 }
 
+// The expiry clock starts after setup. A successful checkout proves
+// the last fill was useful even if arrivals are a full second apart.
+// Let the very first group replace up to one socket per actual request.
+// After that, use the same cooldown as adaptive on misses.
+func (b *groupBudget) observe(now time.Time, hit bool) int {
+    first := b.start.IsZero()
+    b.update(now)
+    if first || hit {
+        b.limit, b.quiet = 4, 0
+    }
+    return b.limit
+}
+
 type groupReserve struct {
     mu sync.Mutex
     slots [4]singleReserve
@@ -78,6 +91,9 @@ func (g *groupReserve) take(dialer internet.Dialer, dest net.Destination, mode s
         conn.Close()
         conn = nil
         markReserve('S')
+    }
+    if groupMode == "observed" {
+        limit = g.budget.observe(time.Now(), conn != nil)
     }
     if conn == nil { markReserve('M') } else { markReserve('H') }
     if free != nil && active < limit {

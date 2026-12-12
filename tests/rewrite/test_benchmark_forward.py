@@ -274,6 +274,9 @@ class EdgeModes(unittest.TestCase):
                 "native-soak-128", "native-soak-1024",
                 "double-loss", "double-healthy", "double-weak", "double-backup",
                 "jitter-loss", "jitter-healthy", "jitter-weak", "jitter-backup",
+                "dial-hy2-joint-long-adaptive", "dial-hy2-joint-long-observed",
+                "dial-hy2-joint-cut", "dial-hy2-joint-pairs", "dial-hy2-joint-quads",
+                "dial-hy2-joint-boundary", "dial-hy2-joint-feedback",
                 "hy2-lead-fault", "hy2-lead-http", "hy2-lead-socks",
                 "hy2-first-both", "hy2-first-wave", "hy2-first-access", "hy2-first-exit",
                 "dial-hy2-group", "dial-hy2-group-single-soak", "dial-hy2-group-cut", "dial-hy2-group-pairs", "dial-hy2-group-soak", "dial-hy2-group-weak",
@@ -299,6 +302,42 @@ class EdgeModes(unittest.TestCase):
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
+                    if mode.startswith("dial-hy2-joint-"):
+                        variant = mode.split("-")[-1]
+                        if variant == "cut":
+                            self.assertEqual([r["RESERVE"] for r in rows], "warm cut cut warm warm cut".split())
+                            self.assertTrue(all(r["JOINT"] == "cut" and r["GROUP"] == "observed" and
+                                                r["LEAD"] == "120" and r["METER"] == "mapped" for r in rows))
+                            continue
+                        if "-long-" in mode:
+                            arms = ["observed" if variant == "observed" else "both"]
+                            shapes = ["long"]
+                        elif variant == "feedback":
+                            arms = "both eager observed eager observed both observed both eager".split()*3
+                            shapes = ["periodic"]*9 + ["sparse"]*9 + ["double"]*9
+                        elif variant == "boundary":
+                            arms = "both eager eager both both eager".split()
+                            shapes = [variant]*6
+                        else:
+                            arms = "base ingress both exit exit both ingress base ingress exit base both".split()
+                            shapes = [variant]*12
+                        self.assertEqual([r["JOINT"] for r in rows], shapes)
+                        self.assertTrue(all(r["SOAK_SECONDS"] == ("1800" if "-long-" in mode else "0")
+                                            for r in rows))
+                        for arm, r in zip(arms, rows, strict=True):
+                            warm = arm not in ("base", "ingress")
+                            group = arm if arm in ("observed", "eager") else ("adaptive" if warm else "off")
+                            self.assertEqual(r["GROUP"], group)
+                            self.assertEqual(r["LEAD"], "none" if arm in ("base", "exit") else "120")
+                            self.assertEqual(r["RESERVE"], "warm" if warm else "stock")
+                            self.assertEqual(r["METER"], "mapped" if warm else "stock")
+                            self.assertEqual(r["TRIAL_SERVER"], "/tmp/test-core")
+                            self.assertEqual(r["FIRST_WAVE"], "1")
+                            self.assertEqual(r["LAYER"], "hysteria")
+                            self.assertEqual(r["EXIT_EDGE"], "1")
+                            self.assertEqual(r["HTTP_EXIT"], "0")
+                        continue
+                    self.assertTrue(all(r["JOINT"] == "off" for r in rows))
                     if mode == "hy2-lead-fault":
                         self.assertEqual([r["HTTP_EXIT"] for r in rows], list("011001"))
                         self.assertTrue(all(r["LEAD"] == "fault" and r["FIRST_WAVE"] == "1" for r in rows))

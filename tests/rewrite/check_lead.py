@@ -12,7 +12,7 @@ READY = 120_000_000
 
 
 def validate(row, protocol, lead):
-    check(row["lead"] == lead and row["ready_ns"] == READY, "wrong preparation schedule")
+    check("joint" not in row and row["lead"] == lead and row["ready_ns"] == READY, "wrong preparation schedule")
     run = trial(row, "wave", protocol)
     probe = row["probe_ns"]
     if lead == "none":
