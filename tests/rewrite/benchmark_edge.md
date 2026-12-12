@@ -703,3 +703,27 @@ Small gaps before server replacement and after final sampling are not
 counted. Python fixture costs are excluded. Sampled simultaneous RSS
 sums can double count shared pages and miss transient peaks. Resting
 client descriptor counts are taken after the second healthy window.
+
+## Slow application or lost transport
+
+```sh
+set -e
+for mode in delayed-origin delayed-fault
+do
+    python3 tests/rewrite/run_edge_remote.py lab-host "$mode" > "$mode.jsonl"
+    python3 tests/rewrite/check_breaker.py --delayed --gate "$mode.jsonl"
+done
+```
+
+Both arms use adaptive selection with idle WebSocket reuse. Compare
+strict cooldown with a one-second allowance for a lone verified late
+reply. In delayed-origin, hold only the first numbered echo for 600 ms
+at the synthetic destination. All other operations stay on schedule.
+After 40 s, check the original stream for continuity and record failures
+separately. Require zero new request errors in both arms, a surviving
+candidate sentinel and earlier return to primary within one second.
+Return time is the scheduled offset immediately after the last fallback
+operation. In delayed-fault replace the peer instead of holding an echo.
+Require at most one candidate failure, no additional failed operations
+and first success within 50 ms of the control or earlier. Require both
+arms to recover by the final second in every comparison.

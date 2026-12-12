@@ -14,9 +14,13 @@ class TransportBreaker:
     deadlines, authentication and cancellation. This object never retries.
     """
 
-    def __init__(self, *, stall=0.45, cooldown=32.0, adaptive=False, clock=monotonic):
+    def __init__(self, *, stall=0.45, cooldown=32.0, adaptive=False, late_window=0, clock=monotonic):
         if not 0 < stall < cooldown < float("inf"):
             raise ValueError("expected a finite positive stall below cooldown")
+        if not 0 <= late_window < cooldown:
+            raise ValueError("late reply window must be shorter than cooldown")
+        self._late_window = late_window
+        self._late = None
         self._recent = deque(maxlen=32) if adaptive else None
         self._soft = stall
         self._stall = stall
@@ -28,7 +32,12 @@ class TransportBreaker:
         self._until = None
         self._probe = None
 
-    def _open(self, now):
+    def _open(self, now, *, silence=False):
+        # One delayed reply may be a slow origin. Never accept old feedback
+        # after an explicit failure, multiple outstanding calls or a probe.
+        self._late = None
+        if silence and self._late_window and len(self._pending) == 1:
+            self._late = next(iter(self._pending))
         self._pending.clear()
         self._probe = None
         self._until = now + self._cooldown
@@ -47,7 +56,7 @@ class TransportBreaker:
                 oldest = next(iter(self._pending.values()))
                 silence = now - max(oldest, self._last_ok)
                 if silence >= self._stall:
-                    self._open(now)
+                    self._open(now, silence=True)
                     return None
                 if silence >= self._soft:
                     # Divert new work temporarily. A late good reply can
@@ -56,11 +65,19 @@ class TransportBreaker:
             ticket = object()
             self._pending[ticket] = now
             if self._until is not None:
+                self._late = None
                 self._probe = ticket
             return ticket
 
     def finish(self, ticket, *, success):
         with self._lock:
+            if ticket is not None and ticket is self._late:
+                self._late = None
+                now = self._clock()
+                if success and now < self._until - self._cooldown + self._late_window:
+                    self._until = None
+                    self._last_ok = now
+                return
             started = self._pending.pop(ticket, None)
             if started is None:
                 return  # Late completion from a previous generation or secondary.

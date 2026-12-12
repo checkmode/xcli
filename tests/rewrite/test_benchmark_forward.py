@@ -270,6 +270,7 @@ class EdgeModes(unittest.TestCase):
                 "h2-bound", "h2-bound-weak",
                 "hybrid", "hybrid-weak", "hybrid-soak", "hybrid-fault",
                 "dual-fast", "dual-fast-recover",
+                "delayed-origin", "delayed-fault",
                 "secondary-reuse", "secondary-busy", "recovery-plain", "recovery-reuse",
                 "breaker-loss", "breaker-clean", "breaker-weak", "adaptive-loss",
                 "adaptive-clean", "adaptive-weak", "adaptive-busy",
@@ -293,6 +294,13 @@ class EdgeModes(unittest.TestCase):
                         self.assertEqual(row["REPLACE_PEER"], "1")
                         continue
                     self.assertTrue(all(row["CYCLES"] == "1" for row in rows))
+                    if mode.startswith("delayed-"):
+                        for row, arm in zip(rows, "011001", strict=True):
+                            self.assertEqual(row["DELAY"], "grace" if arm == "1" else "strict")
+                            self.assertEqual(row["SECONDARY"], "reuse")
+                            self.assertEqual(row["LEARN"], "1")
+                            self.assertEqual(row["REPLACE_PEER"], str(int(mode == "delayed-fault")))
+                        continue
                     if mode.startswith("secondary-"):
                         for row, arm in zip(rows, "011001", strict=True):
                             self.assertEqual(row["SECONDARY"], "reuse" if arm == "1" else "plain")

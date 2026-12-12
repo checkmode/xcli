@@ -88,6 +88,42 @@ def secondary_pairs(rows):
     return [{"plain": stats[i], "reuse": stats[j]} for i, j in ((0, 1), (3, 2), (4, 5))]
 
 
+def delayed_pairs(rows):
+    order = ("strict", "grace", "grace", "strict", "strict", "grace")
+    if tuple(r["delay"] for r in rows) != order:
+        raise ValueError("expected three interleaved delayed reply pairs")
+    replaced = rows[0]["replaced"]
+    stats = []
+    for row in rows:
+        if (
+            row["replaced"] is not replaced or row["secondary"] != "reuse"
+            or row["policy"] != "passive" or row["adaptive"] is not True
+            or row["edge_loss"] != "0%" or row["frequency"] != 4
+            or row["origin_delay_ms"] != (0 if replaced else 600)
+            or (not replaced and (type(row["sentinel"]) is not bool or row["samples"][0]["ms"] < 600))
+        ):
+            raise ValueError("inconsistent delayed reply comparison")
+        stat = summarize(row)
+        stat["sentinel"] = row.get("sentinel")
+        stat["return_ms"] = max((250*t["seq"] for t in row["samples"] if not t["hy2"]), default=0)
+        stats.append(stat)
+    return [{"strict": stats[i], "grace": stats[j]} for i, j in ((0, 1), (3, 2), (4, 5))]
+
+
+def check_delayed(results, replaced):
+    for pair in results:
+        a, b = pair["strict"], pair["grace"]
+        if not a["returned"] or not b["returned"] or not a["ws"] or not b["ws"]:
+            raise ValueError("missing diversion or recovery")
+        if replaced:
+            if (b["failed"] > a["failed"] or b["failed"] > 1
+                    or b["first_reply_ms"] > a["first_reply_ms"] + 50):
+                raise ValueError("worse fault recovery")
+        elif (not b["sentinel"] or a["failed"] or b["failed"] or b["return_ms"] >= a["return_ms"]
+              or b["return_ms"] > 1000 or b["ws"] >= a["ws"]):
+            raise ValueError("delayed origin still causes prolonged diversion")
+
+
 def check_secondary(results):
     for pair in results:
         a, b = pair["plain"], pair["reuse"]
@@ -118,16 +154,21 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", type=Path)
     parser.add_argument("--gate", action="store_true")
-    parser.add_argument("--secondary", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--secondary", action="store_true")
+    group.add_argument("--delayed", action="store_true")
     args = parser.parse_args()
     try:
         rows = [json.loads(line) for line in args.file.read_text().splitlines()]
-        result = secondary_pairs(rows) if args.secondary else pairs(rows)
+        compare = delayed_pairs if args.delayed else secondary_pairs if args.secondary else pairs
+        result = compare(rows)
         print(json.dumps(result, indent=2))
         if args.gate:
-            if args.secondary:
+            if args.delayed:
+                check_delayed(result, rows[0]["replaced"])
+            elif args.secondary:
                 check_secondary(result)
             else:
                 check_gate(result, rows[0]["replaced"])
-    except (OSError, KeyError, ValueError, TypeError) as exc:
+    except (OSError, KeyError, ValueError, TypeError, IndexError) as exc:
         parser.error(str(exc))

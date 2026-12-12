@@ -177,3 +177,15 @@ operations continue on the secondary until the test succeeds. All
 decisions are made on application activity. There are no timer threads
 or synthetic probes. To roll back, route new operations through the
 original transport and allow outstanding operations to finish.
+
+### One late primary reply
+
+For a short operation with a two-second deadline and a potentially slow
+origin, `TransportBreaker(adaptive=True, late_window=1)` permits a
+verified success from the sole outstanding operation to end a silence
+cooldown during its first second. This exception is disabled by default.
+It never applies to an explicit failure, concurrent pending calls,
+an expired window or a new probe. This late reply is excluded from
+the normal latency history. It can still be followed by a real outage.
+A successful reply only proves progress up to that instant. Set
+`late_window=0` to restore strict cooldown.

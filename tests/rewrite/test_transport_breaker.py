@@ -62,6 +62,38 @@ class BreakerTests(unittest.TestCase):
         self.b.finish(first, success=False)
         self.assertIsNotNone(self.b.begin())
 
+    def test_lone_late_reply_requires_success_within_window(self):
+        for offset, ok, restored in ((0.3, True, True), (1, True, False), (0.5, False, False)):
+            self.now = 0
+            b = TransportBreaker(late_window=1, clock=lambda: self.now)
+            ticket = b.begin()
+            self.now = 0.5
+            self.assertIsNone(b.begin())
+            self.now += offset
+            b.finish(ticket, success=ok)
+            b.finish(ticket, success=True)
+            self.assertEqual(b.begin() is not None, restored)
+        for invalid in (-1, 32, float("nan")):
+            with self.assertRaises(ValueError):
+                TransportBreaker(late_window=invalid)
+
+    def test_never_reopens_with_ambiguous_or_superseded_feedback(self):
+        for event in ("outstanding", "failure", "probe"):
+            self.now = 0
+            b = TransportBreaker(late_window=1, clock=lambda: self.now)
+            ticket = b.begin()
+            if event == "outstanding":
+                b.begin()
+            elif event == "failure":
+                b.finish(b.begin(), success=False)
+            self.now = 0.5
+            self.assertIsNone(b.begin())
+            if event == "probe":
+                self.now = 33
+                self.assertIsNotNone(b.begin())
+            b.finish(ticket, success=True)
+            self.assertIsNone(b.begin())
+
     def test_independent_instances(self):
         self.b.finish(self.b.begin(), success=False)
         self.assertIsNone(self.b.begin())
@@ -153,3 +185,29 @@ class EvidenceTests(unittest.TestCase):
             check_secondary(secondary_pairs(rows))
         with self.assertRaises(ValueError):
             secondary_pairs(rows[::-1])
+
+    def test_slow_reply_requires_sentinel_and_fast_primary_return(self):
+        from check_breaker import delayed_pairs, check_delayed
+
+        rows = []
+        for arm in ("strict", "grace", "grace", "strict", "strict", "grace"):
+            row = self.trial("passive")
+            row.update(delay=arm, secondary="reuse", adaptive=True, frequency=4,
+                       sentinel=arm == "grace", origin_delay_ms=600,
+                       warm=[dict(seq=1000+i, hy2=True, ok=True, lag_ms=0, ms=140)
+                             for i in range(24)])
+            row["samples"][0].update(ms=742)
+            for sample in row["samples"][1:(131 if arm == "strict" else 3)]:
+                sample.update(hy2=False)
+            rows.append(row)
+        check_delayed(delayed_pairs(rows), False)
+        rows[-1]["sentinel"] = False
+        with self.assertRaises(ValueError):
+            check_delayed(delayed_pairs(rows), False)
+        for row in rows:
+            row.update(sentinel=None, origin_delay_ms=0, replaced=True)
+            row["samples"][0].update(ms=2000, ok=False)
+        check_delayed(delayed_pairs(rows), True)
+        rows[1]["samples"][1].update(ok=False)
+        with self.assertRaises(ValueError):
+            check_delayed(delayed_pairs(rows), True)

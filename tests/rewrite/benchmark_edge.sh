@@ -19,6 +19,7 @@ h2_pair=0
 h2_single=0
 h2_split=0
 h2_bound=0
+delay=off
 cycles=1
 breaker=off
 learn=0
@@ -43,7 +44,7 @@ run_case() {
             --setenv="BENCH_SOAK_SECONDS=$soak" --setenv="BENCH_MIHOMO=$mihomo" \
             --setenv="BENCH_FAST=$fast" --setenv="BENCH_FAST_CLIENT=$fast_client" \
             --setenv="BENCH_PARENT_NET=$(readlink /proc/self/ns/net)" \
-            --setenv="BENCH_CYCLES=$cycles" --setenv="BENCH_SECONDARY=$secondary" --setenv="BENCH_LEARN=$learn" --setenv="BENCH_FREQ=$frequency" \
+            --setenv="BENCH_DELAY=$delay" --setenv="BENCH_CYCLES=$cycles" --setenv="BENCH_SECONDARY=$secondary" --setenv="BENCH_LEARN=$learn" --setenv="BENCH_FREQ=$frequency" \
             --setenv="BENCH_BREAKER=$breaker" --setenv="BENCH_REPLACE_PEER=$replace_peer" --setenv="BENCH_QUIC_IDLE=$quic_idle" \
             --setenv="BENCH_DUAL=$dual" --setenv="BENCH_LARGE=$large" --setenv="BENCH_HYBRID=$hybrid" \
             --setenv="BENCH_H2_SINGLE=$h2_single" --setenv="BENCH_H2_SPLIT=$h2_split" \
@@ -88,6 +89,19 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
+    delayed-origin|delayed-fault)
+        mixed=1
+        exit_edge=1
+        burst=1
+        dual=hy2
+        quic_idle=default
+        learn=1
+        breaker=passive
+        secondary=reuse
+        if [ "$1" = delayed-fault ]; then replace_peer=1; fi
+        for delay in strict grace grace strict strict grace; do
+            run_case 4 websocket 0 0% 0
+        done ;;
     recovery-plain|recovery-reuse)
         mixed=1
         exit_edge=1

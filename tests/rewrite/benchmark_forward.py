@@ -138,10 +138,16 @@ LEARN = os.getenv("BENCH_LEARN") == "1"
 FREQ = int(os.getenv("BENCH_FREQ", "4"))
 SECONDARY = os.getenv("BENCH_SECONDARY", "off")
 CYCLES = int(os.getenv("BENCH_CYCLES", "1"))
+DELAY = os.getenv("BENCH_DELAY", "off")
+if DELAY != "off" and (
+    DELAY not in ("strict", "grace") or CYCLES != 1 or FREQ != 4 or SECONDARY != "reuse"
+):
+    raise ValueError("delayed origin requires one adaptive reuse run")
 if CYCLES != 1 and (CYCLES != 45 or SECONDARY == "off" or FREQ != 4):
     raise ValueError("recovery soak requires 45 secondary windows at 4/s")
 if SECONDARY != "off" and (
-    SECONDARY not in ("plain", "reuse") or BREAKER != "passive" or not LEARN or not REPLACE_PEER
+    SECONDARY not in ("plain", "reuse") or BREAKER != "passive" or not LEARN
+    or (not REPLACE_PEER and DELAY == "off")
 ):
     raise ValueError("secondary comparison requires adaptive replacement")
 if FREQ not in (4, 10) or (FREQ == 10 and not LEARN) or (LEARN and BREAKER == "off"):
@@ -271,6 +277,10 @@ class Target(socketserver.BaseRequestHandler):
         elif op == b"u":
             if receive(s, len(BLOCKS)) == BLOCKS:
                 s.sendall(b"K")
+        elif op == b"s" and DELAY != "off" and not REPLACE_PEER:
+            request = receive(s, 8)
+            time.sleep(0.6)
+            s.sendall(request)
         elif op == b"e":
             while True:
                 data = s.recv(1024)
@@ -416,7 +426,9 @@ def measure_breaker(core, env, connect, bulk_connect, client, nginx):
     spec = importlib.util.spec_from_file_location("transport_breaker", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    policy = module.TransportBreaker(adaptive=LEARN) if BREAKER == "passive" else None
+    policy = module.TransportBreaker(
+        adaptive=LEARN, late_window=1 if DELAY == "grace" else 0,
+    ) if BREAKER == "passive" else None
 
     def request(seq, scheduled):
         start = time.monotonic()
@@ -431,8 +443,10 @@ def measure_breaker(core, env, connect, bulk_connect, client, nginx):
         try:
             with factory() as sock:
                 sock.settimeout(2)
-                sock.sendall(b"e" + payload)
-                assert receive(sock, len(payload)) == payload
+                slow = DELAY != "off" and not REPLACE_PEER and seq == 1
+                sock.sendall((b"s" if slow else b"e") + payload)
+                if receive(sock, len(payload)) != payload:
+                    raise RuntimeError("incorrect numbered reply")
                 ok = True
         except (ConnectionError, EOFError, TimeoutError):
             pass
@@ -483,14 +497,21 @@ def measure_breaker(core, env, connect, bulk_connect, client, nginx):
                     if index % (5 * FREQ) == 0:
                         snapshot()
                 samples = [task.result() for task in tasks]
+                sentinel = None
                 if not replaced:
-                    live.sendall(b"end")
-                    if receive(live, 3) != b"end":
+                    try:
+                        live.sendall(b"end")
+                        sentinel = receive(live, 3) == b"end"
+                    except (ConnectionError, EOFError, TimeoutError):
+                        sentinel = False
+                    if not sentinel and DELAY == "off":
                         raise RuntimeError("lost healthy sentinel")
                 if CYCLES > 1:
                     time.sleep(max(0, start + 40 - time.monotonic()))
                     snapshot()
             extra = dict(cycle=cycle, snapshots=snapshots) if CYCLES > 1 else {}
+            if DELAY != "off":
+                extra.update(delay=DELAY, origin_delay_ms=0 if replaced else 600, sentinel=sentinel)
             print(json.dumps(dict(
                 policy=BREAKER, replaced=replaced, samples=samples,
                 frequency=FREQ, adaptive=LEARN, warm=warm, secondary=SECONDARY,
