@@ -2,6 +2,7 @@ import unittest
 
 from build_reserve import render
 from check_dial import ORDER, compare
+from demand_schedule import schedule
 from test_check_rto_load import trial
 
 DIGEST = "a"*64
@@ -54,6 +55,56 @@ class DialTrial(unittest.TestCase):
     def test_reject_short_soak(self):
         with self.assertRaises(ValueError):
             compare([native(a, 30) for a in ORDER[:2]], "soak", DIGEST)
+
+    def test_predict_schedule_validation(self):
+        rows = []
+        policies = "eager adaptive predict predict eager adaptive adaptive predict eager".split()
+        for i, policy in enumerate(policies):
+            seed = (17, 43, 77)[i//3]
+            stages = schedule(seed)
+            points, snapshots = [], []
+            for label, end, times in stages:
+                for t in times:
+                    points.append(dict(seq=len(points)+1, offset_s=t, ttfb_ms=230, ms=240, lag_ms=0, op="e"))
+                n = len(points)
+                stats = dict(hit=0, miss=n, prepared=n, stale=n, failed=0, cut=0)
+                snapshots.append(dict(phase=label, stats=stats))
+            rows.append(dict(demand=policy, pattern=seed, digest=DIGEST, meter="mapped",
+                             layer="hysteria", direct=False, exit_rtt_ms=40, brutal_mbps=60,
+                             reserve="warm", edge_loss="0%", throttles=0, soak=0,
+                             samples=points, elapsed=end, stats=stats.copy(), snapshots=snapshots))
+        summary = compare(rows, "hy2-predict", DIGEST)
+        self.assertEqual(summary[0]["total_dials"], 196)
+        self.assertEqual(summary[0]["phases"]["sparse"]["events"]["stale"], 10)
+        rows[1]["stats"]["stale"] -= 1
+        with self.assertRaises(ValueError):
+            compare(rows, "hy2-predict", DIGEST)
+        rows[1]["stats"]["stale"] += 1
+        rows[1]["samples"][1]["offset_s"] += 0.1
+        with self.assertRaises(ValueError):
+            compare(rows, "hy2-predict", DIGEST)
+
+    def test_meter_scope_and_counters(self):
+        rows = []
+        for m in ("stock", "append", "mapped", "mapped", "stock", "append", "append", "mapped", "stock"):
+            r = native("stock" if m == "stock" else "warm", 30)
+            r.update(meter=m, layer="hysteria", direct=False, mux=0, early=False, brutal_mbps=60)
+            r["resources"] = [
+                {n: dict(x[n], write_calls=10*i, write_bytes=200*i) for n in ("client", "core")}
+                for i, x in enumerate(r["resources"])]
+            rows.append(r)
+        result = compare(rows, "hy2-meter", DIGEST)
+        self.assertEqual(result["results"][1]["io"]["core"]["write_calls"], 60)
+        self.assertEqual(result["p95_reduction_pct"][1]["mapped"], 33.33)
+        with self.assertRaises(ValueError):
+            compare(rows, "hy2-soak", DIGEST)
+        rows[2]["meter"] = "append"
+        with self.assertRaises(ValueError):
+            compare(rows, "hy2-meter", DIGEST)
+        rows[2]["meter"] = "mapped"
+        rows[1]["resources"][2]["core"]["write_calls"] = 0
+        with self.assertRaises(ValueError):
+            compare(rows, "hy2-meter", DIGEST)
 
     def test_plain_paths_and_direct_negative_control(self):
         rows = []

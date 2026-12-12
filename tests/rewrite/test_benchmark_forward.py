@@ -274,6 +274,7 @@ class EdgeModes(unittest.TestCase):
                 "native-soak-128", "native-soak-1024",
                 "double-loss", "double-healthy", "double-weak", "double-backup",
                 "jitter-loss", "jitter-healthy", "jitter-weak", "jitter-backup",
+                "dial-hy2-predict", "dial-hy2-demand", "dial-hy2-meter", "dial-hy2-soak-stock", "dial-hy2-soak-append", "dial-hy2-soak-mapped",
                 "dial-weak", "dial-cut", "dial-paths", "dial-pairs", "dial-burst", "dial-soak-stock", "dial-soak-warm",
                 "reserve-clean", "reserve-cut", "reserve-long",
                 "rollover-3", "rollover-4", "rto-up", "rto-down", "rto-mixed", "rto-paired",
@@ -325,6 +326,33 @@ class EdgeModes(unittest.TestCase):
                             self.assertEqual(row["LOSS"], "0%" if case == "loss" else "0.25%")
                         continue
                     self.assertTrue(all(row["JITTER"] == "off" for row in rows))
+                    if mode == "dial-hy2-predict":
+                        self.assertEqual([r["DEMAND"] for r in rows],
+                                         "eager adaptive predict predict eager adaptive adaptive predict eager".split())
+                        self.assertEqual([r["PATTERN"] for r in rows], ["17"]*3+["43"]*3+["77"]*3)
+                        self.assertTrue(all(r["METER"] == "mapped" for r in rows))
+                        continue
+                    if mode == "dial-hy2-demand":
+                        self.assertEqual([r["DEMAND"] for r in rows],
+                                         "eager adaptive strict strict eager adaptive adaptive strict eager".split())
+                        for r in rows:
+                            self.assertEqual(r["METER"], "mapped")
+                            self.assertEqual(r["RESERVE"], "warm")
+                            self.assertEqual(r["LAYER"], "hysteria")
+                        continue
+                    self.assertTrue(all(r["DEMAND"] == "off" for r in rows))
+                    if mode.startswith("dial-hy2-"):
+                        methods = ["stock", "append", "mapped", "mapped", "stock", "append",
+                                   "append", "mapped", "stock"] if mode == "dial-hy2-meter" else [mode.split("-")[-1]]
+                        self.assertEqual([r["METER"] for r in rows], methods)
+                        for r in rows:
+                            self.assertEqual(r["RESERVE"], "stock" if r["METER"] == "stock" else "warm")
+                            self.assertEqual(r["SOAK_SECONDS"], "0" if mode == "dial-hy2-meter" else "1800")
+                            self.assertEqual(r["LAYER"], "hysteria")
+                            self.assertEqual(r["EXIT_DELAY"], "20")
+                            self.assertEqual(r["PLAIN_PATH"], "1")
+                        continue
+                    self.assertTrue(all(r["METER"] == "off" for r in rows))
                     if mode.startswith("dial-"):
                         expected = ["stock", "warm", "warm", "stock", "stock", "warm"]
                         if mode == "dial-paths":

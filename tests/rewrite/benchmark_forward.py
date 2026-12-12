@@ -161,10 +161,24 @@ if NATIVE and (
 if REQUESTS != 390 and not (NATIVE and ROLLOVER and REQUESTS == 7200):
     raise ValueError("long run requires native trial")
 PLAIN_PATH = os.getenv("BENCH_PLAIN_PATH") == "1"
+METER = os.getenv("BENCH_METER", "off")
+DEMAND = os.getenv("BENCH_DEMAND", "off")
+PATTERN = int(os.getenv("BENCH_PATTERN", "0"))
+if PATTERN and (PATTERN not in (17, 43, 77) or DEMAND not in ("eager", "adaptive", "predict")):
+    raise ValueError("unknown arrival trial")
+if DEMAND != "off" and (
+    DEMAND not in ("eager", "strict", "adaptive", "predict") or METER != "mapped" or SOAK
+):
+    raise ValueError("invalid sparse demand profile")
+if METER != "off" and (
+    METER not in ("stock", "append", "mapped") or not PLAIN_PATH or LAYER != "hysteria"
+    or (METER == "stock") != (os.getenv("BENCH_RESERVE") == "stock")
+):
+    raise ValueError("requires Hysteria2 meter comparison")
 if PLAIN_PATH and (
     not TRIAL_SERVER or not PROFILE or ROLLOVER != 4 or MUX or EARLY or BURST or MIXED
     or LAYER not in ("reality", "hysteria", "websocket") or EXIT_EDGE == DIRECT
-    or MIHOMO or HTTP_EXIT or NATIVE or FAST != "off" or SOAK
+    or MIHOMO or HTTP_EXIT or NATIVE or FAST != "off" or (SOAK and METER == "off")
     or os.getenv("BENCH_RESERVE") not in ("stock", "warm")
 ):
     raise ValueError("requires plain native dialer comparison")
@@ -406,10 +420,16 @@ def throttles():
         return None
 
 
+def meter_io(pid):
+    io = dict(line.split() for line in Path(f"/proc/{pid}/io").read_text().splitlines())
+    return dict(write_calls=int(io["syscw:"]), write_bytes=int(io["wchar:"]))
+
+
 def counters(processes):
     return {
         name: dict(
             cpu=cpu(p.pid),
+            **(meter_io(p.pid) if METER != "off" else {}),
             rss_kib=int(
                 Path(f"/proc/{p.pid}/status").read_text().split("VmRSS:")[1].split()[0]
             ),
@@ -553,7 +573,18 @@ def reserve_metrics(bridge, start_cpu):
         if set(data) - set(b"HMSPFC"):
             raise ValueError("invalid reserve events")
         extra.update(digest=os.environ["BENCH_NATIVE_DIGEST"], soak=SOAK)
-        if RESERVE != "stock" and not DIRECT:
+        if METER != "off":
+            extra.update(meter=METER)
+        mapped = Path("reserve.counts")
+        keys = ("hit", "miss", "stale", "prepared", "failed", "cut")
+        if METER == "mapped":
+            import struct
+            if events.exists():
+                raise ValueError("unexpected file events")
+            extra["stats"] = dict(zip(keys, struct.unpack("<6Q", mapped.read_bytes())))
+        elif mapped.exists():
+            raise ValueError("unexpected mapped counters")
+        elif RESERVE != "stock" and not DIRECT:
             extra["stats"] = {key: data.count(code) for key, code in zip(
                 ("hit", "miss", "stale", "prepared", "failed", "cut"), b"HMSPFC")}
         elif data:
@@ -594,6 +625,40 @@ def measure_crossload(core, connect, bulk_connect, processes, bridge=None):
 
     before = throttles()
     short, transfers, beats, resources = [], [], [], []
+    if DEMAND != "off":
+        start_cpu = time.process_time()
+        origin = time.monotonic()
+        stages = [
+            ("pairs", 8, [i*2+j for i in range(4) for j in (0, 0.5)]),
+            ("sparse", 20, [8+i*1.5 for i in range(8)]),
+            ("recovery", 28, [20+i*2+j for i in range(4) for j in (0, 0.5)]),
+            ("dense", 39, [28+i/4 for i in range(40)]),
+        ]
+        if PATTERN:
+            from demand_schedule import schedule
+            stages = schedule(PATTERN)
+        resources.append(counters(processes))
+        snapshots = []
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for phase, end, offsets in stages:
+                for offset in offsets:
+                    scheduled = origin+offset
+                    time.sleep(max(0, scheduled-time.monotonic()))
+                    short.append(pool.submit(exchange, len(short)+1, scheduled, b"e"))
+                time.sleep(max(0, origin+end-0.1-time.monotonic()))
+                snapshots.append(dict(phase=phase, stats=reserve_metrics(None, start_cpu)["stats"]))
+                resources.append(counters(processes))
+            samples = [task.result() for task in short]
+            if PATTERN:
+                for item, offset in zip(samples, (t for _, _, ts in stages for t in ts), strict=True):
+                    item["offset_s"] = offset
+            time.sleep(max(0, origin+stages[-1][1]-time.monotonic()))
+        print(json.dumps(dict(
+            **reserve_metrics(None, start_cpu), samples=samples, resources=resources,
+            elapsed=round(time.monotonic()-origin, 3), demand=DEMAND, snapshots=snapshots, pattern=PATTERN,
+            throttles=throttles()-before, edge_loss=os.environ["BENCH_LOSS"],
+        )), flush=True)
+        return
     if RESERVE_BURST:
         start_cpu = time.process_time()
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -1812,7 +1877,8 @@ def run():
             if (Path("/proc/self/ns/net").readlink().as_posix() == os.environ["BENCH_PARENT_NET"]
                     or digest.hexdigest() != os.environ["BENCH_NATIVE_DIGEST"]):
                 raise RuntimeError("requires a private namespace and verified trial server")
-            server_env = dict(env, XCLI_RESERVE_FIXTURE=RESERVE)
+            server_env = dict(env, XCLI_RESERVE_FIXTURE=RESERVE, XCLI_RESERVE_METER=METER,
+                              XCLI_RESERVE_DEMAND=DEMAND)
         with contextlib.ExitStack() as stack:
 
             def start_pair():

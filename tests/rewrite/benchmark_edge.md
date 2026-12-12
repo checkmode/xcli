@@ -1030,3 +1030,48 @@ The SSH runner sends the verified server executable to a temporary
 directory and launches it only inside the unprivileged private fixture.
 No installed executable or service is replaced. Return to the standard
 runner modes without a trial binary to remove the experiment.
+
+### Hysteria2 metering and demand
+
+Use the same clean source and machine prerequisites as the native exit
+reserve. Run the commands from `tests/rewrite`. Set `OUT` to a fresh
+scratch directory and `LAB_HOST` to an authorized isolated Linux host.
+
+```sh
+python3 build_reserve.py "$XRAY_SOURCE" --race --meter
+python3 build_reserve.py "$XRAY_SOURCE" --race --meter --demand
+python3 build_reserve.py "$XRAY_SOURCE" --race --meter --predict
+export GOOS=linux GOARCH=amd64 CGO_ENABLED=0
+python3 build_reserve.py "$XRAY_SOURCE" "$OUT/trial" --meter
+python3 build_reserve.py "$XRAY_SOURCE" "$OUT/demand" --meter --demand
+python3 build_reserve.py "$XRAY_SOURCE" "$OUT/predict" --meter --predict
+for mode in meter demand predict soak-stock soak-append soak-mapped; do
+    case "$mode" in demand|predict) binary="$OUT/$mode" ;; *) binary="$OUT/trial" ;; esac
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-$mode" --trial-server "$binary" > "$OUT/$mode.jsonl" || exit 1
+    case "$mode" in soak-*) continue ;; esac
+    digest=$(shasum -a 256 "$binary" | cut -d ' ' -f1)
+    python3 check_dial.py "hy2-$mode" "$digest" "$OUT/$mode.jsonl" || exit 1
+done
+digest=$(shasum -a 256 "$OUT/trial" | cut -d ' ' -f1)
+python3 check_dial.py hy2-soak "$digest" "$OUT/soak-stock.jsonl" "$OUT/soak-append.jsonl" "$OUT/soak-mapped.jsonl"
+```
+
+All cases use Hysteria2 at 60 Mbps force-brutal, 40 ms access RTT,
+40 ms fixed SOCKS RTT and no imposed loss. Three short comparisons rotate
+the order of preparation disabled, append-per-event and mapped counting.
+Each long arm uses the same 30-minute workload as the split WebSocket
+run, on the ordinary Hysteria2 port without Mux. Read process write
+syscall deltas from /proc/PID/io. These include network writes. The
+mapped variant creates a single 48-byte shared snapshot in the private
+working directory. The driver reads it after traffic settles.
+
+Demand trials only use short echoes, no bulk transfers or heartbeat
+that could prime the exit. Each fresh process set retains its demand
+history across four phases. The deterministic trial compares eager,
+two-gap cooldown and strict recent-demand admission. The seeded trials
+compare eager, cooldown and gap prediction with exact scheduled offsets
+in the raw records. The policies select whether to prepare another
+socket. They never block foreground dials or reuse authenticated sockets.
+The one-second expiry and one-spare limit are unchanged. All trials
+use the same loopback-only builder guard. Omit trial flags and select
+an ordinary runner mode to remove the experiment.

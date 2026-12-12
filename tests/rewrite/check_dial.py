@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+from demand_schedule import schedule
 from check_native import latency, resources, sample
 from check_reserve import verify
 from check_rto import check
@@ -41,7 +42,69 @@ def burst(rows, digest, slots):
     return result
 
 
+def demand(rows, digest, *, predict=False):
+    order = ("eager", "adaptive", "strict", "strict", "eager", "adaptive",
+             "adaptive", "strict", "eager")
+    if predict:
+        order = ("eager", "adaptive", "predict", "predict", "eager", "adaptive",
+                 "adaptive", "predict", "eager")
+    check(len(rows) == len(order) and len(digest) == 64 and
+          all(c in "0123456789abcdef" for c in digest), "incomplete demand trial")
+    keys = ("hit", "miss", "prepared", "stale", "failed", "cut")
+    results = []
+    for row, arm in zip(rows, order):
+        seed = (17, 43, 77)[len(results)//3] if predict else 0
+        if predict:
+            stages = schedule(seed)
+            phases = [(name, len(offsets)) for name, _, offsets in stages]
+            duration = stages[-1][1]
+            check([s["offset_s"] for s in row["samples"]] ==
+                  [t for _, _, offsets in stages for t in offsets], "changed schedule")
+        else:
+            phases = [("pairs", 8), ("sparse", 8), ("recovery", 8), ("dense", 40)]
+            duration = 39
+        check(row.get("pattern", 0) == seed and row["demand"] == arm and row["digest"] == digest and row["meter"] == "mapped"
+              and row["layer"] == "hysteria" and row["brutal_mbps"] == 60
+              and row["reserve"] == "warm" and row["exit_rtt_ms"] == 40 and not row["direct"]
+              and row["edge_loss"] == "0%" and row["throttles"] == row["soak"] == 0
+              and duration-0.001 <= row["elapsed"] <= duration+1, "incorrect demand profile")
+        samples = row["samples"]
+        check(len(samples) == sum(n for _, n in phases) and len(row["snapshots"]) == 4, "missing samples")
+        for i, s in enumerate(samples):
+            sample(s, i+1)
+            check(s["op"] == "e" and 0 < s["ttfb_ms"] <= s["ms"], "invalid timing")
+        previous = dict.fromkeys(keys, 0)
+        summary = {}
+        lo = 0
+        for (label, length), snapshot in zip(phases, row["snapshots"]):
+            hi = lo+length
+            stats = snapshot["stats"]
+            check(snapshot["phase"] == label and set(stats) == set(keys)
+                  and all(type(stats[k]) is int and stats[k] >= previous[k] for k in keys)
+                  and stats["hit"] + stats["miss"] == hi
+                  and stats["prepared"]-stats["stale"]-stats["hit"] in (0, 1)
+                  and stats["failed"] == stats["cut"] == 0, "bad phase counters")
+            times = [s["ttfb_ms"] for s in samples[lo:hi]]
+            summary[label] = dict(events={k: stats[k]-previous[k] for k in keys},
+                                  ttfb_ms=latency(times), mean_ms=round(sum(times)/len(times), 3))
+            previous = stats
+            lo = hi
+        end = row["stats"]
+        check(end == previous or end == dict(previous, stale=previous["stale"]+1),
+              "inconsistent final event counts")
+        check(end["prepared"] == end["hit"]+end["stale"], "reserve did not drain")
+        results.append(dict(arm=arm, seed=seed, phases=summary, stats=end,
+                            mean_ms=round(sum(s["ttfb_ms"] for s in samples)/len(samples), 3),
+                            total_dials=end["prepared"]+end["miss"],
+                            ttfb_ms=latency([s["ttfb_ms"] for s in samples])))
+    return results
+
+
 def compare(rows, mode, digest, slots=1):
+    if mode in ("hy2-demand", "hy2-predict"):
+        return demand(rows, digest, predict=mode == "hy2-predict")
+    if mode in ("hy2-meter", "hy2-soak"):
+        return verify(rows, mode, digest=digest, layer="hysteria")
     if mode == "burst":
         return burst(rows, digest, slots)
     if mode == "paths":
@@ -57,7 +120,7 @@ def compare(rows, mode, digest, slots=1):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("weak", "pairs", "paths", "burst", "cut", "soak"))
+    parser.add_argument("mode", choices=("hy2-predict", "hy2-demand", "hy2-meter", "hy2-soak", "weak", "pairs", "paths", "burst", "cut", "soak"))
     parser.add_argument("digest")
     parser.add_argument("files", nargs="+", type=Path)
     parser.add_argument("--slots", type=int, choices=(1, 4), default=1)

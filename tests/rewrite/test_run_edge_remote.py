@@ -26,7 +26,7 @@ class RemoteRunner(unittest.TestCase):
         self.assertEqual(job["parent"], "/var/tmp/test path")
         self.assertEqual(job["xray"], "/opt/custom/xray")
         self.assertEqual(set(job["files"]), {
-            "tests/rewrite/benchmark_edge.sh", "tests/rewrite/benchmark_forward.py", "tests/rewrite/exit_reserve.py",
+            "tests/rewrite/benchmark_edge.sh", "tests/rewrite/benchmark_forward.py", "tests/rewrite/exit_reserve.py", "tests/rewrite/demand_schedule.py",
             "rewrite/client/transport_breaker.py", "rewrite/client/ws_mux.py", "rewrite/deploy/fast_open.py",
         })
 

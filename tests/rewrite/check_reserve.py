@@ -12,11 +12,14 @@ def verify(rows, mode, *, digest=None, layer=None):
     native = digest is not None
     plain = layer is not None
     direct = layer == "reality"
+    measured = mode in ("hy2-meter", "hy2-soak")
+    if measured:
+        check(layer == "hysteria" and native, "wrong meter profile")
     if plain:
-        check(native and mode == "long" and layer in ("hysteria", "reality", "websocket"),
+        check(native and (mode == "long" or measured) and layer in ("hysteria", "reality", "websocket"),
               "invalid plain profile")
-    soak = mode == "soak"
-    check(mode in ("clean", "long", "cut") or (mode in ("soak", "weak") and native), "unknown reserve trial")
+    soak = mode in ("soak", "hy2-soak")
+    check(measured or mode in ("clean", "long", "cut") or (mode in ("soak", "weak") and native), "unknown reserve trial")
     seconds = 1800 if soak else 30
     count = seconds*4
     transfers = count//20
@@ -25,9 +28,17 @@ def verify(rows, mode, *, digest=None, layer=None):
     order = ["cut"] if mode == "cut" else ["stock", "warm", "warm", "stock", "stock", "warm"]
     if soak:
         order = ["stock", "warm"]
+    methods = []
+    if measured:
+        methods = ["stock", "append", "mapped"]
+        if not soak:
+            methods.extend(["mapped", "stock", "append", "append", "mapped", "stock"])
+        order = ["stock" if m == "stock" else "warm" for m in methods]
     check(len(rows) == len(order), "incomplete comparison")
     results = []
     for row, arm in zip(rows, order):
+        method = methods[len(results)] if measured else None
+        check(row.get("meter") == method, "wrong event measurement")
         if native:
             check(row["digest"] == digest and row["soak"] == (1800 if soak else 0)
                   and "exit_rtt_ms" in row, "wrong trial binary or duration")
@@ -38,7 +49,7 @@ def verify(rows, mode, *, digest=None, layer=None):
             check(row["direct"] is direct and row["brutal_mbps"] == (60 if layer == "hysteria" else None),
                   "wrong exit or rate")
         # Initial clean and fault records predate the configurable exit delay.
-        check(row["reserve"] == arm and row.get("exit_rtt_ms", 20) == (0 if direct else 40 if mode in ("long", "weak", "soak") else 20)
+        check(row["reserve"] == arm and row.get("exit_rtt_ms", 20) == (0 if direct else 40 if mode in ("long", "weak", "soak") or measured else 20)
               and row["edge_loss"] == ("0.25%" if mode == "weak" else "0%") and row["frequency"] == 4
               and row["early"] is (not plain) and row["mux"] == int(not plain) and row["throttles"] == 0
               and seconds <= row["elapsed"] <= seconds+5, "wrong workload or order")
@@ -88,7 +99,26 @@ def verify(rows, mode, *, digest=None, layer=None):
                 scheduled_ttfb_ms=latency([round(s["ttfb_ms"]+s["lag_ms"], 3) for s in row["samples"]]),
                 usage=usage,
             )
+        if measured:
+            io = {}
+            for name in names:
+                io[name] = {}
+                for key in ("write_calls", "write_bytes"):
+                    values = [s[name][key] for s in row["resources"]]
+                    check(all(type(v) is int and v >= 0 for v in values) and values == sorted(values)
+                          and values[-1] > values[0], "invalid write counters")
+                    io[name][key] = values[-1]-values[0]
+            results[-1].update(meter=method, io=io)
     reductions = []
+    if measured:
+        batches = []
+        for i in range(0, len(results), 3):
+            group = {r["meter"]: r for r in results[i:i+3]}
+            batches.append({
+                m: round(100*(1-group[m]["ttfb_ms"]["p95"]/group["stock"]["ttfb_ms"]["p95"]), 2)
+                for m in ("append", "mapped")})
+        return dict(mode=mode, results=results, p95_reduction_pct=batches)
+
     if mode != "cut":
         for i in range(0, len(order), 2):
             pair = {r["arm"]: r["ttfb_ms" if native else "ms"]["p95"] for r in results[i:i+2]}

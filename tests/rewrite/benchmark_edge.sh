@@ -48,7 +48,7 @@ run_case() {
         streams=$1 layer=$2 mux=$3 loss=$4 soak=$5
         systemd-run --expand-environment=no --quiet --wait --collect --pipe \
             --setenv="XRAY=${XRAY:-/usr/local/lib/xcli/xray}" \
-            --setenv="BENCH_PLAIN_PATH=${plain_path:-0}" --setenv="BENCH_RESERVE_BURST=${reserve_burst:-0}" --setenv="BENCH_TRIAL_SERVER=${BENCH_TRIAL_SERVER:-}" \
+            --setenv="BENCH_PATTERN=${pattern:-0}" --setenv="BENCH_DEMAND=${demand:-off}" --setenv="BENCH_METER=${meter:-off}" --setenv="BENCH_PLAIN_PATH=${plain_path:-0}" --setenv="BENCH_RESERVE_BURST=${reserve_burst:-0}" --setenv="BENCH_TRIAL_SERVER=${BENCH_TRIAL_SERVER:-}" \
             --setenv="BENCH_NATIVE_CLIENT=${BENCH_NATIVE_CLIENT:-}" --setenv="BENCH_NATIVE_DIGEST=${BENCH_NATIVE_DIGEST:-}" \
             --setenv="BENCH_AGED=$aged" --setenv="BENCH_CROSSLOAD=$crossload" --setenv="BENCH_NATIVE=$native" --setenv="BENCH_REQUESTS=$requests" \
             --setenv="BENCH_RTO=$rto" --setenv="BENCH_FLOOR=$floor" --setenv="BENCH_SEED=$seed" \
@@ -188,6 +188,38 @@ case "${1:-baseline}" in
                 run_case 4 websocket 0 "$loss" 0 1
             done
         fi ;;
+    dial-hy2-predict)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        plain_path=1 rollover=4 exit_delay=20 exit_edge=1 reserve=warm meter=mapped
+        for pattern in 17 43 77; do
+            case "$pattern" in
+                17) policies="eager adaptive predict" ;;
+                43) policies="predict eager adaptive" ;;
+                77) policies="adaptive predict eager" ;;
+            esac
+            for demand in $policies; do
+                run_case 4 hysteria 0 0% 0
+            done
+        done ;;
+    dial-hy2-demand)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        plain_path=1 rollover=4 exit_delay=20 exit_edge=1 reserve=warm meter=mapped
+        for demand in eager adaptive strict strict eager adaptive adaptive strict eager; do
+            run_case 4 hysteria 0 0% 0
+        done ;;
+    dial-hy2-meter|dial-hy2-soak-stock|dial-hy2-soak-append|dial-hy2-soak-mapped)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        plain_path=1 rollover=4 exit_delay=20 exit_edge=1
+        order=${1##*-} duration=1800
+        if [ "$order" = meter ]; then
+            order="stock append mapped mapped stock append append mapped stock"
+            duration=0
+        fi
+        for meter in $order; do
+            reserve=warm
+            if [ "$meter" = stock ]; then reserve=stock; fi
+            run_case 4 hysteria 0 0% "$duration"
+        done ;;
     dial-paths)
         test -n "${BENCH_TRIAL_SERVER:-}"
         plain_path=1 rollover=4 exit_delay=20

@@ -13,7 +13,7 @@ HASHES = {
 }
 
 
-def render(name, raw, *, window=False, ttl=1):
+def render(name, raw, *, window=False, ttl=1, meter=False, demand=False, predict=False):
     if hashlib.sha256(raw).hexdigest() != HASHES[name]:
         raise ValueError("requires unmodified Xray 1b1647c SOCKS source")
     text = raw.decode()
@@ -61,10 +61,23 @@ func ClientHandshake(request *protocol.RequestHeader, reader io.Reader, writer i
     if window:
         text = text.replace("reserve singleReserve", "reserve windowReserve")
         reserve += Path(__file__).with_name("reserve_window.go.inc").read_text()
+    if meter:
+        text = text.replace('"context"', '"context"\n "encoding/binary"\n "strings"', 1)
+        reserve = reserve.replace("func markReserve(", "func appendReserve(", 1)
+        reserve += Path(__file__).with_name("reserve_meter.go.inc").read_text()
+    if demand or predict:
+        if not meter or window or ttl != 1:
+            raise ValueError("demand trial requires one metered one-second slot")
+        reserve = reserve.replace("type singleReserve struct {",
+                                  "type singleReserve struct {\n    demand reserveDemand", 1)
+        reserve = reserve.replace("    if !r.filling {",
+                                  "    if r.demand.allow(time.Now(), conn != nil) && !r.filling {", 1)
+        policy = "reserve_predict.go.inc" if predict else "reserve_demand.go.inc"
+        reserve += Path(__file__).with_name(policy).read_text()
     return text + reserve
 
 
-def build(source, destination, *, race=False, window=False, ttl=1):
+def build(source, destination, *, race=False, window=False, ttl=1, meter=False, demand=False, predict=False):
     source = source.resolve(strict=True)
     with tempfile.TemporaryDirectory() as folder:
         temp = Path(folder)
@@ -72,10 +85,19 @@ def build(source, destination, *, race=False, window=False, ttl=1):
         for name in HASHES:
             original = source / "proxy/socks" / name
             replacement = temp / name
-            replacement.write_text(render(name, original.read_bytes(), window=window, ttl=ttl))
+            replacement.write_text(render(name, original.read_bytes(), window=window, ttl=ttl, meter=meter, demand=demand, predict=predict))
             subprocess.run(["gofmt", "-w", str(replacement)], check=True)
             files[str(original)] = str(replacement)
         if race:
+            if predict:
+                files[str(source / "proxy/socks/reserve_predict_test.go")] = str(
+                    Path(__file__).resolve().with_name("reserve_predict_test.go.inc"))
+            if demand or predict:
+                files[str(source / "proxy/socks/reserve_demand_test.go")] = str(
+                    Path(__file__).resolve().with_name("reserve_demand_test.go.inc"))
+            if meter:
+                files[str(source / "proxy/socks/reserve_meter_test.go")] = str(
+                    Path(__file__).resolve().with_name("reserve_meter_test.go.inc"))
             if window:
                 files[str(source / "proxy/socks/reserve_window_test.go")] = str(
                     Path(__file__).resolve().with_name("reserve_window_test.go.inc"))
@@ -102,8 +124,11 @@ if __name__ == "__main__":
     parser.add_argument("destination", nargs="?", type=Path)
     parser.add_argument("--window", action="store_true", help="use four demand-filled slots")
     parser.add_argument("--ttl", type=int, choices=(1, 3), default=1, help="idle limit in seconds")
+    parser.add_argument("--predict", action="store_true", help="include gap prediction on the synthetic exit")
+    parser.add_argument("--demand", action="store_true", help="include the sparse traffic trial")
+    parser.add_argument("--meter", action="store_true", help="enable optional shared counter instrumentation")
     parser.add_argument("--race", action="store_true")
     args = parser.parse_args()
     if args.race == bool(args.destination):
         parser.error("choose either --race or a destination")
-    build(args.source, args.destination, race=args.race, window=args.window, ttl=args.ttl)
+    build(args.source, args.destination, race=args.race, window=args.window, ttl=args.ttl, meter=args.meter, demand=args.demand, predict=args.predict)
