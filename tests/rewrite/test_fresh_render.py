@@ -7,10 +7,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'rewrite/deploy'))
 import render
+import core_network
 
 XRAY = os.environ.get('XCLI_TEST_XRAY', '')
 NGINX = os.environ.get('XCLI_TEST_NGINX', '')
@@ -52,6 +54,10 @@ class FreshConfiguration(unittest.TestCase):
             self.assertIn('--dports 8080,10085,10080,10443,18080', panel['firewall'])
             node = render.node(ROOT, 'node.example.com', '8.8.4.4', 'www.bing.com', keys, 443,
                                ['1.1.1.1'], 'https://panel.example.com')
+            with patch('core_network.socket.getaddrinfo', return_value=[object()]):
+                dns = 'nameserver 1.1.1.1'
+                self.assertTrue(core_network.ipv4_only(panel['core'], dns))
+                self.assertFalse(core_network.ipv4_only(panel6['core'], dns))
             self.assertEqual(panel['worker']['core_unit'], 'xcli-core.service')
             self.assertIn('XCLI_PROBE_UUID=' + panel['monitor']['uuid'], panel['environment'])
             self.assertEqual(node['node']['token'], node['registration']['key'])

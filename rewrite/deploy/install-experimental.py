@@ -26,6 +26,7 @@ import install
 import install_node
 from certificate import install_tls
 from provision import XRAY_ASSETS, XRAY_VERSION, private_file, write_json
+import core_network
 import dualstack
 import render
 
@@ -85,12 +86,19 @@ echo '实验服务已停止；用户数据、凭据、证书与日志均保留�
         archive.unlink()
         return self.run([base / 'xray', 'x25519'], capture=True).decode()
 
-    def install_units(self):
+    def install_units(self, core):
         names = ['xcli-firewall', 'xcli-node'] if self.role == 'node' else [
             'xcli-firewall', 'xcli-core', 'xcli-panel', 'xcli-web', 'xcli-monitor', 'xcli-import', 'xcli-webshare']
         for name in names:
-            self.copy(SOURCE / 'rewrite/deploy' / (name + '.service.example'),
-                      Path('/etc/systemd/system') / (name + '.service'))
+            source = SOURCE / 'rewrite/deploy' / (name + '.service.example')
+            target = Path('/etc/systemd/system') / (name + '.service')
+            if name == 'xcli-core':
+                text = core_network.unit_text(source.read_text(), core,
+                                              Path('/etc/resolv.conf').read_text(),
+                                              getattr(self.args, 'ipv6', False))
+                private_file(target, text, 0o644)
+            else:
+                self.copy(source, target)
         self.services_installed = True
         self.run(['systemctl', 'daemon-reload'])
 
@@ -151,7 +159,7 @@ echo '实验服务已停止；用户数据、凭据、证书与日志均保留�
             private_file('/etc/xcli-node/revision', self.args.commit + '\n', 0o600)
         private_file('/usr/local/lib/xcli/firewall.sh', data['firewall'], 0o755)
         self.settings, self.nginx_text = data['settings'], data['nginx']
-        self.install_units()
+        self.install_units(data['core'])
 
     def certificate(self):
         self.step('配置 HTTPS 证书')
