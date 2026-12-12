@@ -41,8 +41,14 @@ class FreshConfiguration(unittest.TestCase):
                                  ['1.1.1.1'], 1001, 1001, 1002, 1002)
             custom_port = render.panel(ROOT, 'panel.example.com', '8.8.8.8', 'www.bing.com', keys, 19443,
                                        ['1.1.1.1'], 1001, 1001, 1002, 1002)
+            h2 = render.supports_http2(subprocess.check_output([NGINX, '-V'], stderr=subprocess.STDOUT, text=True))
             panel6 = render.panel(ROOT, 'panel.example.com', '8.8.8.8', 'www.bing.com', keys, 443,
-                                  ['1.1.1.1'], 1001, 1001, 1002, 1002, True)
+                                  ['1.1.1.1'], 1001, 1001, 1002, 1002, True, http2=h2)
+            self.assertEqual(panel6['nginx'].count('http2 on;'), int(h2))
+            self.assertNotIn('http2 on;', panel['nginx'])
+            self.assertIn('proxy_http_version 1.1;', panel6['nginx'])
+            self.assertIn('proxy_set_header Upgrade $http_upgrade;', panel6['nginx'])
+            self.assertNotIn(' quic', panel6['nginx'])
             self.assertIn('return 301 https://panel.example.com:19443$request_uri;', custom_port['nginx'])
             self.assertIn('proxy_read_timeout 120s;', panel['nginx'])
             self.assertIn('listen [::]:443 ipv6only=on;', panel6['nginx'])
@@ -54,6 +60,7 @@ class FreshConfiguration(unittest.TestCase):
             self.assertIn('--dports 8080,10085,10080,10443,18080', panel['firewall'])
             node = render.node(ROOT, 'node.example.com', '8.8.4.4', 'www.bing.com', keys, 443,
                                ['1.1.1.1'], 'https://panel.example.com')
+            self.assertNotIn('http2 on;', node['nginx'])
             with patch('core_network.socket.getaddrinfo', return_value=[object()]):
                 dns = 'nameserver 1.1.1.1'
                 self.assertTrue(core_network.ipv4_only(panel['core'], dns))

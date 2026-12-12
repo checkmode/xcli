@@ -31,6 +31,15 @@ import dualstack
 import render
 
 
+def nginx_http2(binary='nginx'):
+    try:
+        build = subprocess.check_output([binary, '-V'], stderr=subprocess.STDOUT,
+                                        text=True, errors='replace', timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return render.supports_http2(build)
+
+
 class Installer(install.Installer):
     def __init__(self, args, arch, resolvers, role, release, node_binary):
         super().__init__(args, arch, resolvers)
@@ -122,7 +131,8 @@ echo '实验服务已停止；用户数据、凭据、证书与日志均保留�
             self.directory('/etc/xcli/hysteria-tls', 0o750, group='xgateway')
             data = render.panel(self.args.source, self.args.domain, self.args.public_ip, self.args.reality_sni,
                                 key_output, self.args.public_port, self.resolvers, panel_user.pw_uid,
-                                panel_gid, probe_user.pw_uid, probe_gid, getattr(self.args, 'ipv6', False))
+                                panel_gid, probe_user.pw_uid, probe_gid, getattr(self.args, 'ipv6', False),
+                                http2=nginx_http2())
             for name, value in (('settings.json', data['settings']), ('core.json', data['core'])):
                 path = Path('/etc/xcli') / name
                 write_json(path, value)

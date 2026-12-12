@@ -6,6 +6,7 @@ machine or contact a remote service.
 """
 from pathlib import Path
 import importlib.util
+import re
 import secrets
 import sys
 
@@ -63,8 +64,15 @@ def _firewall(address, resolvers, port, ipv6):
     return firewall
 
 
+def supports_http2(build):
+    """Only emit the server-level directive supported since Nginx 1.25.1."""
+    version = re.search(r'^nginx version: nginx/(\d+)\.(\d+)\.(\d+)\b', build, re.M)
+    return (version is not None and tuple(map(int, version.groups())) >= (1, 25, 1)
+            and '--with-http_v2_module' in build.split())
+
+
 def panel(source, domain, address, sni, key_output, port, resolvers,
-          panel_uid, panel_gid, probe_uid, probe_gid, ipv6=False):
+          panel_uid, panel_gid, probe_uid, probe_gid, ipv6=False, http2=False):
     settings = settings_for(domain, address, sni, key_output, port)
     core = _core(settings, '/etc/xcli/hysteria-tls', ipv6)
     core['policy']['levels']['0']['statsUserOnline'] = True
@@ -73,6 +81,11 @@ def panel(source, domain, address, sni, key_output, port, resolvers,
     nginx = render_nginx(source, settings, '/etc/xcli/hysteria-tls/bundle.pem',
                          '/etc/xcli/hysteria-tls/bundle.pem')
     nginx = _dualstack_nginx(nginx, port, ipv6)
+    if http2:
+        tls = 'listen 127.0.0.1:8443 ssl proxy_protocol;'
+        if nginx.count(tls) != 1:
+            raise ValueError('Nginx 模板缺少唯一的面板 TLS 入口')
+        nginx = nginx.replace(tls, tls + '\n        http2 on;')
     websocket_header = '            proxy_set_header Host $host;'
     if nginx.count(websocket_header) != 1:
         raise ValueError('Nginx 模板缺少 WebSocket 转发入口')

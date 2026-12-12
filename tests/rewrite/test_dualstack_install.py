@@ -15,6 +15,22 @@ installer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(installer)
 
 
+class PanelProtocols(unittest.TestCase):
+    def test_http2_requires_module_and_modern_directive(self):
+        for version, flag, expected in [
+            ('1.25.1', '--with-http_v2_module', True),
+            ('1.28.3', '--with-http_v2_module', True),
+            ('1.25.0', '--with-http_v2_module', False),
+            ('unknown', '--with-http_v2_module', False),
+            ('1.28.3', '--with-http_v3_module', False),
+        ]:
+            build = f'nginx version: nginx/{version}\nconfigure arguments: {flag}'
+            with self.subTest(build=build), patch.object(installer.subprocess, 'check_output', return_value=build):
+                self.assertEqual(installer.nginx_http2(), expected)
+        with patch.object(installer.subprocess, 'check_output', side_effect=OSError):
+            self.assertFalse(installer.nginx_http2())
+
+
 class DualStackDomain(unittest.TestCase):
     def test_legacy_cache_keeps_domain_without_enabling_unsupported_options(self):
         args = installer.install.arguments([])
