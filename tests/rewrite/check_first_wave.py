@@ -39,6 +39,7 @@ def summarize(values):
 
 def compare(rows, profile):
     check(len(rows) == len(ORDER), "expected three pairs")
+    check(all("lead" not in r for r in rows), "unexpected ingress preparation")
     runs = [trial(r, profile, p) for r, p in zip(rows, ORDER)]
     result = {}
     for phase, span in (("cold", slice(4)), ("repeat", slice(4, None))):

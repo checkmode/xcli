@@ -274,6 +274,7 @@ class EdgeModes(unittest.TestCase):
                 "native-soak-128", "native-soak-1024",
                 "double-loss", "double-healthy", "double-weak", "double-backup",
                 "jitter-loss", "jitter-healthy", "jitter-weak", "jitter-backup",
+                "hy2-lead-fault", "hy2-lead-http", "hy2-lead-socks",
                 "hy2-first-both", "hy2-first-wave", "hy2-first-access", "hy2-first-exit",
                 "dial-hy2-group", "dial-hy2-group-single-soak", "dial-hy2-group-cut", "dial-hy2-group-pairs", "dial-hy2-group-soak", "dial-hy2-group-weak",
                 "dial-hy2-overlap", "dial-hy2-predict", "dial-hy2-demand", "dial-hy2-meter", "dial-hy2-soak-stock", "dial-hy2-soak-append", "dial-hy2-soak-mapped",
@@ -298,6 +299,22 @@ class EdgeModes(unittest.TestCase):
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
+                    if mode == "hy2-lead-fault":
+                        self.assertEqual([r["HTTP_EXIT"] for r in rows], list("011001"))
+                        self.assertTrue(all(r["LEAD"] == "fault" and r["FIRST_WAVE"] == "1" for r in rows))
+                        continue
+                    if mode.startswith("hy2-lead-"):
+                        self.assertEqual([r["LEAD"] for r in rows],
+                                         "none 0 40 120 120 40 0 none 40 none 120 0".split())
+                        for r in rows:
+                            self.assertEqual(r["HTTP_EXIT"], "1" if mode.endswith("http") else "0")
+                            self.assertEqual(r["FIRST_WAVE"], "1")
+                            self.assertEqual(r["LAYER"], "hysteria")
+                            self.assertEqual(r["EXIT_EDGE"], "1")
+                            self.assertEqual(r["ACCESS_DELAY"], "20")
+                            self.assertEqual(r["EXIT_DELAY"], "20")
+                        continue
+                    self.assertTrue(all(r["LEAD"] == "off" for r in rows))
                     if mode.startswith("hy2-first-"):
                         self.assertEqual([r["HTTP_EXIT"] for r in rows], list("011001"))
                         for r in rows:

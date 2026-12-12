@@ -1162,3 +1162,32 @@ received at the fixture and first echoed byte read by the application.
 All times share a process clock. The benchmark verifies the rest of
 the echo before accepting the timing. Use the standard modes to
 omit the instrumentation.
+
+### Overlap ingress setup with a known readiness interval
+
+Run from tests/rewrite in the same isolated environment as the first
+wave sweep. Use an empty output directory and stock Xray.
+
+```sh
+for arm in socks http fault; do
+    python3 run_edge_remote.py "$LAB_HOST" "hy2-lead-$arm" > "$OUT/$arm.jsonl" || exit 1
+    python3 check_lead.py "$arm" "$OUT/$arm.jsonl" > "$OUT/$arm.json" || exit 1
+done
+```
+
+All arms have a fixed 120 ms interval between the synthetic demand
+signal and the first four application requests. The original five
+bursts remain unchanged. Both client inbounds share the same Hysteria2
+outbound. The additional stream uses an exact loopback test listener
+on port 19446, restricted by fixture user, inbound, protocol, IP and
+port. The ordinary echo must use the fixed exit. Verify exactly four
+exit TCP accepts per burst after the first local application socket
+opens. The two legs have 40 ms RTT each. One preparation per fresh
+process starts 120, 40 or zero ms before application readiness, or
+is omitted entirely. Timing starts at the original signal.
+
+The fault arm delays the local listener by 600 ms and closes without
+replying. Record its close time and the client's observed EOF, reset or
+timeout within a further 250 ms. Compare the latest first byte in the
+initial group to the listener close time. The data requests do not
+join the probe future. Normal modes omit both the route and probe.

@@ -67,7 +67,7 @@ run_case() {
             --setenv="BENCH_PREREAD=$preread" --setenv="BENCH_FRAME_CHECK=$frames" \
             --setenv="BENCH_EARLY=${6:-0}" --setenv="BENCH_CARRIER_LOSS=$fault" \
             --setenv="BENCH_EXIT_EDGE=$exit_edge" --setenv="BENCH_PACED=$paced" \
-            --setenv="BENCH_ACCESS_DELAY=${access_delay:-20}" --setenv="BENCH_FIRST_WAVE=${first_wave:-0}" \
+            --setenv="BENCH_LEAD=${lead:-off}" --setenv="BENCH_ACCESS_DELAY=${access_delay:-20}" --setenv="BENCH_FIRST_WAVE=${first_wave:-0}" \
             --setenv="BENCH_HTTP_EXIT=$http_exit" --setenv="BENCH_DRAIN=$drain" \
             --setenv="BENCH_GATE=$gate" --setenv="BENCH_BURST=$burst" \
             --setenv="BENCH_COMBINED=$combined" \
@@ -126,6 +126,17 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
+    hy2-lead-fault)
+        first_wave=1 exit_edge=1 exit_delay=20 access_delay=20 lead=fault
+        for http_exit in 0 1 1 0 0 1; do
+            run_case 4 hysteria 0 0% 0
+        done ;;
+    hy2-lead-socks|hy2-lead-http)
+        first_wave=1 exit_edge=1 exit_delay=20 access_delay=20
+        if [ "$1" = hy2-lead-http ]; then http_exit=1; fi
+        for lead in none 0 40 120 120 40 0 none 40 none 120 0; do
+            run_case 4 hysteria 0 0% 0
+        done ;;
     hy2-first-wave|hy2-first-access|hy2-first-exit|hy2-first-both)
         first_wave=1 exit_edge=1 exit_delay=20 access_delay=20
         if [ "$1" = hy2-first-both ]; then access_delay=10 exit_delay=10; fi

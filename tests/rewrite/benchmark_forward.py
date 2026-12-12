@@ -287,6 +287,14 @@ if FIRST_WAVE and (
     raise ValueError("first wave needs stock Hysteria2 and an isolated fixed exit")
 
 
+LEAD = os.getenv("BENCH_LEAD", "off")
+if LEAD != "off" and (
+    not FIRST_WAVE or LEAD not in ("none", "0", "40", "120", "fault")
+    or os.getenv("BENCH_ACCESS_DELAY") != "20" or os.getenv("BENCH_EXIT_DELAY") != "20"
+):
+    raise ValueError("invalid ingress preparation profile")
+
+
 def receive(s, size):
     data = bytearray()
     while len(data) < size:
@@ -323,9 +331,16 @@ def accept_fixture_connect(s):
 class ExitServer(socketserver.ThreadingTCPServer):
     def server_activate(self):
         self.phases = []
+        self.accepts = []
         if FAST in ("exit", "both"):
             self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_FASTOPEN, 128)
         super().server_activate()
+
+    def get_request(self):
+        connection = super().get_request()
+        if LEAD != "off":
+            self.accepts.append(time.monotonic_ns())
+        return connection
 
     # Eight simultaneous opens exceed Python 3.14's default queue of five.
     request_queue_size = int(os.getenv("BENCH_EXIT_BACKLOG", "128"))
@@ -625,6 +640,52 @@ def reserve_metrics(bridge, start_cpu):
     return extra
 
 
+def ingress_route(client, server):
+    # Both control and treatment have identical routes. Restrict the extra
+    # destination to one synthetic echo listener and the fixture identity.
+    client["inbounds"].append(dict(client["inbounds"][0], port=19445,
+                                   settings=dict(address=HOST, port=19446, network="tcp")))
+    server["outbounds"].append(dict(protocol="freedom", tag="local-test",
+                                    settings=dict(finalRules=[dict(action="allow", ip=[HOST+"/32"])])))
+    fixed, = server["routing"]["rules"]
+    server["routing"]["rules"].insert(0, dict(fixed, ip=[HOST+"/32"], port="19446",
+                                             outboundTag="local-test"))
+    fixed.update(ip=["192.0.2.1/32"], port="443")
+
+
+def ingress_echo(listener, signal):
+    with socket.create_connection((HOST, 19445), timeout=2) as app:
+        start = time.monotonic_ns()
+        app.sendall(b"open")
+        peer, _ = listener.accept()
+        with peer:
+            peer.settimeout(2)
+            if receive(peer, 4) != b"open":
+                raise RuntimeError("bad local request")
+            arrived = time.monotonic_ns()
+            if LEAD == "fault":
+                time.sleep(0.6)
+            else:
+                peer.sendall(b"okay")
+        if LEAD == "fault":
+            closed = time.monotonic_ns()
+            # The remote FIN need not propagate to this stream immediately.
+            app.settimeout(0.25)
+            outcome = "eof"
+            try:
+                if app.recv(1):
+                    raise RuntimeError("unexpected local response")
+            except ConnectionResetError:
+                outcome = "reset"
+            except socket.timeout:
+                outcome = "timeout"
+            return dict(probe_ns=[t-signal for t in (start, arrived, closed)],
+                        outcome=outcome, finished_ns=time.monotonic_ns()-signal)
+        elif receive(app, 4) != b"okay":
+            raise RuntimeError("bad local response")
+        return dict(probe_ns=[t-signal for t in (start, arrived, time.monotonic_ns())])
+
+
 def measure_first_wave(connect, target, processes):
     """Correlate four simultaneous echoes by ID, using one monotonic clock."""
     check_fixture_child(processes["core"])
@@ -644,14 +705,31 @@ def measure_first_wave(connect, target, processes):
     before = throttles()
     records = [counters(processes)]
     samples = []
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        origin = time.monotonic_ns()
+    extra = {}
+    with ThreadPoolExecutor(max_workers=5) as pool, contextlib.ExitStack() as stack:
+        probe = None
+        if LEAD != "off":
+            listener = stack.enter_context(socket.socket())
+            listener.bind((HOST, 19446))
+            listener.listen(1)
+            listener.settimeout(2)
+            signal = time.monotonic_ns()
+            origin = signal + 120_000_000
+            if LEAD != "none":
+                lead_ms = 120 if LEAD == "fault" else int(LEAD)
+                time.sleep(max(0, (origin-lead_ms*1_000_000-time.monotonic_ns())/1e9))
+                probe = pool.submit(ingress_echo, listener, signal)
+        else:
+            origin = time.monotonic_ns()
         for wave in range(5):
             due = origin + wave * 1_000_000_000
             time.sleep(max(0, (due-time.monotonic_ns())/1e9))
             tasks = [pool.submit(echo, wave*4+i, due) for i in range(1, 5)]
             samples.extend(task.result() for task in tasks)
             records.append(counters(processes))
+        if LEAD != "off":
+            extra.update(lead=LEAD, ready_ns=origin-signal, **(probe.result() if probe else dict(probe_ns=[])),
+                         exit_accept_ns=[t-signal for t in target.accepts])
     phases = {seq: stamps for seq, *stamps in target.phases}
     if len(phases) != len(target.phases) or len(phases) != len(samples):
         raise RuntimeError("missing or repeated exit events")
@@ -659,7 +737,7 @@ def measure_first_wave(connect, target, processes):
     for seq, due, start, opened, stamp in samples:
         points = [due, start, opened, *phases[seq], stamp]
         output.append(dict(seq=seq, offsets_ns=[t-origin for t in points]))
-    print(json.dumps(dict(layer=LAYER, rate=RATE, exit="http" if HTTP_EXIT else "socks",
+    print(json.dumps(dict(**extra, layer=LAYER, rate=RATE, exit="http" if HTTP_EXIT else "socks",
                           access_rtt_ms=2*int(os.environ["BENCH_ACCESS_DELAY"]),
                           loss=os.environ["BENCH_LOSS"], exit_rtt_ms=2*int(os.environ["BENCH_EXIT_DELAY"]),
                           samples=output, resources=records, throttles=throttles()-before)), flush=True)
@@ -1927,6 +2005,8 @@ def run():
                     )
                 ]
             )
+        if LEAD != "off":
+            ingress_route(client, server)
         if FAST_CLIENT and FAST in ("exit", "both", "fallback"):
             import importlib.util
 
