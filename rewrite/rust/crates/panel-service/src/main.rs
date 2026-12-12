@@ -470,12 +470,16 @@ async fn history(
         let auth = app.auth.lock().map_err(|_| AuthError::Unavailable)?;
         let timestamp = now()?;
         auth.session(&token, None, timestamp)?;
+        // History has its own connection and reads one SQLite snapshot.
+        // Never queue a long range query while holding the controller lock.
+        drop(auth);
+        drop(_mutation);
         let mut history = app.history.lock().map_err(|_| AuthError::Unavailable)?;
-        Ok::<_, AuthError>(history.query(query.range.as_deref().unwrap_or("24h"), timestamp))
+        Ok::<_, AuthError>(history.query_json(query.range.as_deref().unwrap_or("24h"), timestamp))
     })
     .await;
     match result {
-        Ok(Ok(Ok(value))) => Json(value).into_response(),
+        Ok(Ok(Ok(body))) => ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
         Ok(Ok(Err(HistoryError::Invalid))) => error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "请选择 1h、24h、7d 或 30d",
@@ -1535,33 +1539,43 @@ fn subscription_content_disposition(username: &str) -> String {
     }
 }
 
+// Capture authorization, node access and rules together. Rendering uses only
+// owned data and must not serialize unrelated requests or controller polling.
+fn subscription_snapshot(
+    app: &App,
+    token: &str,
+) -> Result<(xcli_panel_subscription::ClashInput, serde_json::Value), ClashError> {
+    let _mutation = app
+        .mutation
+        .lock()
+        .map_err(|_| ClashError::Subscription(SubscriptionStoreError::Unavailable))?;
+    let store = app.subscription.as_ref().ok_or(ClashError::Subscription(
+        SubscriptionStoreError::Unavailable,
+    ))?;
+    let mut store = store
+        .lock()
+        .map_err(|_| ClashError::Subscription(SubscriptionStoreError::Unavailable))?;
+    let input = store
+        .clash_input(
+            token,
+            now().map_err(|_| ClashError::Subscription(SubscriptionStoreError::Unavailable))?,
+        )
+        .map_err(ClashError::Subscription)?;
+    let rules = app
+        .rules
+        .as_ref()
+        .ok_or(ClashError::Rules(RuleStoreError::Unavailable))?;
+    let mut rules = rules
+        .lock()
+        .map_err(|_| ClashError::Rules(RuleStoreError::Unavailable))?;
+    let policy = rules.effective(&input.user_id).map_err(ClashError::Rules)?;
+    Ok((input, policy))
+}
+
 async fn clash_subscription(State(app): State<App>, UrlPath(token): UrlPath<String>) -> Response {
     let token = Zeroizing::new(token);
     let result = tokio::task::spawn_blocking(move || {
-        let _mutation = app
-            .mutation
-            .lock()
-            .map_err(|_| ClashError::Subscription(SubscriptionStoreError::Unavailable))?;
-        let store = app.subscription.as_ref().ok_or(ClashError::Subscription(
-            SubscriptionStoreError::Unavailable,
-        ))?;
-        let mut store = store
-            .lock()
-            .map_err(|_| ClashError::Subscription(SubscriptionStoreError::Unavailable))?;
-        let input = store
-            .clash_input(
-                &token,
-                now().map_err(|_| ClashError::Subscription(SubscriptionStoreError::Unavailable))?,
-            )
-            .map_err(ClashError::Subscription)?;
-        let rules = app
-            .rules
-            .as_ref()
-            .ok_or(ClashError::Rules(RuleStoreError::Unavailable))?;
-        let mut rules = rules
-            .lock()
-            .map_err(|_| ClashError::Rules(RuleStoreError::Unavailable))?;
-        let policy = rules.effective(&input.user_id).map_err(ClashError::Rules)?;
+        let (input, policy) = subscription_snapshot(&app, &token)?;
         let user = xcli_panel_clash::User {
             id: input.user_id,
             uuid: input.uuid,
@@ -1640,30 +1654,7 @@ enum ShadowResponse {
 async fn shadowrocket(app: App, token: String, action: ShadowAction) -> Response {
     let token = Zeroizing::new(token);
     let result = tokio::task::spawn_blocking(move || {
-        let _mutation = app
-            .mutation
-            .lock()
-            .map_err(|_| ClashError::Subscription(SubscriptionStoreError::Unavailable))?;
-        let store = app.subscription.as_ref().ok_or(ClashError::Subscription(
-            SubscriptionStoreError::Unavailable,
-        ))?;
-        let mut store = store
-            .lock()
-            .map_err(|_| ClashError::Subscription(SubscriptionStoreError::Unavailable))?;
-        let input = store
-            .clash_input(
-                &token,
-                now().map_err(|_| ClashError::Subscription(SubscriptionStoreError::Unavailable))?,
-            )
-            .map_err(ClashError::Subscription)?;
-        let rules = app
-            .rules
-            .as_ref()
-            .ok_or(ClashError::Rules(RuleStoreError::Unavailable))?;
-        let mut rules = rules
-            .lock()
-            .map_err(|_| ClashError::Rules(RuleStoreError::Unavailable))?;
-        let policy = rules.effective(&input.user_id).map_err(ClashError::Rules)?;
+        let (input, policy) = subscription_snapshot(&app, &token)?;
         let user = xcli_panel_shadowrocket::User {
             id: input.user_id,
             name: input.name,

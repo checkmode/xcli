@@ -16,7 +16,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tonic::transport::{Channel, Endpoint};
-use xcli_panel_controller::{Core, Error, User};
+use xcli_panel_controller::{Core, Error, InboundUsers, User};
 use xcli_panel_traffic::Counter;
 
 type Result<T> = std::result::Result<T, Error>;
@@ -25,7 +25,7 @@ const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 
 enum Request {
     Counters(Sender<Result<Vec<Counter>>>),
-    Users(String, Sender<Result<BTreeMap<String, String>>>),
+    Users(Vec<String>, Sender<Result<InboundUsers>>),
     Add(String, User, Sender<Result<()>>),
     Stop,
 }
@@ -119,12 +119,42 @@ async fn counters(client: &mut StatsServiceClient<Channel>) -> Result<Vec<Counte
         })
         .collect())
 }
+// Only configured aliases share the physical inbound. Unknown identities must
+// stay visible on the base tag so the controller can revoke stale accounts.
+fn logical_tag<'a>(target: &'a str, email: &'a str, hy2: &BTreeSet<String>) -> &'a str {
+    if target == "hysteria2" {
+        if let Some((_, tag)) = email.rsplit_once('@') {
+            if hy2.contains(tag) {
+                return tag;
+            }
+        }
+    }
+    target
+}
+
 async fn users(
     client: &mut HandlerServiceClient<Channel>,
-    tag: &str,
+    tags: &[String],
     hy2: &BTreeSet<String>,
-) -> Result<BTreeMap<String, String>> {
-    let target = if hy2.contains(tag) { "hysteria2" } else { tag };
+) -> Result<InboundUsers> {
+    let mut result = InboundUsers::new();
+    let mut targets = BTreeSet::new();
+    for tag in tags {
+        result.insert(tag.clone(), BTreeMap::new());
+        targets.insert(if hy2.contains(tag) { "hysteria2" } else { tag.as_str() });
+    }
+    for target in targets {
+        read_inbound(client, target, hy2, &mut result).await?;
+    }
+    Ok(result)
+}
+
+async fn read_inbound(
+    client: &mut HandlerServiceClient<Channel>,
+    target: &str,
+    hy2: &BTreeSet<String>,
+    result: &mut InboundUsers,
+) -> Result<()> {
     let request = timeout(GetInboundUserRequest {
         tag: target.to_owned(),
         email: String::new(),
@@ -134,19 +164,11 @@ async fn users(
         .map_err(|_| Error::CoreUnavailable)?
         .map_err(|_| Error::CoreUnavailable)?
         .into_inner();
-    let mut result = BTreeMap::new();
     for user in response.users {
-        let logical = user
-            .email
-            .rsplit_once('@')
-            .map(|(_, logical)| logical)
-            .unwrap_or("");
-        if tag == "hysteria2" && hy2.contains(logical) {
+        let tag = logical_tag(target, &user.email, hy2);
+        let Some(accounts) = result.get_mut(tag) else {
             continue;
-        }
-        if hy2.contains(tag) && logical != tag {
-            continue;
-        }
+        };
         let account = user.account.ok_or(Error::CoreUnavailable)?;
         let value = if direct_hy2(tag) || hy2.contains(tag) {
             if account.r#type != "xray.proxy.hysteria.account.Account" {
@@ -177,9 +199,9 @@ async fn users(
                 .map_err(|_| Error::CoreUnavailable)?
                 .id
         };
-        result.entry(user.email).or_insert(value);
+        accounts.entry(user.email).or_insert(value);
     }
-    Ok(result)
+    Ok(())
 }
 async fn add(
     client: &mut HandlerServiceClient<Channel>,
@@ -306,8 +328,8 @@ impl ManagedCore {
                         Request::Counters(reply) => {
                             let _ = reply.send(runtime.block_on(counters(&mut stats)));
                         }
-                        Request::Users(tag, reply) => {
-                            let _ = reply.send(runtime.block_on(users(&mut handler, &tag, &hy2)));
+                        Request::Users(tags, reply) => {
+                            let _ = reply.send(runtime.block_on(users(&mut handler, &tags, &hy2)));
                         }
                         Request::Add(tag, user, reply) => {
                             let _ =
@@ -341,12 +363,17 @@ impl Core for ManagedCore {
         receive.recv().map_err(|_| Error::CoreUnavailable)?
     }
     fn users(&mut self, tag: &str) -> Result<BTreeMap<String, String>> {
-        if !valid_tag(tag) {
+        self.users_by_tag(&[tag.to_owned()])?
+            .remove(tag)
+            .ok_or(Error::InvalidState)
+    }
+    fn users_by_tag(&mut self, tags: &[String]) -> Result<InboundUsers> {
+        if !xcli_panel_controller::validate_tags(tags) {
             return Err(Error::InvalidState);
         }
         let (send, receive) = mpsc::channel();
         self.requests
-            .send(Request::Users(tag.into(), send))
+            .send(Request::Users(tags.to_vec(), send))
             .map_err(|_| Error::CoreUnavailable)?;
         receive.recv().map_err(|_| Error::CoreUnavailable)?
     }
@@ -370,5 +397,21 @@ impl Drop for ManagedCore {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_configured_aliases_split_from_the_shared_inbound() {
+        let aliases = BTreeSet::from(["residential-38-hy2".to_owned()]);
+        let email = "user@residential-38-hy2";
+        assert_eq!(logical_tag("hysteria2", email, &aliases), "residential-38-hy2");
+        for stale in ["user@residential-40-hy2", "user@hysteria2", "unknown"] {
+            assert_eq!(logical_tag("hysteria2", stale, &aliases), "hysteria2");
+        }
+        assert_eq!(logical_tag("hysteria2-brutal", email, &aliases), "hysteria2-brutal");
     }
 }

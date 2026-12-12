@@ -125,3 +125,59 @@ fn duplicate_or_missing_transports_are_unknown_and_future_reports_are_not_record
             && row["unknown"] == 2
             && row["success_percent"].is_null()));
 }
+
+#[test]
+fn summary_weights_samples_and_preserves_nulls_and_missing_buckets() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("history.sqlite");
+    let db = Connection::open(&path).unwrap();
+    let mut history = History::open(&path, vec!["reality".into()]).unwrap();
+    db.execute_batch(
+        "INSERT INTO probe_history VALUES
+         (3600,'reality','healthy',10,NULL),
+         (3601,'reality','failed',20,9),
+         (3900,'reality','healthy',60,NULL),
+         (3900,'websocket','unknown',NULL,NULL),
+         (7201,'reality','failed',999,999);",
+    ).unwrap();
+    let result = history.query("1h", 7200).unwrap();
+    assert_eq!(result["probes"].as_array().unwrap().len(), 3);
+    assert_eq!(result["probes"][0]["https_ms"], 15.0);
+    assert_eq!(result["probes"][1]["ts"], 3900);
+    assert_eq!(result["summary"][0]["https_ms"], 30.0);
+    assert_eq!(result["summary"][0]["udp_ms"], 9.0);
+    assert_eq!(result["summary"][1]["transport"], "websocket");
+    assert!(result["summary"][1]["https_ms"].is_null());
+    assert!(result["summary"][1]["success_percent"].is_null());
+}
+
+#[test]
+fn encoded_history_tracks_writes_time_bounds_and_clock_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("panel.sqlite");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("PRAGMA journal_mode=WAL").unwrap();
+    let mut history = History::open(&path, vec!["reality".into()]).unwrap();
+    let now = 3_000_000;
+    db.execute_batch(
+        "INSERT INTO traffic_history VALUES (2996400,1,2),(3000005,3,4);
+         INSERT INTO probe_history VALUES (3000010,'reality','healthy',1,2);",
+    )
+    .unwrap();
+    let check = |history: &mut History, timestamp| {
+        let bytes = history.query_json("1h", timestamp).unwrap();
+        let actual: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(actual, history.query("1h", timestamp).unwrap());
+    };
+    for offset in [0, 1, 5, 9, 10, 59, 60, 1] {
+        check(&mut history, now + offset);
+    }
+    db.execute("UPDATE traffic_history SET upload=99", []).unwrap();
+    check(&mut history, now + 1);
+    db.execute("DELETE FROM traffic_history", []).unwrap();
+    check(&mut history, now + 1);
+    history.collect(&json!({}), now).unwrap();
+    check(&mut history, now + 1);
+    assert_eq!(history.query_json("1h", -1), Err(Error::Invalid));
+    assert_eq!(history.query_json("bad", now), Err(Error::Invalid));
+}

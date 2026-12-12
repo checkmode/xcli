@@ -9,7 +9,7 @@ pub mod sender;
 pub mod webhook;
 use rusqlite::{params, Connection, OpenFlags, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -51,7 +51,40 @@ fn open_db(path: &Path) -> Result<Connection> {
     Ok(db)
 }
 
+fn window(range: &str, now: i64) -> Result<(i64, i64)> {
+    let (duration, bucket) = match range {
+        "1h" => (3600, 60),
+        "24h" => (86_400, 300),
+        "7d" => (7 * 86_400, 1800),
+        "30d" => (RETENTION, 7200),
+        _ => return Err(Error::Invalid),
+    };
+    if now < 0 {
+        return Err(Error::Invalid);
+    }
+    let start = (now - duration) / bucket * bucket;
+    Ok((start, bucket))
+}
+
+struct CachedHistory {
+    version: (i64, u64),
+    start: i64,
+    sampled: i64,
+    next_sample: Option<i64>,
+    prefix: Vec<u8>,
+}
+
+impl CachedHistory {
+    fn response(&self, now: i64) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(self.prefix.len() + 32);
+        bytes.extend_from_slice(&self.prefix);
+        bytes.extend_from_slice(format!(",\"end\":{now}}}").as_bytes());
+        bytes
+    }
+}
+
 pub struct History {
+    cache: BTreeMap<String, CachedHistory>,
     db: Connection,
     transports: Vec<String>,
 }
@@ -68,7 +101,11 @@ impl History {
             CREATE TABLE IF NOT EXISTS probe_history(ts INTEGER NOT NULL,transport TEXT NOT NULL,status TEXT NOT NULL,
                 https_ms REAL,udp_ms REAL,PRIMARY KEY(ts,transport));")
             .map_err(|_| Error::Unavailable)?;
-        Ok(Self { db, transports })
+        Ok(Self {
+            db,
+            transports,
+            cache: BTreeMap::new(),
+        })
     }
 
     /// Store one sanitized monitor observation. Re-reading one report never
@@ -83,20 +120,65 @@ impl History {
         tx.commit().map_err(|_| Error::Unavailable)
     }
 
+    /// Called only after authorization. SQLite data_version covers commits by
+    /// other connections and total_changes covers writes on this connection.
+    pub fn query_json(&mut self, range: &str, now: i64) -> Result<Vec<u8>> {
+        let (start, _) = window(range, now)?;
+        // Read before the snapshot so a concurrent commit cannot make an old
+        // snapshot appear current on the next request.
+        let version = (
+            self.db
+                .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+                .map_err(|_| Error::Unavailable)?,
+            self.db.total_changes(),
+        );
+        if let Some(entry) = self.cache.get(range) {
+            if entry.version == version
+                && entry.start == start
+                && now >= entry.sampled
+                && entry.next_sample.is_none_or(|ts| now < ts)
+            {
+                return Ok(entry.response(now));
+            }
+        }
+        let mut value = self.query(range, now)?;
+        // A clock adjustment or imported data can leave future rows in either table.
+        let next_sample = self
+            .db
+            .query_row(
+                "SELECT MIN(ts) FROM (SELECT MIN(ts) AS ts FROM traffic_history WHERE ts>?1
+             UNION ALL SELECT MIN(ts) FROM probe_history WHERE ts>?1)",
+                [now],
+                |r| r.get(0),
+            )
+            .map_err(|_| Error::Unavailable)?;
+        value
+            .as_object_mut()
+            .ok_or(Error::Unavailable)?
+            .remove("end");
+        let mut prefix = serde_json::to_vec(&value).map_err(|_| Error::Unavailable)?;
+        if prefix.pop() != Some(b'}') {
+            return Err(Error::Unavailable);
+        }
+        let entry = CachedHistory {
+            version,
+            start,
+            sampled: now,
+            next_sample,
+            prefix,
+        };
+        let bytes = entry.response(now);
+        // Four validated windows, at most 8 MiB of retained response data.
+        if entry.prefix.capacity() <= 2 * 1024 * 1024 {
+            self.cache.insert(range.to_owned(), entry);
+        }
+        Ok(bytes)
+    }
+
     /// Return the legacy bucket and summary shape, preserving missing buckets
     /// rather than fabricating zeroes for periods without data.
     pub fn query(&mut self, range: &str, now: i64) -> Result<Value> {
-        let (duration, bucket) = match range {
-            "1h" => (3600, 60),
-            "24h" => (86_400, 300),
-            "7d" => (7 * 86_400, 1800),
-            "30d" => (RETENTION, 7200),
-            _ => return Err(Error::Invalid),
-        };
-        if now < 0 {
-            return Err(Error::Invalid);
-        }
-        let start = (now - duration) / bucket * bucket;
+        let (start, bucket) = window(range, now)?;
         let tx = self.db.transaction().map_err(|_| Error::Unavailable)?;
         let traffic = {
             let mut statement = tx.prepare("SELECT (ts/?1)*?1,SUM(upload),SUM(download),COUNT(*) FROM traffic_history WHERE ts>=?2 AND ts<=?3 GROUP BY ts/?1 ORDER BY ts/?1").map_err(|_| Error::Unavailable)?;
@@ -104,22 +186,8 @@ impl History {
             rows.collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(|_| Error::Unavailable)?
         };
-        let probes = {
-            let mut statement = tx.prepare("SELECT (ts/?1)*?1,transport,SUM(status='healthy'),SUM(status='failed'),SUM(status='unknown'),AVG(https_ms),AVG(udp_ms) FROM probe_history WHERE ts>=?2 AND ts<=?3 GROUP BY ts/?1,transport ORDER BY ts/?1,transport").map_err(|_| Error::Unavailable)?;
-            let rows = statement.query_map(params![bucket,start,now], |row| Ok(json!({"ts":row.get::<_,i64>(0)?,"transport":row.get::<_,String>(1)?,"healthy":row.get::<_,i64>(2)?,"failed":row.get::<_,i64>(3)?,"unknown":row.get::<_,i64>(4)?,"https_ms":row.get::<_,Option<f64>>(5)?,"udp_ms":row.get::<_,Option<f64>>(6)?}))).map_err(|_| Error::Unavailable)?;
-            rows.collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(|_| Error::Unavailable)?
-        };
-        let summary = {
-            let mut statement = tx.prepare("SELECT transport,SUM(status='healthy'),SUM(status='failed'),SUM(status='unknown'),AVG(https_ms),AVG(udp_ms) FROM probe_history WHERE ts>=?1 AND ts<=?2 GROUP BY transport").map_err(|_| Error::Unavailable)?;
-            let rows = statement.query_map(params![start,now], |row| {
-                let healthy=row.get::<_,i64>(1)?; let failed=row.get::<_,i64>(2)?;
-                let total=healthy.checked_add(failed).ok_or(rusqlite::Error::IntegralValueOutOfRange(1,healthy))?;
-                Ok(json!({"transport":row.get::<_,String>(0)?,"healthy":healthy,"failed":failed,"unknown":row.get::<_,i64>(3)?,"https_ms":row.get::<_,Option<f64>>(4)?,"udp_ms":row.get::<_,Option<f64>>(5)?,"success_percent":if total>0 {Some(100.0 * healthy as f64 / total as f64)} else {None}}))
-            }).map_err(|_| Error::Unavailable)?;
-            rows.collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(|_| Error::Unavailable)?
-        };
+        let (probes, summary) = probe_stats(&tx, start, now, bucket)
+            .map_err(|_| Error::Unavailable)?;
         let first: Option<i64> = tx
             .query_row("SELECT MIN(ts) FROM probe_history", [], |row| row.get(0))
             .map_err(|_| Error::Unavailable)?;
@@ -130,6 +198,112 @@ impl History {
         )
     }
 }
+#[derive(Default)]
+struct Timing {
+    sum: f64,
+    count: u64,
+}
+
+impl Timing {
+    fn add(&mut self, value: Option<f64>) {
+        if let Some(ms) = value {
+            self.sum += ms;
+            self.count += 1;
+        }
+    }
+
+    fn average(&self) -> Option<f64> {
+        (self.count > 0).then(|| self.sum / self.count as f64)
+    }
+}
+
+#[derive(Default)]
+struct ProbeStats {
+    healthy: u64,
+    failed: u64,
+    unknown: u64,
+    https: Timing,
+    udp: Timing,
+}
+
+impl ProbeStats {
+    fn record(&mut self, status: &str, https: Option<f64>, udp: Option<f64>) {
+        match status {
+            "healthy" => self.healthy += 1,
+            "failed" => self.failed += 1,
+            "unknown" => self.unknown += 1,
+            _ => {}
+        }
+        self.https.add(https);
+        self.udp.add(udp);
+    }
+
+    fn fields(&self, transport: &str) -> Value {
+        json!({"transport":transport, "healthy":self.healthy, "failed":self.failed,
+            "unknown":self.unknown, "https_ms":self.https.average(), "udp_ms":self.udp.average()})
+    }
+}
+
+// The primary key orders samples by time. Accumulate both views in one scan,
+// flushing each bucket before starting the next one, without temporary sorts.
+fn probe_stats(
+    tx: &Transaction<'_>,
+    start: i64,
+    now: i64,
+    bucket: i64,
+) -> rusqlite::Result<(Vec<Value>, Vec<Value>)> {
+    let mut statement = tx.prepare(
+        "SELECT ts,transport,status,https_ms,udp_ms FROM probe_history
+         WHERE ts>=? AND ts<=? ORDER BY ts",
+    )?;
+    let mut rows = statement.query(params![start, now])?;
+    // Keep both accumulators together for one lookup per sample. Updating
+    // totals in sample order also preserves floating point rounding.
+    #[derive(Default)]
+    struct Series {
+        current: Option<ProbeStats>,
+        total: ProbeStats,
+    }
+    let mut series = BTreeMap::<String, Series>::new();
+    let mut probes = Vec::new();
+    let mut timestamp = start;
+    let mut flush = |ts, stats: &mut BTreeMap<String, Series>| {
+        for (transport, series) in stats {
+            if let Some(row) = series.current.take() {
+                let mut value = row.fields(transport);
+                value["ts"] = json!(ts);
+                probes.push(value);
+            }
+        }
+    };
+    while let Some(row) = rows.next()? {
+        let ts = row.get::<_, i64>(0)? / bucket * bucket;
+        if ts != timestamp {
+            flush(timestamp, &mut series);
+            timestamp = ts;
+        }
+        let transport = row.get_ref(1)?.as_str().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let status = row.get_ref(2)?.as_str().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let https = row.get(3)?;
+        let udp = row.get(4)?;
+        let item = match series.get_mut(transport) {
+            Some(item) => item,
+            None => series.entry(transport.to_owned()).or_default(),
+        };
+        item.current.get_or_insert_default().record(status, https, udp);
+        item.total.record(status, https, udp);
+    }
+    flush(timestamp, &mut series);
+    let summary = series.into_iter().map(|(transport, item)| {
+        let row = item.total;
+        let mut value = row.fields(&transport);
+        let total = row.healthy + row.failed;
+        value["success_percent"] = json!((total > 0).then(|| 100.0 * row.healthy as f64 / total as f64));
+        value
+    }).collect();
+    Ok((probes, summary))
+}
+
 fn record_history(
     tx: &Transaction<'_>,
     transports: &[String],

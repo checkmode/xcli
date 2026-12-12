@@ -65,11 +65,18 @@ pub fn user_email(id: &str, uuid: &str, tag: &str) -> Result<String> {
     Ok(format!("{id}.{}@{tag}", &uuid[..8]))
 }
 
+pub type InboundUsers = BTreeMap<String, BTreeMap<String, String>>;
+
 pub trait Core {
     fn generation(&mut self) -> Result<String>;
     fn counters(&mut self) -> Result<Vec<Counter>>;
     /// Keys are existing Xray e-mail identities; values are connection IDs.
     fn users(&mut self, tag: &str) -> Result<BTreeMap<String, String>>;
+    fn users_by_tag(&mut self, tags: &[String]) -> Result<InboundUsers> {
+        tags.iter()
+            .map(|tag| self.users(tag).map(|users| (tag.clone(), users)))
+            .collect()
+    }
     fn add(&mut self, tag: &str, user: &User) -> Result<()>;
     /// Must verify and pin the expected generation before signalling the core.
     fn restart(&mut self, expected_generation: &str) -> Result<()>;
@@ -150,10 +157,7 @@ pub fn poll(
         return Err(Error::InvalidState);
     }
     let counters = core.counters()?;
-    let mut current = BTreeMap::new();
-    for tag in tags {
-        current.insert(tag, core.users(tag)?);
-    }
+    let current = core.users_by_tag(tags)?;
     if core.generation()? != generation {
         return Err(Error::CoreChanged);
     }
