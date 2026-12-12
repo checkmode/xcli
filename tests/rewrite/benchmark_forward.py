@@ -12,8 +12,9 @@ authenticated SOCKS via WebSocket/Hysteria2 (BENCH_LAYER=hysteria).
 BENCH_BRUTAL_MBPS defaults to 60 for profile Hysteria2, 0 selects BBR.
 BENCH_MIHOMO selects a Mihomo binary for WebSocket/Hysteria profiles.
 BENCH_EARLY=1 tests WebSocket early data with Mihomo.
-BENCH_WS_MUX=4 enables an experimental Xray client with four streams per
-WebSocket carrier in profile mode. The default is 0 (no multiplexing).
+BENCH_WS_MUX limits Xray streams per WebSocket carrier to 1, 2 or 4.
+The benchmark baseline is 0 (no multiplexing). BENCH_CARRIER_LOSS=1
+closes one test carrier and checks isolation and recovery.
 BENCH_SOAK_SECONDS adds a persistent echo and recurring short connections.
 Profile mode uses four 4 MiB batches per direction and an isolated fixture.
 In a private network namespace BENCH_EDGE=1 pins the client-facing port
@@ -34,8 +35,8 @@ CHUNK = bytes(range(256)) * 256
 LAYER = os.getenv("BENCH_LAYER", "websocket")
 PROFILE = os.getenv("BENCH_PROFILE") == "1"
 MUX = int(os.getenv("BENCH_WS_MUX", "0"))
-if MUX not in (0, 4) or MUX and not (PROFILE and LAYER == "websocket"):
-    raise ValueError("BENCH_WS_MUX=4 requires a WebSocket profile")
+if MUX not in (0, 1, 2, 4) or MUX and not (PROFILE and LAYER == "websocket"):
+    raise ValueError("BENCH_WS_MUX must be 0 or a WebSocket profile limit of 1, 2 or 4")
 MIHOMO = os.getenv("BENCH_MIHOMO")
 EARLY = os.getenv("BENCH_EARLY") == "1"
 if MIHOMO and (not PROFILE or LAYER not in ("websocket", "hysteria") or MUX):
@@ -45,6 +46,9 @@ if EARLY and not (MIHOMO and LAYER == "websocket"):
 SOAK = int(os.getenv("BENCH_SOAK_SECONDS", "0"))
 if not 0 <= SOAK <= 3600 or SOAK and not PROFILE:
     raise ValueError("BENCH_SOAK_SECONDS requires profile mode and 0..3600 seconds")
+FAULT = os.getenv("BENCH_CARRIER_LOSS") == "1"
+if FAULT and (not PROFILE or LAYER != "websocket" or MIHOMO or SOAK):
+    raise ValueError("carrier loss requires a dedicated Xray WebSocket profile")
 DIRECT = PROFILE and LAYER == "reality"
 RATE = int(os.getenv("BENCH_BRUTAL_MBPS", "60"))
 if not 0 <= RATE <= 1000:
@@ -358,6 +362,90 @@ def mihomo_connect(sock):
         raise
 
 
+class Carrier(socketserver.BaseRequestHandler):
+    """Only between the fixture Nginx and its own Xray WebSocket listener."""
+
+    def handle(self):
+        import select
+
+        with socket.create_connection(
+            (HOST, self.server.backend), timeout=5
+        ) as upstream:
+            with self.server.lock:
+                self.server.connections.append(self.request)
+            try:
+                while True:
+                    ready, _, _ = select.select([self.request, upstream], [], [], 8)
+                    if not ready:
+                        return
+                    for src in ready:
+                        data = src.recv(65536)
+                        if not data:
+                            return
+                        (upstream if src is self.request else self.request).sendall(
+                            data
+                        )
+            except ConnectionError:
+                pass
+            finally:
+                with self.server.lock:
+                    self.server.connections.remove(self.request)
+
+
+def interrupt_carrier(connect, bridge):
+    def exchange(sock, seq, first=False):
+        payload = seq.to_bytes(8, "big")
+        sock.sendall((b"e" if first else b"") + payload)
+        assert receive(sock, len(payload)) == payload
+
+    with contextlib.ExitStack() as stack:
+        sockets = [stack.enter_context(connect()) for _ in range(4)]
+        for seq, sock in enumerate(sockets):
+            sock.settimeout(3)
+            exchange(sock, seq, True)
+        with bridge.lock:
+            carriers = len(bridge.connections)
+            assert carriers == 4 // (MUX or 1), carriers
+            start = time.monotonic()
+            bridge.connections[0].shutdown(socket.SHUT_RDWR)
+
+        def survived(item):
+            seq, sock = item
+            try:
+                exchange(sock, 100 + seq)
+                return True
+            except (EOFError, ConnectionError):
+                return False
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            lost = list(pool.map(survived, enumerate(sockets))).count(False)
+        assert lost == (MUX or 1), lost
+        # A new operation gets a unique payload. Never retry the interrupted writes.
+        times = []
+        for seq in range(10):
+            sent = time.monotonic()
+            with connect() as sock:
+                exchange(sock, 200 + seq, True)
+            times.append((time.monotonic() - sent) * 1000)
+            if not seq:
+                recovered = (time.monotonic() - start) * 1000
+        print(
+            json.dumps(
+                dict(
+                    ws_mux=MUX,
+                    carriers=carriers,
+                    interrupted=lost,
+                    healthy_after_loss=4 - lost,
+                    verified_new=len(times),
+                    first_new_ms=round(times[0], 3),
+                    fault_to_verified_ms=round(recovered, 3),
+                    subsequent_ms=percentiles(times[1:]),
+                )
+            ),
+            flush=True,
+        )
+
+
 def run():
     if not __debug__:
         raise RuntimeError("payload validation requires assertions")
@@ -514,7 +602,7 @@ def run():
             spec = importlib.util.spec_from_file_location("ws_mux", module)
             ws_mux = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(ws_mux)
-            client = ws_mux.enable(client)
+            client = ws_mux.enable(client, MUX)
         if DIRECT:
             client["inbounds"][0]["settings"].update(
                 address=HOST, port=target.server_address[1]
@@ -606,6 +694,17 @@ def run():
                 stack.enter_context(process(command, env))
                 return server_proc
 
+            proxy_port = ws
+            if FAULT:
+                bridge = stack.enter_context(
+                    socketserver.ThreadingTCPServer((HOST, 0), Carrier)
+                )
+                bridge.backend = ws
+                bridge.lock = threading.Lock()
+                bridge.connections = []
+                proxy_port = bridge.server_address[1]
+                threading.Thread(target=bridge.serve_forever, daemon=True).start()
+                stack.callback(bridge.shutdown)
             if COLD != "target-first":
                 core = start_pair()
             trials = [0, 16, 8, 8, 16, 0, 16, 0, 8, 0, 8, 16]
@@ -654,7 +753,7 @@ http {{
   ssl_session_cache shared:SSL:1m;
   ssl_session_tickets off;
   location = /bench {{
-   proxy_pass http://127.0.0.1:{ws};
+   proxy_pass http://127.0.0.1:{proxy_port};
    proxy_http_version 1.1;
    proxy_set_header Upgrade $http_upgrade;
    proxy_set_header Connection upgrade;
@@ -686,6 +785,9 @@ http {{
                         sock = socket.create_connection((HOST, local), timeout=10)
                         return mihomo_connect(sock) if MIHOMO else sock
 
+                    if FAULT:
+                        interrupt_carrier(connect, bridge)
+                        continue
                     if COLD:
                         if COLD == "target-first":
                             start_pair()

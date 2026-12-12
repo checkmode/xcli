@@ -4,6 +4,7 @@
 set -eu
 cd "$(dirname "$0")"
 mihomo=
+fault=0
 run_case() {
         streams=$1 layer=$2 mux=$3 loss=$4 soak=$5
         systemd-run --quiet --wait --collect --pipe \
@@ -22,9 +23,9 @@ run_case() {
                 tc filter add dev lo parent 1: protocol ip prio 2 u32 match ip sport 19443 0xffff flowid 1:2
                 exec setpriv --reuid=nobody --regid=nogroup --clear-groups \
                     env BENCH_EDGE=1 BENCH_PROFILE=1 XRAY="$1" BENCH_STREAMS="$2" BENCH_LAYER="$3" \
-                    BENCH_WS_MUX="$4" BENCH_SOAK_SECONDS="$6" BENCH_MIHOMO="$7" BENCH_EARLY="$8" \
+                    BENCH_WS_MUX="$4" BENCH_SOAK_SECONDS="$6" BENCH_MIHOMO="$7" BENCH_EARLY="$8" BENCH_CARRIER_LOSS="$9" \
                     python3 -Bu benchmark_forward.py
-            ' sh "${XRAY:-/usr/local/lib/xcli/xray}" "$streams" "$layer" "$mux" "$loss" "$soak" "$mihomo" "${6:-0}"
+            ' sh "${XRAY:-/usr/local/lib/xcli/xray}" "$streams" "$layer" "$mux" "$loss" "$soak" "$mihomo" "${6:-0}" "$fault"
 }
 case "${1:-baseline}" in
     baseline)
@@ -33,13 +34,17 @@ case "${1:-baseline}" in
                 run_case "$streams" "$layer" 0 0% 0
             done
         done ;;
-    mux|weak)
+    mux|weak|reuse|reuse-weak)
         loss=0%
         order="4 0 0 4 4 0"
-        if [ "$1" = weak ]; then
+        if [ "$1" = weak ] || [ "$1" = reuse-weak ]; then
             loss=0.25%
             order="0 4 4 0 0 4"
         fi
+        case "$1" in
+            reuse) order="1 0 0 1 1 0" ;;
+            reuse-weak) order="0 1 1 0 0 1" ;;
+        esac
         for mux in $order; do
             run_case 4 websocket "$mux" "$loss" 0
         done ;;
@@ -51,7 +56,13 @@ case "${1:-baseline}" in
             run_case 4 websocket 0 "$loss" 0 "$early"
         done
         run_case 4 hysteria 0 "$loss" 0 ;;
+    fault)
+        fault=1
+        for mux in 0 1 2 4; do
+            run_case 4 websocket "$mux" 0% 0
+        done ;;
     soak-base) run_case 4 websocket 0 0% 1800 ;;
+    soak-reuse) run_case 4 websocket 1 0% 1800 ;;
     soak-mux) run_case 4 websocket 4 0% 1800 ;;
-    *) echo "usage: $0 [baseline|mux|weak|mihomo|mihomo-weak|soak-base|soak-mux]" >&2; exit 2 ;;
+    *) echo "usage: $0 [baseline|mux|weak|reuse|reuse-weak|mihomo|mihomo-weak|fault|soak-base|soak-reuse|soak-mux]" >&2; exit 2 ;;
 esac

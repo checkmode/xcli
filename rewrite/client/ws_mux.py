@@ -1,4 +1,4 @@
-"""Opt in a dedicated Xray TCP client to four-way VLESS WebSocket multiplexing."""
+"""Opt in a dedicated Xray TCP client to VLESS WebSocket carrier reuse."""
 import argparse
 import copy
 import ipaddress
@@ -13,8 +13,10 @@ def only(items):
     raise ValueError("expected a single entry")
 
 
-def enable(config):
+def enable(config, concurrency=1):
     """Return an independent copy. Do not change routing, TLS or identities."""
+    if type(concurrency) is not int or concurrency not in (1, 2, 4):
+        raise ValueError("unsupported stream limit")
     result = copy.deepcopy(config)
     inbound = only(result["inbounds"])
     local = ipaddress.ip_address(inbound["listen"])
@@ -36,7 +38,7 @@ def enable(config):
         or "mux" in outbound
     ):
         raise ValueError("incompatible transport or existing mux policy")
-    outbound["mux"] = {"enabled": True, "concurrency": 4}
+    outbound["mux"] = {"enabled": True, "concurrency": concurrency}
     return result
 
 
@@ -44,10 +46,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("destination", type=Path)
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        choices=(1, 2, 4),
+        default=1,
+        help="simultaneous streams per carrier (default: 1, reuse only when idle)",
+    )
     args = parser.parse_args()
     try:
         payload = json.dumps(
-            enable(json.loads(args.source.read_text(encoding="utf-8"))),
+            enable(
+                json.loads(args.source.read_text(encoding="utf-8")), args.concurrency
+            ),
             allow_nan=False,
             indent=2,
         )

@@ -48,7 +48,16 @@ inbound tag, user and TCP routing rule. The default route rejects traffic.
   client workers. Only the Xray client's WebSocket Mux setting differs.
 * `weak` reverses the order and applies 0.25% random loss in each direction
   at the public port. Linux offload may aggregate packets before netem.
-* `soak-base` and `soak-mux` keep one connection for 1800 seconds after
+* `reuse` and `reuse-weak` use the same orders with a limit of one stream
+  per carrier. This mode reuses idle carriers without simultaneous sharing.
+* `fault` exercises limits 0, 1, 2 and 4 in separate fixtures. A local
+  bridge between the fixture Nginx and Xray closes exactly one WebSocket
+  carrier with four active streams. Each stream gets a unique echo counter.
+  The test checks the number of carriers and interrupted streams, probes
+  the survivors in parallel and verifies ten distinct new requests. A
+  timeout or payload mismatch fails the trial. The recovery interval includes
+  the survivor checks. No test traffic or failure reaches a live listener.
+* `soak-base`, `soak-reuse` and `soak-mux` keep one connection for 1800 seconds after
   the normal measurements. An eight-byte counter is checked once per
   second, overlapping three short exchanges every five seconds. Intermediate
   JSON rows report cumulative latency, file descriptors, CPU and RSS per

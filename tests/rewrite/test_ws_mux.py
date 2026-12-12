@@ -51,10 +51,20 @@ class MuxClient(unittest.TestCase):
         source = fixture()
         result = ws_mux.enable(source)
         self.assertEqual(
-            result["outbounds"][0].pop("mux"), dict(enabled=True, concurrency=4)
+            result["outbounds"][0].pop("mux"), dict(enabled=True, concurrency=1)
         )
         self.assertEqual(source, fixture())
         self.assertEqual(result, source)
+
+    def test_sharing_requires_explicit_concurrency(self):
+        for limit in (1, 2, 4):
+            result = ws_mux.enable(fixture(), limit)
+            self.assertEqual(
+                result["outbounds"][0]["mux"], dict(enabled=True, concurrency=limit)
+            )
+        for limit in (0, -1, 3, 8, True, "1", None):
+            with self.assertRaises(ValueError):
+                ws_mux.enable(fixture(), limit)
 
     def test_rejects_incompatible_profiles(self):
         for key, value in [

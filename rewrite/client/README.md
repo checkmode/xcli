@@ -16,10 +16,13 @@ the outbound mux setting changes. Existing mux policies, multiple upstreams,
 UDP, Reality and Vision are unsupported. Use the original client file to
 roll back. No subscription or server changes are required.
 
-Xray shares a carrier across up to four concurrent logical streams. This
-can reduce repeated WebSocket handshakes. The first connection still pays
-for setup. A stalled or closed carrier can affect multiple streams, so
-compare long downloads, network loss and tail latency before adopting it.
+The tool defaults to `--concurrency 1`. Xray can reuse an idle WebSocket
+for later connections, while each simultaneous stream has its own carrier.
+The initial connection and a replacement after failure still pay for setup.
+Use `--concurrency 2` or `--concurrency 4` only when accepting that a single
+carrier failure can interrupt two or four active streams together. No mode
+replays lost writes. Compare long downloads, network loss and tail latency
+before adopting it.
 This profile is specific to Xray clients. Do not import it as a Clash or
 Shadowrocket subscription. See [test methodology](../../tests/rewrite/benchmark_edge.md).
 
