@@ -10,17 +10,22 @@ ORDER = "base ingress both exit exit both ingress base ingress exit base both".s
 BOUNDARY = "both eager eager both both eager".split()
 FEEDBACK = "both eager observed eager observed both observed both eager".split()
 PROFILES = ("periodic", "sparse", "double")
+RECOVERY_ORDER = "observed recovery recovery observed observed recovery".split()
+RECOVERY = {"peer": ("peer",), "repair": ("failure", "late"), "spacing": ("quiet", "regular", "resume")}
 READY = 120_000_000
 
 
 def trial(row, mode, arm, digest):
     long_run = mode == "long"
-    count = 7200 if long_run else (48 if mode == "cut" else 20)
+    repair = mode in RECOVERY["repair"]
+    count = 7200 if long_run else (48 if mode in ("cut", "peer") or repair else 20)
     max_lag = 100_000_000 if long_run else 10_000_000
     width = 2 if mode in ("pairs", "double") else 4
-    spacing = 400_000_000 if mode == "sparse" else 250_000_000
-    lead = arm in ("ingress", "both", "eager", "observed", "cut")
-    warm = arm in ("exit", "both", "eager", "observed", "cut")
+    spacing = 400_000_000 if mode in ("sparse", "quiet") else 250_000_000
+    if mode == "peer":
+        spacing = 255_000_000
+    lead = arm in ("ingress", "both", "eager", "observed", "cut", "recovery")
+    warm = arm in ("exit", "both", "eager", "observed", "cut", "recovery")
     check(row["joint"] == mode and row["lead"] == ("120" if lead else "none")
           and row["ready_ns"] == READY and row["exit"] == "socks"
           and row["layer"] == "hysteria" and row["rate"] == 60 and row["loss"] == "0%"
@@ -34,10 +39,10 @@ def trial(row, mode, arm, digest):
     else:
         check(probe == [], "unexpected probe")
     out = row["outbound"]
-    group = arm if arm in ("eager", "observed") else ("adaptive" if warm else None)
+    group = arm if arm in ("eager", "observed", "recovery") else ("adaptive" if warm else None)
     if arm == "cut":
         group = "observed"
-    reserve = "cut" if arm == "cut" else ("warm" if warm else "stock")
+    reserve = "cut" if arm == "cut" or repair else ("warm" if warm else "stock")
     check(out["digest"] == digest and out["reserve"] == reserve
           and out.get("group") == group and out["meter"] == ("mapped" if warm else "stock")
           and out["layer"] == "hysteria" and out["direct"] is False and out["soak"] == (1800 if long_run else 0)
@@ -48,7 +53,7 @@ def trial(row, mode, arm, digest):
               and all(type(n) is int and n >= 0 for n in counts.values())
               and counts["hit"]+counts["miss"] == count and counts["failed"] == 0
               and counts["prepared"] == counts["hit"]+counts["stale"], "reserve did not drain")
-        if arm == "cut":
+        if reserve == "cut":
             check(0 < counts["cut"] <= counts["stale"] and
                   0 <= counts["prepared"]-10*counts["cut"] <= 36, "missing per-slot cuts")
         else:
@@ -65,7 +70,12 @@ def trial(row, mode, arm, digest):
         times = sample["offsets_ns"]
         check(len(times) == 7 and all(type(t) is int for t in times), "missing timestamp")
         due, start, opened, handler, reply, payload, end = times
-        check(sample["seq"] == i+1 and due == (i//width)*width*spacing
+        expected = (i//width)*width*spacing
+        if mode == "late" and i >= 40:
+            expected += 20_000_000
+        if mode == "resume":
+            expected = (0, 1600, 3200, 4220, 5240)[i//4]*1_000_000
+        check(sample["seq"] == i+1 and due == expected
               and due <= start <= due+max_lag and start < opened < reply < payload < end
               and end < due+width*spacing and 0 < handler < reply,
               "invalid exchange")
@@ -83,6 +93,21 @@ def trial(row, mode, arm, digest):
     check(len(row["resources"]) == snapshots, "missing resource data")
     usage = resources(row["resources"]+[row["drained"]], snapshots, interval=1, names=("client", "core"))
     extra = {}
+    if repair or mode in RECOVERY["spacing"] or mode == "peer":
+        extra["bursts"] = [dict(ms=latency(duration[i:i+4]),
+                                slow=sum(t > 200 for t in duration[i:i+4]),
+                                hits=sum(s["offsets_ns"][3] < s["offsets_ns"][2] for s in samples[i:i+4]))
+                           for i in range(0, count, 4)]
+        if mode == "peer":
+            closes = row["peer_closes_ns"]
+            check(len(closes) >= 4 and len(closes) <= counts["stale"] and closes == sorted(closes)
+                  and all(type(t) is int and 2_250_000_000 <= t < 8_250_000_000 for t in closes),
+                  "missing peer closures")
+            extra["peer_closes"] = len(closes)
+            extra["post_fault"] = latency(duration[32:])
+        if repair:
+            check(counts["cut"] == 4 and all(b["hits"] == 4 for b in extra["bursts"][1:10])
+                  and extra["bursts"][10]["hits"] == 0, "unmatched failure exposure")
     if long_run:
         beats = row["heartbeat_ms"]
         check(len(beats) == 1800 and all(0 < t < 1000 for t in beats)
@@ -106,8 +131,14 @@ def compare(rows, mode, digest):
         order = ("both", "observed")
     if mode == "feedback":
         order = FEEDBACK * len(PROFILES)
-    check(mode in ("pairs", "quads", "boundary", "feedback", "long", "cut") and len(rows) == len(order)
+    if mode in RECOVERY:
+        order = RECOVERY_ORDER * len(RECOVERY[mode])
+    check(mode in ("pairs", "quads", "boundary", "feedback", "long", "cut", "repair", "spacing", "peer") and len(rows) == len(order)
           and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "incomplete comparison")
+    if mode in RECOVERY:
+        return {key: [trial(row, key, arm, digest)
+                      for row, arm in zip(rows[i*6:i*6+6], RECOVERY_ORDER)]
+                for i, key in enumerate(RECOVERY[mode])}
     if mode == "feedback":
         return {key: [trial(row, key, arm, digest)
                       for row, arm in zip(rows[i*9:i*9+9], FEEDBACK)]
@@ -117,7 +148,7 @@ def compare(rows, mode, digest):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("pairs", "quads", "boundary", "feedback", "long", "cut"))
+    parser.add_argument("mode", choices=("pairs", "quads", "boundary", "feedback", "long", "cut", "repair", "spacing", "peer"))
     parser.add_argument("digest")
     parser.add_argument("files", nargs="+", type=Path)
     args = parser.parse_args()

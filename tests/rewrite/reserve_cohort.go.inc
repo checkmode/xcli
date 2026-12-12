@@ -41,10 +41,70 @@ func (b *groupBudget) observe(now time.Time, hit bool) int {
     return b.limit
 }
 
+// A dead socket still inside its lease proves demand arrived on time.
+// Permit one full refill after that event. A second failure without
+// a successful checkout suspends preparation for two seconds.
+type recoveryBudget struct {
+    start time.Time
+    limit int
+    retry bool
+    resume time.Time
+}
+
+func (b *recoveryBudget) admit(now time.Time, hit, closed bool) int {
+    if !b.resume.IsZero() {
+        if !hit {
+            gap := now.Sub(b.start)
+            if gap >= 100*time.Millisecond { b.start = now }
+            if now.Before(b.resume) { return 0 }
+            // Admit a single probe after cooldown. A dead probe starts
+            // another cooldown. A successful checkout reopens the budget.
+            if closed {
+                b.resume = now.Add(2*time.Second)
+                b.limit = 0
+                return 0
+            }
+            // All arrivals in one group share a single admission decision.
+            if gap >= 100*time.Millisecond {
+                b.limit = 0
+                if gap < 1100*time.Millisecond { b.limit = 1 }
+            }
+            return b.limit
+        }
+        *b = recoveryBudget{}
+    }
+    first := b.start.IsZero()
+    gap := now.Sub(b.start)
+    if first || gap >= 100*time.Millisecond {
+        b.start = now
+        if first || gap < time.Second {
+            b.limit = 4
+        } else {
+            // At the expiry boundary allow one exploratory fill for
+            // clock jitter and setup time. Never extend the socket TTL.
+            b.limit = 0
+            if gap < 1100*time.Millisecond { b.limit = 1 }
+            if !closed { b.retry = false }
+        }
+    }
+    if hit {
+        b.limit, b.retry = 4, false
+    } else if closed {
+        if b.retry {
+            b.limit = 0
+            b.resume = now.Add(2*time.Second)
+        } else {
+            b.limit, b.retry = 4, true
+        }
+    }
+    return b.limit
+}
+
 type groupReserve struct {
     mu sync.Mutex
     slots [4]singleReserve
     budget groupBudget
+    recovery recoveryBudget
 }
 
 var groupMode = os.Getenv("XCLI_RESERVE_GROUP")
@@ -74,6 +134,7 @@ func (g *groupReserve) take(dialer internet.Dialer, dest net.Destination, mode s
         }
     }
     var conn stat.Connection
+    closed := false
     for {
         var ready *singleReserve
         for i := range g.slots {
@@ -87,13 +148,18 @@ func (g *groupReserve) take(dialer internet.Dialer, dest net.Destination, mode s
         conn, ready.spare = ready.spare, nil
         free = ready
         active--
-        if time.Now().Before(ready.expires) && idleSocket(conn, false) { break }
+        if time.Now().Before(ready.expires) {
+            if idleSocket(conn, false) { break }
+            closed = true
+        }
         conn.Close()
         conn = nil
         markReserve('S')
     }
     if groupMode == "observed" {
         limit = g.budget.observe(time.Now(), conn != nil)
+    } else if groupMode == "recovery" {
+        limit = g.recovery.admit(time.Now(), conn != nil, closed)
     }
     if conn == nil { markReserve('M') } else { markReserve('H') }
     if free != nil && active < limit {

@@ -1243,3 +1243,31 @@ a hit. The verifier checks that these early handlers match recorded
 hits, all preparations are accounted for, and total accepts match
 verified requests plus discarded preparations. Use ordinary modes
 without a trial binary to remove both experiments.
+
+### Separating idle expiry from failed spares
+
+Run from tests/rewrite with the same private Linux lab, stock Xray
+client and 1b1647c fixture source as the joint trials. Use a new
+absolute output directory. The Go race detector runs natively.
+The trial server uses a Linux amd64 overlay only.
+
+```sh
+GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH) CGO_ENABLED=1 python3 build_reserve.py "$XRAY_SOURCE" --race --meter --cohort
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 python3 build_reserve.py "$XRAY_SOURCE" "$OUT/server" --meter --cohort
+sha=$(shasum -a 256 "$OUT/server" | cut -d ' ' -f1)
+for mode in repair spacing peer; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-joint-$mode" --trial-server "$OUT/server" > "$OUT/$mode.jsonl" || exit 1
+    python3 check_joint.py "$mode" "$sha" "$OUT/$mode.jsonl" || exit 1
+done
+```
+
+Each schedule compares observed and recovery using AB BA AB order.
+All groups contain four requests. Repair closes each slot on its
+tenth preparation. The first schedule uses 1 s intervals. The second
+delays groups 11 and 12 by 20 ms. Spacing uses 1.6 s, 1 s and a
+transition from two 1.6 s gaps to two 1.02 s gaps. Peer uses 1.02 s
+intervals. The synthetic exit closes idle connections accepted from
+second 2 up to second 8 if they have not started authentication within
+250 ms of method selection. This only tests idle socket loss. Verify
+the first group, affected groups and subsequent groups separately.
+Omit the test server and choose ordinary modes to roll back.

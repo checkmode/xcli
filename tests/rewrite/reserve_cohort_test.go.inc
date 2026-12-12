@@ -75,3 +75,47 @@ func TestObservedGroup(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoveryBudget(t *testing.T) {
+	var b recoveryBudget
+	for _, x := range []struct {
+		ms          int64
+		hit, closed bool
+		limit       int
+	}{
+		{0, false, false, 4}, {10, false, false, 4},
+		{1600, false, false, 0}, {1620, false, false, 0},
+		{3200, false, false, 0}, {4201, false, false, 1},
+		{5202, true, false, 4}, {6204, false, true, 4},
+		{6210, false, false, 4}, {7206, true, false, 4},
+		{8207, false, true, 4}, {9209, false, true, 0},
+		{9450, false, false, 0}, {11208, false, false, 0},
+		{11209, false, false, 0}, {11310, false, false, 1}, {11311, false, false, 1}, {12210, true, true, 4},
+		{13310, false, false, 0}, {13810, false, false, 4},
+	} {
+		if got := b.admit(time.UnixMilli(x.ms), x.hit, x.closed); got != x.limit {
+			t.Fatalf("offset %d: got %d, want %d", x.ms, got, x.limit)
+		}
+	}
+}
+
+func TestRecoveryProbeMustSucceedBeforeFullRefill(t *testing.T) {
+	var b recoveryBudget
+	for _, step := range []struct {
+		ms     int64
+		closed bool
+		want   int
+	}{
+		{0, false, 4}, {1020, true, 4}, {2040, true, 0},
+		{3060, false, 0}, {4080, false, 1}, {4081, false, 1},
+		{5100, true, 0}, {6120, false, 0}, {7140, false, 1},
+		{7150, false, 1},
+	} {
+		if got := b.admit(time.UnixMilli(step.ms), false, step.closed); got != step.want {
+			t.Fatalf("at %d ms: got %d want %d", step.ms, got, step.want)
+		}
+	}
+	if b.admit(time.UnixMilli(8160), true, false) != 4 {
+		t.Fatal("healthy probe did not restore capacity")
+	}
+}

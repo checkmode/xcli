@@ -31,6 +31,46 @@ class Joint(unittest.TestCase):
         self.assertEqual(result["signal"]["p95"], 126)
         self.assertEqual(result["repeat"]["p95"], 5)
 
+    def test_recovery_rejects_wrong_cadence_and_missing_peer_data(self):
+        row = prepared()
+        row.update(joint="regular")
+        row["outbound"]["group"] = "recovery"
+        run = trial(row, "regular", "recovery", DIGEST)
+        self.assertEqual(run["bursts"][1]["hits"], 1)
+        row["joint"] = "resume"
+        with self.assertRaises(ValueError):
+            trial(row, "resume", "recovery", DIGEST)
+        with self.assertRaises(ValueError):
+            compare([row]*5, "peer", DIGEST)
+        with self.assertRaises(ValueError):
+            compare([row]*11, "repair", DIGEST)
+
+    def test_compare_dropped_spares_and_recovered_group(self):
+        row = prepared()
+        row.update(joint="late", samples=[], exit_accept_ns=[], resources=[row["drained"]]*13)
+        row["outbound"].update(group="recovery", reserve="cut")
+        row["outbound"]["stats"].update(hit=40, miss=8, prepared=48, cut=4, stale=8)
+        for group in range(12):
+            due = group*10**9 + (20_000_000 if group >= 10 else 0)
+            for _ in range(4):
+                points = [due+j*10**6 for j in range(7)]
+                if group not in (0, 10):
+                    points[3] -= 800_000_000
+                row["samples"].append(dict(seq=len(row["samples"])+1, offsets_ns=points))
+                row["exit_accept_ns"].append(READY+points[3]-1)
+            if group in (9, 11):
+                row["exit_accept_ns"].extend([READY+due+300_000_000]*4)
+        row["exit_accept_ns"].sort()
+        run = trial(row, "late", "recovery", DIGEST)
+        self.assertEqual([g["hits"] for g in run["bursts"][-2:]], [0, 4])
+        row["outbound"]["stats"]["cut"] = 3
+        with self.assertRaises(ValueError):
+            trial(row, "late", "recovery", DIGEST)
+        row["outbound"]["stats"]["cut"] = 4
+        row["samples"][40]["offsets_ns"][0] -= 20_000_000
+        with self.assertRaises(ValueError):
+            trial(row, "late", "recovery", DIGEST)
+
     def test_long_needs_all_heartbeats(self):
         row = prepared()
         row.update(joint="long", elapsed_ns=1800*10**9, heartbeat_ms=[80]*1800,

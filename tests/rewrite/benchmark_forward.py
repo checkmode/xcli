@@ -166,7 +166,7 @@ DEMAND = os.getenv("BENCH_DEMAND", "off")
 PATTERN = int(os.getenv("BENCH_PATTERN", "0"))
 GROUP = os.getenv("BENCH_GROUP", "off")
 if GROUP != "off" and (
-    GROUP not in ("single", "eager", "adaptive", "observed") or DEMAND != "off" or METER != "mapped"
+    GROUP not in ("single", "eager", "adaptive", "observed", "recovery") or DEMAND != "off" or METER != "mapped"
     or PATTERN not in (0, 17, 43, 77) or (SOAK and (PATTERN or GROUP == "eager"))
 ):
     raise ValueError("requires the grouped arrival fixture")
@@ -181,7 +181,7 @@ if METER != "off" and (
     or (METER == "stock") != (os.getenv("BENCH_RESERVE") == "stock")
 ):
     raise ValueError("requires Hysteria2 meter comparison")
-GROUP_CUT = GROUP in ("single", "adaptive", "observed") and not PATTERN and not SOAK and os.getenv("BENCH_RESERVE") == "cut"
+GROUP_CUT = GROUP in ("single", "adaptive", "observed", "recovery") and not PATTERN and not SOAK and os.getenv("BENCH_RESERVE") == "cut"
 if PLAIN_PATH and (
     not TRIAL_SERVER or not PROFILE or ROLLOVER != 4 or MUX or EARLY or BURST or MIXED
     or LAYER not in ("reality", "hysteria", "websocket") or EXIT_EDGE == DIRECT
@@ -278,7 +278,13 @@ BLOCKS = CHUNK * COUNT
 
 FIRST_WAVE = os.getenv("BENCH_FIRST_WAVE") == "1"
 JOINT = os.getenv("BENCH_JOINT", "off")
-FEEDBACK = JOINT in ("periodic", "sparse", "double", "long", "cut")
+REPAIR = JOINT in ("failure", "late", "quiet", "regular", "resume", "peer")
+if GROUP == "recovery" and not REPAIR:
+    raise ValueError("recovery requires the matched comparison")
+if REPAIR and (GROUP not in ("observed", "recovery")
+               or RESERVE != ("cut" if JOINT in ("failure", "late") else "warm")):
+    raise ValueError("wrong fault or spacing comparison")
+FEEDBACK = REPAIR or JOINT in ("periodic", "sparse", "double", "long", "cut")
 if JOINT == "cut" and GROUP != "observed":
     raise ValueError("fault control requires observed admission")
 if JOINT == "long" and (SOAK != 1800 or GROUP not in ("adaptive", "observed")):
@@ -290,9 +296,10 @@ if JOINT != "off" and (
     or os.getenv("BENCH_LEAD") not in ("none", "120") or PATTERN or DEMAND != "off"
     or (RESERVE, GROUP, METER) not in (
         ("stock", "off", "stock"), ("warm", "adaptive", "mapped"), ("warm", "eager", "mapped"),
-        ("warm", "observed", "mapped"), ("cut", "observed", "mapped"))
+        ("warm", "observed", "mapped"), ("cut", "observed", "mapped"),
+        ("warm", "recovery", "mapped"), ("cut", "recovery", "mapped"))
     or (GROUP == "eager" and JOINT != "boundary" and not FEEDBACK)
-    or (RESERVE == "cut" and JOINT != "cut")
+    or (RESERVE == "cut" and JOINT != "cut" and not REPAIR)
     or ((JOINT == "boundary" or FEEDBACK) and (RESERVE == "stock" or os.getenv("BENCH_LEAD") != "120"))
 ):
     raise ValueError("invalid joint preparation profile")
@@ -388,6 +395,17 @@ class Target(socketserver.BaseRequestHandler):
                 method_at = time.monotonic()
             s.sendall(bytes([5, method]))
             if PROFILE:
+                if JOINT == "peer" and 2 <= (accepted-self.server.origin)/1e9 < 8:
+                    # Only close idle method-selected sockets. Ordinary dials
+                    # send credentials on the next round trip.
+                    s.settimeout(0.25)
+                    try:
+                        s.recv(1, socket.MSG_PEEK)
+                    except socket.timeout:
+                        self.server.peer_closes.append(time.monotonic_ns()-self.server.origin)
+                        return
+                    finally:
+                        s.settimeout(10)
                 if RESERVE in ("warm", "cut") and not s.recv(1, socket.MSG_PEEK):
                     return
                 assert receive(s, 2) == bytes([1, 7])
@@ -754,10 +772,18 @@ def measure_first_wave(connect, target, processes):
         else:
             origin = time.monotonic_ns()
         width = 2 if JOINT in ("pairs", "double") else 4
-        spacing = 400_000_000 if JOINT == "sparse" else 250_000_000
-        count = SOAK*4 if SOAK else (48 if JOINT == "cut" else 20)
+        spacing = 400_000_000 if JOINT in ("sparse", "quiet") else 250_000_000
+        if JOINT == "peer":
+            spacing = 255_000_000
+            target.origin = origin
+            target.peer_closes = []
+        count = SOAK*4 if SOAK else (48 if JOINT in ("cut", "failure", "late", "peer") else 20)
         for index in range(0, count, width):
             due = origin + index * spacing
+            if JOINT == "late" and index >= 40:
+                due += 20_000_000
+            elif JOINT == "resume":
+                due = origin + (0, 1600, 3200, 4220, 5240)[index//4]*1_000_000
             time.sleep(max(0, (due-time.monotonic_ns())/1e9))
             tasks = [pool.submit(echo, index+i, due) for i in range(1, width+1)]
             samples.extend(task.result() for task in tasks)
@@ -775,6 +801,8 @@ def measure_first_wave(connect, target, processes):
             extra.update(heartbeat_ms=beats, elapsed_ns=time.monotonic_ns()-origin)
         if JOINT != "off":
             time.sleep(1.3)
+            if JOINT == "peer":
+                extra.update(peer_closes_ns=sorted(target.peer_closes))
             extra.update(joint=JOINT, outbound=reserve_metrics(None, start_cpu),
                          drained=counters(processes))
         if LEAD != "off":

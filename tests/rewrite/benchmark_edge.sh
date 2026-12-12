@@ -126,6 +126,20 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
+    dial-hy2-joint-repair|dial-hy2-joint-spacing|dial-hy2-joint-peer)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        first_wave=1 exit_edge=1 exit_delay=20 access_delay=20 rollover=4 plain_path=1
+        lead=120 meter=mapped
+        case "$1" in
+            *peer) reserve=warm shapes="peer" ;;
+            *repair) reserve=cut shapes="failure late" ;;
+            *spacing) reserve=warm shapes="quiet regular resume" ;;
+        esac
+        for joint in $shapes; do
+            for group in observed recovery recovery observed observed recovery; do
+                run_case 4 hysteria 0 0% 0
+            done
+        done ;;
     dial-hy2-joint-cut)
         test -n "${BENCH_TRIAL_SERVER:-}"
         first_wave=1 exit_edge=1 exit_delay=20 access_delay=20 rollover=4 plain_path=1

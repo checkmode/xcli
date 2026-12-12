@@ -275,6 +275,7 @@ class EdgeModes(unittest.TestCase):
                 "double-loss", "double-healthy", "double-weak", "double-backup",
                 "jitter-loss", "jitter-healthy", "jitter-weak", "jitter-backup",
                 "dial-hy2-joint-long-adaptive", "dial-hy2-joint-long-observed",
+                "dial-hy2-joint-repair", "dial-hy2-joint-spacing", "dial-hy2-joint-peer",
                 "dial-hy2-joint-cut", "dial-hy2-joint-pairs", "dial-hy2-joint-quads",
                 "dial-hy2-joint-boundary", "dial-hy2-joint-feedback",
                 "hy2-lead-fault", "hy2-lead-http", "hy2-lead-socks",
@@ -304,6 +305,17 @@ class EdgeModes(unittest.TestCase):
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
                     if mode.startswith("dial-hy2-joint-"):
                         variant = mode.split("-")[-1]
+                        if variant in ("repair", "spacing", "peer"):
+                            shapes = {"repair": ["failure", "late"], "spacing": ["quiet", "regular", "resume"],
+                                      "peer": ["peer"]}[variant]
+                            self.assertEqual([r["JOINT"] for r in rows], [s for s in shapes for _ in range(6)])
+                            order = "observed recovery recovery observed observed recovery".split()
+                            self.assertEqual([r["GROUP"] for r in rows], order*len(shapes))
+                            for r in rows:
+                                self.assertEqual(r["RESERVE"], "cut" if variant == "repair" else "warm")
+                                self.assertEqual(r["METER"], "mapped")
+                                self.assertEqual(r["LEAD"], "120")
+                            continue
                         if variant == "cut":
                             self.assertEqual([r["RESERVE"] for r in rows], "warm cut cut warm warm cut".split())
                             self.assertTrue(all(r["JOINT"] == "cut" and r["GROUP"] == "observed" and
