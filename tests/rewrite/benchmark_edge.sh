@@ -10,6 +10,8 @@ paced=0
 http_exit=0
 drain=0
 mixed=0
+burst=0
+gate=0
 cut_bulk=0
 run_case() {
         streams=$1 layer=$2 mux=$3 loss=$4 soak=$5
@@ -22,6 +24,7 @@ run_case() {
             --setenv="BENCH_EARLY=${6:-0}" --setenv="BENCH_CARRIER_LOSS=$fault" \
             --setenv="BENCH_EXIT_EDGE=$exit_edge" --setenv="BENCH_PACED=$paced" \
             --setenv="BENCH_HTTP_EXIT=$http_exit" --setenv="BENCH_DRAIN=$drain" \
+            --setenv="BENCH_GATE=$gate" --setenv="BENCH_BURST=$burst" \
             --setenv="BENCH_MIXED=$mixed" --setenv="BENCH_CUT_BULK=$cut_bulk" \
             --setenv="BENCH_EXIT_BACKLOG=${BENCH_EXIT_BACKLOG:-128}" \
             -p PrivateNetwork=yes -p NoNewPrivileges=yes \
@@ -112,6 +115,22 @@ case "${1:-baseline}" in
             run_case 4 websocket "$limit" "$loss" 0
         done
         if [ "$paced" = 0 ]; then run_case 4 hysteria 0 0% 0; fi ;;
+    burst-gate|burst-pairs)
+        burst=1
+        mixed=1
+        exit_edge=1
+        order=1
+        if [ "$1" = burst-pairs ]; then order="0 1 1 0 0 1"; fi
+        for gate in $order; do
+            run_case 4 websocket 1 0% 0
+        done ;;
+    burst)
+        burst=1
+        mixed=1
+        exit_edge=1
+        for limit in 1 0; do
+            run_case 4 websocket "$limit" 0% 0
+        done ;;
     mixed-fault)
         fault=1
         mixed=1
@@ -127,5 +146,5 @@ case "${1:-baseline}" in
     soak-base) run_case 4 websocket 0 0% 1800 ;;
     soak-reuse) run_case 4 websocket 1 0% 1800 ;;
     soak-mux) run_case 4 websocket 4 0% 1800 ;;
-    *) echo "usage: $0 [baseline|mux|weak|reuse|reuse-weak|mihomo|mihomo-weak|chain|chain-http|paced|mixed|mixed-weak|mixed-http|mixed-fault|mixed-base|mixed-reuse|tail-base|tail-reuse|sustained|drain|fault|soak-base|soak-reuse|soak-mux]" >&2; exit 2 ;;
+    *) echo "usage: $0 [baseline|mux|weak|reuse|reuse-weak|mihomo|mihomo-weak|chain|chain-http|paced|mixed|mixed-weak|mixed-http|burst|burst-gate|burst-pairs|mixed-fault|mixed-base|mixed-reuse|tail-base|tail-reuse|sustained|drain|fault|soak-base|soak-reuse|soak-mux]" >&2; exit 2 ;;
 esac

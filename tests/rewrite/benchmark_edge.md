@@ -196,3 +196,39 @@ backlog or loss, missing batches, invalid latency ordering and throttled
 runs. It reports P95 reduction, ratios of median batch rates and changes
 in each process peak. Examine P99, CPU and the time series separately.
 Successful validation checks the data structure, not the performance target.
+
+## Synchronized bursts and idle connections
+
+```sh
+sh tests/rewrite/benchmark_edge.sh burst > burst.jsonl
+sh tests/rewrite/benchmark_edge.sh burst-pairs > burst-pairs.jsonl
+```
+
+Each run uses the two-port client, one Nginx worker in the server fixture,
+the 40 ms access RTT and a 20 ms authenticated SOCKS exit RTT. The first
+command compares normal idle reuse and no Mux. Each fresh process group
+runs the following three rounds in order.
+
+1. Start 32 local application connections at a barrier and verify unique
+   eight-byte responses. Start timing each after the barrier.
+2. After all replies and application closes, leave the client idle for 2,
+   18 or 35 seconds respectively. Record open descriptors, RSS and CPU for
+   each process at the specified offsets inside the gap.
+3. Start four probes together, verify all replies and proceed immediately
+   to the next round. Only the first 32-way spike is cold by construction.
+   The four-probe P95 is a maximum.
+
+`burst-gate` is a laboratory-only candidate. An additional local Nginx
+stream process accepts loopback connections and admits at most four active
+connections to the interactive port. Overflow uses the original port of
+the same client, without a retry. This limits simultaneous reuse admissions.
+It does not guarantee a fixed count of open or draining carriers. Include
+the additional local process when comparing resource use.
+
+`burst-pairs` compares ordinary idle reuse to this candidate in off/on,
+on/off, off/on order. Require a zero exit status and six final JSON rows
+without `phase`. Each must have 108 verified replies, three rounds, zero
+throttles, both delays and the same backlog. Compare the second spike,
+the eight-second idle sample in round two and the final idle samples.
+The single client, local listener and short duration cannot establish
+production capacity or an exact timeout for other versions.

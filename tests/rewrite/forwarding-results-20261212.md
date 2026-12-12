@@ -246,3 +246,40 @@ Use the original Xray client JSON to disable reuse. Remove or disable
 `clash_fixed_ws_early_data` and refresh subscriptions for the optional
 Mihomo change. No server tuning is needed to reproduce the original
 default. See [client notes](../../rewrite/client/README.md).
+
+## 2026-12-13 follow-up on burst capacity
+
+**Keep the split profile unchanged.** In three alternating comparisons
+a fixed four-connection admission limit lowered idle descriptor use at
+the cost of substantially slower repeated 32-way bursts. The candidate
+remains a test fixture. It requires another client-side Nginx process
+and does not change the production Nginx configuration.
+
+Read-only checks on dmit-la found 4096 configured connections per worker,
+an open-file soft limit of 65535 and between 25 and 79 open descriptors
+per worker at one instant. This snapshot cannot establish peak utilization.
+The following results use the [isolated burst-pairs mode](benchmark_edge.md)
+with one server worker, one client, a synthetic SOCKS exit and simulated
+40/20 ms RTTs. Each pair starts fresh processes. All six trials completed,
+with 648 distinct validated echoes and zero CPU throttles.
+
+| Pair | Second 32-way P95, ordinary / capped ms | Nginx open FDs after 8 s | Core open FDs after 8 s |
+| --- | ---: | ---: | ---: |
+| 1 | 143.41 / 268.29 | 135 / 23 | 38 / 10 |
+| 2 | 143.21 / 269.07 | 135 / 23 | 38 / 10 |
+| 3 | 145.11 / 269.00 | 135 / 23 | 38 / 10 |
+
+Each trial started with seven server Nginx descriptors. The cap removed
+112 of 128 extra descriptors at eight seconds, but both variants still
+had 135 at one second after the final burst. The additional local process
+started with about 8 MiB RSS. Ordinary reuse served repeated spikes faster
+because all 32 connections could remain available. In a separate no-Mux
+control the second spike took 270.05 ms and the server Nginx had seven
+descriptors after eight seconds.
+
+In all six trials the four-request probe after 18 seconds completed within
+144 ms. In the final gap the server Nginx still held extra descriptors at
+24 seconds and returned to seven by 31 seconds. The next four probes at
+35 seconds had maximum latencies between 264.97 and 266.10 ms. This bounds
+observed retention in this sequence only. It does not establish a fixed
+expiry, a descriptor leak or a multi-user capacity limit.

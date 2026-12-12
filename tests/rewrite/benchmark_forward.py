@@ -16,6 +16,7 @@ BENCH_EARLY=1 tests WebSocket early data with Mihomo.
 BENCH_WS_MUX limits Xray streams per WebSocket carrier to 1, 2 or 4.
 The benchmark baseline is 0 (no multiplexing). BENCH_CARRIER_LOSS=1
 closes one test carrier and checks isolation and recovery.
+BENCH_BURST=1 measures two-port spikes and idle periods with optional BENCH_GATE.
 BENCH_SOAK_SECONDS adds a persistent echo and recurring short connections.
 Profile mode uses four 4 MiB batches per direction and an isolated fixture.
 In a private network namespace BENCH_EDGE=1 pins the client-facing port
@@ -55,8 +56,16 @@ if PACED not in (0, 60, 300, 1800):
     raise ValueError("BENCH_PACED must be 0, 60, 300 or 1800 seconds")
 if PACED and (not PROFILE or SOAK or FAULT or LAYER != "websocket"):
     raise ValueError("paced mode needs a separate WebSocket profile")
+GATE = os.getenv("BENCH_GATE") == "1"
+BURST = os.getenv("BENCH_BURST") == "1"
 MIXED = os.getenv("BENCH_MIXED") == "1"
-if MIXED and (not (PACED or FAULT) or MUX not in (0, 1) or MIHOMO):
+if GATE and not (BURST and MUX == 1):
+    raise ValueError("gate requires a two-port reuse burst")
+if BURST and (
+    not MIXED or PACED or FAULT or SOAK or not PROFILE or LAYER != "websocket"
+):
+    raise ValueError("burst requires a dedicated two-port WebSocket profile")
+if MIXED and (not (PACED or FAULT or BURST) or MUX not in (0, 1) or MIHOMO):
     raise ValueError("mixed mode needs a paced or fault Xray profile with mux 0 or 1")
 if PACED == 1800 and not MIXED:
     raise ValueError("30-minute paced runs require mixed traffic")
@@ -276,6 +285,68 @@ def soak(connect, pool, first, processes):
                 )
             tick += 1
             time.sleep(max(0, start + min(tick, SOAK) - time.monotonic()))
+
+
+def burst(connect, processes):
+    """Measure residual carriers after synchronized spikes using verified replies."""
+    width = 32
+    before = counters(processes)
+    start_throttles = throttles()
+    if start_throttles is None:
+        raise RuntimeError("burst mode requires cgroup v2 CPU counters")
+    verified = 0
+
+    def probe(number, gate):
+        payload = number.to_bytes(8, "big")
+        gate.wait(timeout=5)
+        start = time.monotonic()
+        with connect() as sock:
+            sock.sendall(b"e" + payload)
+            assert receive(sock, 8) == payload
+            return (time.monotonic() - start) * 1000
+
+    def wave(n):
+        nonlocal verified
+        gate = threading.Barrier(n)
+        futures = [pool.submit(probe, verified + i, gate) for i in range(n)]
+        times = [f.result() for f in futures]
+        verified += len(times)
+        return percentiles(times)
+
+    rounds = []
+    with ThreadPoolExecutor(max_workers=width) as pool:
+        for gap in (2, 18, 35):
+            spike = wave(width)
+            start = time.monotonic()
+            idle = []
+            for offset in (1, 8, 15, 17, 24, 31, 34):
+                if offset >= gap:
+                    break
+                time.sleep(max(0, start + offset - time.monotonic()))
+                idle.append(dict(seconds=offset, processes=counters(processes)))
+            time.sleep(max(0, start + gap - time.monotonic()))
+            resume = wave(4)
+            rounds.append(dict(gap=gap, spike=spike, idle=idle, resume=resume))
+            print(
+                json.dumps(dict(phase="burst", ws_mux=MUX, gate=GATE, **rounds[-1])),
+                flush=True,
+            )
+    end_throttles = throttles()
+    if end_throttles is None:
+        raise RuntimeError("lost cgroup v2 CPU counters")
+    report = dict(
+        ws_mux=MUX,
+        gate=GATE,
+        width=width,
+        before=before,
+        rounds=rounds,
+        exit_edge=EXIT_EDGE,
+        exit_backlog=ExitServer.request_queue_size,
+        edge_loss=os.getenv("BENCH_LOSS", "unspecified"),
+        verified=verified,
+        throttles=end_throttles - start_throttles,
+    )
+    print(json.dumps(report), flush=True)
 
 
 def measure(connect, core, nginx, client_proc, bulk_connect):
@@ -619,7 +690,7 @@ def run():
             stderr=subprocess.DEVNULL,
         )
         ports = set()
-        while len(ports) < (5 if MIXED else 4):
+        while len(ports) < (6 if GATE else 5 if MIXED else 4):
             ports.add(port())
         front, tls, ws, local, *interactive_ports = ports
         if PROFILE and os.getenv("BENCH_EDGE") == "1":
@@ -860,6 +931,38 @@ def run():
                 trials = [0]
             if PROFILE:
                 trials = [16]
+            if GATE:
+                Path("gate.conf").write_text(
+                    f"""
+load_module /usr/lib/nginx/modules/ngx_stream_module.so;
+worker_processes 1;
+daemon off;
+master_process off;
+pid {root}/gate.pid;
+error_log stderr error;
+events {{ worker_connections 512; }}
+stream {{
+    upstream interactive {{
+        zone interactive 64k;
+        server 127.0.0.1:{interactive_ports[0]} max_conns=4;
+        server 127.0.0.1:{local} backup;
+    }}
+    server {{
+        listen 127.0.0.1:{interactive_ports[1]};
+        proxy_pass interactive;
+        proxy_next_upstream off;
+        proxy_half_close on;
+        proxy_timeout 1h;
+    }}
+}}
+"""
+                )
+                gate_proc = stack.enter_context(
+                    process([
+                        "/usr/sbin/nginx", "-e", "stderr", "-p", root + "/",
+                        "-c", "gate.conf",
+                    ])
+                )
             for size in trials:
                 ws_size = 16 if LAYER == "stream" else size
                 extra = (
@@ -928,13 +1031,19 @@ http {{
                 ) as nginx:
 
                     def connect():
-                        port_number = interactive_ports[0] if MIXED else local
+                        port_number = interactive_ports[-1] if MIXED else local
                         sock = socket.create_connection((HOST, port_number), timeout=10)
                         return mihomo_connect(sock) if MIHOMO else sock
 
                     def bulk_connect():
                         return socket.create_connection((HOST, local), timeout=10)
 
+                    if BURST:
+                        processes = dict(core=core, nginx=nginx, client=client_proc)
+                        if GATE:
+                            processes["gate"] = gate_proc
+                        burst(connect, processes)
+                        continue
                     if FAULT:
                         interrupt_carrier(connect, bridge, bulk_connect)
                         continue
