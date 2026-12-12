@@ -15,14 +15,14 @@ def check_sample(item, seq):
         raise ValueError("invalid sequence, outcome, latency or dispatch lag")
 
 
-def summarize(row):
+def summarize(row, *, continued=False):
     freq = row.get("frequency", 4)
     adaptive = row.get("adaptive", False)
     warm = row.get("warm", [])
     samples = row["samples"]
     if (
         freq not in (4, 10) or (freq == 10 and not adaptive)
-        or len(warm) != (24 if adaptive else 0) or len(samples) != 40 * freq
+        or len(warm) != (24 if adaptive and not continued else 0) or len(samples) != 40 * freq
         or row["throttles"] != 0 or row["udp_packets"] <= 0
         or row["edge_loss"] not in ("0%", "0.25%") or row["exit_backlog"] != 128
         or row["policy"] not in ORDER or type(row["replaced"]) is not bool

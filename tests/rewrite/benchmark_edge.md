@@ -671,3 +671,35 @@ The secondary gate requires equal fallback counts, all fallback exchanges
 successful, lower fallback P95, no increase in total failures and verified
 return to the primary in both arms. It does not require the first fallback
 exchange to improve. That exchange still pays for a cold connection.
+
+## Repeated recovery soak
+
+Keep the same Xray client, Nginx, selector and application pool for
+45 consecutive 40-second windows per arm. Each block of three starts
+with replacement of the synthetic server, followed by two healthy
+windows. Each healthy window checks the same sentinel stream before
+and after its 160 new requests. Only the first window has 24 warmups.
+Do not concatenate single trials to simulate a soak.
+
+```sh
+set -e
+python3 tests/rewrite/run_edge_remote.py lab-host recovery-plain > plain.jsonl
+python3 tests/rewrite/run_edge_remote.py lab-host recovery-reuse > reuse.jsonl
+python3 tests/rewrite/check_recovery.py --gate plain.jsonl reuse.jsonl
+```
+
+Both arms select the secondary adaptively. The candidate adds idle
+WebSocket reuse. Require at most one failed new operation and first
+verified success within one second per fault. Require every window
+to finish on the primary, zero failed fallback exchanges, zero healthy
+failures or diversions and equal fallback counts per fault. Require at
+least 30% lower fallback P95 in every block and overall, with at most
+5% higher healthy P95. Report resource costs separately.
+
+Nine snapshots per window cover the start through second 40 in
+five-second steps. CPU sums deltas for the two persistent processes
+and counts each disposable server from launch through its last sample.
+Small gaps before server replacement and after final sampling are not
+counted. Python fixture costs are excluded. Sampled simultaneous RSS
+sums can double count shared pages and miss transient peaks. Resting
+client descriptor counts are taken after the second healthy window.

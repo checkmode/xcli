@@ -270,7 +270,7 @@ class EdgeModes(unittest.TestCase):
                 "h2-bound", "h2-bound-weak",
                 "hybrid", "hybrid-weak", "hybrid-soak", "hybrid-fault",
                 "dual-fast", "dual-fast-recover",
-                "secondary-reuse", "secondary-busy",
+                "secondary-reuse", "secondary-busy", "recovery-plain", "recovery-reuse",
                 "breaker-loss", "breaker-clean", "breaker-weak", "adaptive-loss",
                 "adaptive-clean", "adaptive-weak", "adaptive-busy",
                 "dual-recover", "dual-keepalive-check", "dual-short", "dual-short-recover",
@@ -283,6 +283,16 @@ class EdgeModes(unittest.TestCase):
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
+                    if mode.startswith("recovery-"):
+                        row, = rows
+                        self.assertEqual(row["SECONDARY"], mode.split("-")[1])
+                        self.assertEqual(row["CYCLES"], "45")
+                        self.assertEqual(row["LEARN"], "1")
+                        self.assertEqual(row["FREQ"], "4")
+                        self.assertEqual(row["BREAKER"], "passive")
+                        self.assertEqual(row["REPLACE_PEER"], "1")
+                        continue
+                    self.assertTrue(all(row["CYCLES"] == "1" for row in rows))
                     if mode.startswith("secondary-"):
                         for row, arm in zip(rows, "011001", strict=True):
                             self.assertEqual(row["SECONDARY"], "reuse" if arm == "1" else "plain")

@@ -137,6 +137,9 @@ BREAKER = os.getenv("BENCH_BREAKER", "off")
 LEARN = os.getenv("BENCH_LEARN") == "1"
 FREQ = int(os.getenv("BENCH_FREQ", "4"))
 SECONDARY = os.getenv("BENCH_SECONDARY", "off")
+CYCLES = int(os.getenv("BENCH_CYCLES", "1"))
+if CYCLES != 1 and (CYCLES != 45 or SECONDARY == "off" or FREQ != 4):
+    raise ValueError("recovery soak requires 45 secondary windows at 4/s")
 if SECONDARY != "off" and (
     SECONDARY not in ("plain", "reuse") or BREAKER != "passive" or not LEARN or not REPLACE_PEER
 ):
@@ -233,7 +236,7 @@ class Target(socketserver.BaseRequestHandler):
     def handle(self):
         s = self.request
         # A healthy breaker run checks one silent stream again after 40 s.
-        s.settimeout(55 if BREAKER != "off" and not REPLACE_PEER else 10)
+        s.settimeout(55 if BREAKER != "off" and (not REPLACE_PEER or CYCLES > 1) else 10)
         if HTTP_EXIT:
             accept_fixture_connect(s)
         elif not DIRECT:
@@ -404,7 +407,7 @@ def check_fixture_child(core):
         raise RuntimeError("missing temporary server child")
 
 
-def measure_breaker(core, env, connect, bulk_connect):
+def measure_breaker(core, env, connect, bulk_connect, client, nginx):
     """Fixed rate of numbered operations, with no application retry."""
     import importlib.util
 
@@ -447,35 +450,56 @@ def measure_breaker(core, env, connect, bulk_connect):
         if LEARN:
             warm = [request(1000+i, time.monotonic()) for i in range(24)]
             assert all(t["ok"] and t["hy2"] for t in warm)
-        # Keep a working active stream until the peer disappears.
-        live = stack.enter_context(connect())
-        live.settimeout(2)
-        live.sendall(b"eactive")
-        assert receive(live, 6) == b"active"
-        if udp_packets() <= initial:
-            raise RuntimeError("missing QUIC traffic")
-        if REPLACE_PEER:
-            core.kill()
-            core.wait(timeout=5)
-            stack.enter_context(process(core.args, env))
-        else:
-            time.sleep(0.16)
-        start = time.monotonic()
-        tasks = []
-        for index in range(40 * FREQ):
-            scheduled = start + index / FREQ
-            time.sleep(max(0, scheduled - time.monotonic()))
-            tasks.append(pool.submit(request, index + 1, scheduled))
-        samples = [task.result() for task in tasks]
-        if not REPLACE_PEER:
-            live.sendall(b"end")
-            assert receive(live, 3) == b"end"
-        print(json.dumps(dict(
-            policy=BREAKER, replaced=REPLACE_PEER, samples=samples,
-            frequency=FREQ, adaptive=LEARN, warm=warm, secondary=SECONDARY,
-            edge_loss=os.environ["BENCH_LOSS"], exit_backlog=ExitServer.request_queue_size,
-            throttles=throttles()-before, udp_packets=udp_packets()-initial,
-        )), flush=True)
+        origin = time.monotonic()
+        for cycle in range(CYCLES):
+            replaced = REPLACE_PEER and cycle % 3 == 0
+            check_fixture_child(core)
+            snapshots = []
+
+            def snapshot():
+                if CYCLES > 1:
+                    snapshots.append(dict(
+                        elapsed=round(time.monotonic()-origin, 3),
+                        processes=counters(dict(client=client, nginx=nginx, core=core)),
+                    ))
+
+            with connect() as live:
+                live.settimeout(2)
+                live.sendall(b"eactive")
+                if receive(live, 6) != b"active" or udp_packets() <= initial:
+                    raise RuntimeError("missing primary echo or QUIC traffic")
+                if replaced:
+                    core.kill()
+                    core.wait(timeout=5)
+                    core = stack.enter_context(process(core.args, env))
+                else:
+                    time.sleep(0.16)
+                start = time.monotonic()
+                tasks = []
+                for index in range(40 * FREQ):
+                    scheduled = start + index / FREQ
+                    time.sleep(max(0, scheduled - time.monotonic()))
+                    tasks.append(pool.submit(request, index + 1, scheduled))
+                    if index % (5 * FREQ) == 0:
+                        snapshot()
+                samples = [task.result() for task in tasks]
+                if not replaced:
+                    live.sendall(b"end")
+                    if receive(live, 3) != b"end":
+                        raise RuntimeError("lost healthy sentinel")
+                if CYCLES > 1:
+                    time.sleep(max(0, start + 40 - time.monotonic()))
+                    snapshot()
+            extra = dict(cycle=cycle, snapshots=snapshots) if CYCLES > 1 else {}
+            print(json.dumps(dict(
+                policy=BREAKER, replaced=replaced, samples=samples,
+                frequency=FREQ, adaptive=LEARN, warm=warm, secondary=SECONDARY,
+                edge_loss=os.environ["BENCH_LOSS"], exit_backlog=ExitServer.request_queue_size,
+                throttles=throttles()-before, udp_packets=udp_packets()-initial, **extra,
+            )), flush=True)
+            warm = []
+            initial = udp_packets()
+            before = throttles()
 
 
 def replace_fixture(core, env, connect, bulk_connect):
@@ -1539,7 +1563,7 @@ http {{
                         return socket.create_connection((HOST, local), timeout=10)
 
                     if BREAKER != "off":
-                        measure_breaker(core, env, connect, bulk_connect)
+                        measure_breaker(core, env, connect, bulk_connect, client_proc, nginx)
                         continue
                     if REPLACE_PEER:
                         replace_fixture(core, env, connect, bulk_connect)

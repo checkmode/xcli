@@ -19,6 +19,7 @@ h2_pair=0
 h2_single=0
 h2_split=0
 h2_bound=0
+cycles=1
 breaker=off
 learn=0
 secondary=off
@@ -42,7 +43,7 @@ run_case() {
             --setenv="BENCH_SOAK_SECONDS=$soak" --setenv="BENCH_MIHOMO=$mihomo" \
             --setenv="BENCH_FAST=$fast" --setenv="BENCH_FAST_CLIENT=$fast_client" \
             --setenv="BENCH_PARENT_NET=$(readlink /proc/self/ns/net)" \
-            --setenv="BENCH_SECONDARY=$secondary" --setenv="BENCH_LEARN=$learn" --setenv="BENCH_FREQ=$frequency" \
+            --setenv="BENCH_CYCLES=$cycles" --setenv="BENCH_SECONDARY=$secondary" --setenv="BENCH_LEARN=$learn" --setenv="BENCH_FREQ=$frequency" \
             --setenv="BENCH_BREAKER=$breaker" --setenv="BENCH_REPLACE_PEER=$replace_peer" --setenv="BENCH_QUIC_IDLE=$quic_idle" \
             --setenv="BENCH_DUAL=$dual" --setenv="BENCH_LARGE=$large" --setenv="BENCH_HYBRID=$hybrid" \
             --setenv="BENCH_H2_SINGLE=$h2_single" --setenv="BENCH_H2_SPLIT=$h2_split" \
@@ -58,7 +59,7 @@ run_case() {
             -p PrivateNetwork=yes -p NoNewPrivileges=yes \
             -p ProtectSystem=strict -p ProtectHome=yes \
             -p 'CapabilityBoundingSet=CAP_NET_ADMIN CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE' \
-            -p TemporaryFileSystem=/tmp:rw,mode=1777 -p "RuntimeMaxSec=$((soak+paced+drain*330+240))s" \
+            -p TemporaryFileSystem=/tmp:rw,mode=1777 -p "RuntimeMaxSec=$((soak+paced+drain*330+(cycles-1)*43+240))s" \
             -p CPUWeight=5 -p MemoryMax=512M \
             -p "WorkingDirectory=$PWD" /bin/sh -ec '
                 test "$(ls /sys/class/net)" = lo
@@ -87,6 +88,18 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
+    recovery-plain|recovery-reuse)
+        mixed=1
+        exit_edge=1
+        burst=1
+        dual=hy2
+        quic_idle=default
+        learn=1
+        replace_peer=1
+        breaker=passive
+        cycles=45
+        secondary=${1#recovery-}
+        run_case 4 websocket 0 0% 0 ;;
     secondary-reuse|secondary-busy)
         mixed=1
         exit_edge=1
