@@ -8,36 +8,61 @@ from check_native import latency, resources, sample
 from check_rto import check
 
 
-def verify(rows, mode):
-    check(mode in ("clean", "long", "cut"), "unknown reserve trial")
+def verify(rows, mode, *, digest=None, layer=None):
+    native = digest is not None
+    plain = layer is not None
+    direct = layer == "reality"
+    if plain:
+        check(native and mode == "long" and layer in ("hysteria", "reality", "websocket"),
+              "invalid plain profile")
+    soak = mode == "soak"
+    check(mode in ("clean", "long", "cut") or (soak and native), "unknown reserve trial")
+    seconds = 1800 if soak else 30
+    count = seconds*4
+    transfers = count//20
+    if native:
+        check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "invalid digest")
     order = ["cut"] if mode == "cut" else ["stock", "warm", "warm", "stock", "stock", "warm"]
+    if soak:
+        order = ["stock", "warm"]
     check(len(rows) == len(order), "incomplete comparison")
     results = []
     for row, arm in zip(rows, order):
+        if native:
+            check(row["digest"] == digest and row["soak"] == (1800 if soak else 0)
+                  and "exit_rtt_ms" in row, "wrong trial binary or duration")
+        else:
+            check("digest" not in row, "supply the trial server digest")
+        check(row.get("layer") == layer, "wrong path")
+        if plain:
+            check(row["direct"] is direct and row["brutal_mbps"] == (60 if layer == "hysteria" else None),
+                  "wrong exit or rate")
         # Initial clean and fault records predate the configurable exit delay.
-        check(row["reserve"] == arm and row.get("exit_rtt_ms", 20) == (40 if mode == "long" else 20)
+        check(row["reserve"] == arm and row.get("exit_rtt_ms", 20) == (0 if direct else 40 if mode == "long" or soak else 20)
               and row["edge_loss"] == "0%" and row["frequency"] == 4
-              and row["early"] is True and row["mux"] == 1 and row["throttles"] == 0
-              and 30 <= row["elapsed"] <= 35, "wrong workload or order")
-        check(len(row["samples"]) == 120 and len(row["bulk"]) == 6
+              and row["early"] is (not plain) and row["mux"] == int(not plain) and row["throttles"] == 0
+              and seconds <= row["elapsed"] <= seconds+5, "wrong workload or order")
+        check(len(row["samples"]) == count and len(row["bulk"]) == transfers
               and row["bytes_per_transfer"] == 1048576, "incomplete workload")
         beats = row["heartbeat_ms"]
-        check(len(beats) == 30 and all(0 < t <= 1000 for t in beats), "bad heartbeat")
+        check(len(beats) == seconds and all(0 < t <= 1000 for t in beats), "bad heartbeat")
         for i, s in enumerate(row["samples"]):
             sample(s, i+1)
             check(s["op"] == "e", "missing echo")
+            if native:
+                check(0 < s["ttfb_ms"] <= s["ms"], "invalid first byte")
         totals = dict(d=0, u=0)
         for i, s in enumerate(row["bulk"]):
             sample(s, i*20+1)
             check(s["op"] == "du"[i%2], "incorrect bulk order")
             totals[s["op"]] += s["ms"]
         counts = row["stats"]
-        if arm == "stock":
+        if arm == "stock" or direct:
             check(counts == {}, "unexpected reserve")
         else:
             check(set(counts) == {"hit", "miss", "stale", "prepared", "failed", "cut"}
                   and all(type(n) is int and n >= 0 for n in counts.values()), "bad counters")
-            check(counts["hit"] + counts["miss"] == 127 and counts["miss"] > 0
+            check(counts["hit"] + counts["miss"] == count+transfers+1 and counts["miss"] > 0
                   and counts["prepared"] - counts["hit"] - counts["stale"] in (0, 1)
                   and counts["failed"] == 0, "reserve accounting")
             if arm == "cut":
@@ -46,27 +71,36 @@ def verify(rows, mode):
                       "missing stale fallback")
             else:
                 check(counts["cut"] == 0, "unexpected injection")
-        usage = resources(row["resources"], 120)
+        names = ("client", "core") if layer == "hysteria" else ("client", "core", "nginx")
+        usage = resources(row["resources"], count, names=names)
         check(0 < row["fixture_cpu"] < math.inf and row["fixture_peak_kib"] > 0, "fixture cost")
         results.append(dict(
             arm=arm, stats=counts, ms=latency([s["ms"] for s in row["samples"]]),
             first_ms=row["samples"][0]["ms"], heartbeat_ms=latency(beats),
-            mbps={op: round(3*8*1048576/1000/ms, 3) for op, ms in totals.items()},
+            mbps={op: round((transfers//2)*8*1048576/1000/ms, 3) for op, ms in totals.items()},
             fixture_cpu=row["fixture_cpu"], fixture_peak_kib=row["fixture_peak_kib"],
             cpu_s=usage["total_cpu_s"], peak_mib=usage["sampled_peak_mib"],
         ))
+        if native:
+            results[-1].update(
+                ttfb_ms=latency([s["ttfb_ms"] for s in row["samples"]]),
+                first_ttfb_ms=row["samples"][0]["ttfb_ms"],
+                scheduled_ttfb_ms=latency([round(s["ttfb_ms"]+s["lag_ms"], 3) for s in row["samples"]]),
+                usage=usage,
+            )
     reductions = []
     if mode != "cut":
-        for i in range(0, 6, 2):
-            pair = {r["arm"]: r["ms"]["p95"] for r in results[i:i+2]}
+        for i in range(0, len(order), 2):
+            pair = {r["arm"]: r["ttfb_ms" if native else "ms"]["p95"] for r in results[i:i+2]}
             reductions.append(round(100*(1-pair["warm"]/pair["stock"]), 2))
     return dict(mode=mode, results=results, p95_reduction_pct=reductions)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("clean", "long", "cut"))
+    parser.add_argument("mode", choices=("clean", "long", "cut", "soak"))
     parser.add_argument("path", type=Path)
+    parser.add_argument("--digest", help="required for native exit trials")
     args = parser.parse_args()
-    print(json.dumps(verify(list(map(json.loads, args.path.read_text().splitlines())), args.mode),
+    print(json.dumps(verify(list(map(json.loads, args.path.read_text().splitlines())), args.mode, digest=args.digest),
                      indent=2))

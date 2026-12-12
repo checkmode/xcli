@@ -12,13 +12,13 @@ ORDER = (128, 1024, 1024, 128, 128, 1024)
 NAMES = ("client", "core", "nginx")
 
 
-def resources(records, count):
-    if len(records) != math.ceil(count/20)+1:
+def resources(records, count, *, interval=20, names=NAMES):
+    if len(records) != math.ceil(count/interval)+1:
         raise ValueError("resource snapshot count")
-    previous = dict.fromkeys(NAMES, 0)
+    previous = dict.fromkeys(names, 0)
     rss = []
     for record in records:
-        if set(record) != set(NAMES):
+        if set(record) != set(names):
             raise ValueError("missing process")
         for name, values in record.items():
             if not previous[name] <= values["cpu"] < math.inf or any(
@@ -27,14 +27,14 @@ def resources(records, count):
                 raise ValueError("invalid resource data")
             previous[name] = values["cpu"]
         rss.append(sum(v["rss_kib"] for v in record.values()) / 1024)
-    cpu = {k: round(previous[k]-records[0][k]["cpu"], 3) for k in NAMES}
+    cpu = {k: round(previous[k]-records[0][k]["cpu"], 3) for k in names}
     return dict(
         cpu_s=cpu, total_cpu_s=round(sum(cpu.values()), 3),
         sampled_peak_mib=round(max(rss), 2),
         median_rss_mib=[round(statistics.median(rss[i:i+60]), 2)
                         for i in range(1, len(rss), 60)],
-        peak_fds={k: max(r[k]["fds"] for r in records) for k in NAMES},
-        final_fds={k: records[-1][k]["fds"] for k in NAMES},
+        peak_fds={k: max(r[k]["fds"] for r in records) for k in names},
+        final_fds={k: records[-1][k]["fds"] for k in names},
     )
 
 

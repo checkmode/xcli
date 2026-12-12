@@ -48,6 +48,7 @@ run_case() {
         streams=$1 layer=$2 mux=$3 loss=$4 soak=$5
         systemd-run --expand-environment=no --quiet --wait --collect --pipe \
             --setenv="XRAY=${XRAY:-/usr/local/lib/xcli/xray}" \
+            --setenv="BENCH_PLAIN_PATH=${plain_path:-0}" --setenv="BENCH_RESERVE_BURST=${reserve_burst:-0}" --setenv="BENCH_TRIAL_SERVER=${BENCH_TRIAL_SERVER:-}" \
             --setenv="BENCH_NATIVE_CLIENT=${BENCH_NATIVE_CLIENT:-}" --setenv="BENCH_NATIVE_DIGEST=${BENCH_NATIVE_DIGEST:-}" \
             --setenv="BENCH_AGED=$aged" --setenv="BENCH_CROSSLOAD=$crossload" --setenv="BENCH_NATIVE=$native" --setenv="BENCH_REQUESTS=$requests" \
             --setenv="BENCH_RTO=$rto" --setenv="BENCH_FLOOR=$floor" --setenv="BENCH_SEED=$seed" \
@@ -187,6 +188,34 @@ case "${1:-baseline}" in
                 run_case 4 websocket 0 "$loss" 0 1
             done
         fi ;;
+    dial-paths)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        plain_path=1 rollover=4 exit_delay=20
+        for layer in hysteria reality websocket; do
+            exit_edge=1
+            if [ "$layer" = reality ]; then exit_edge=0; fi
+            for reserve in stock warm warm stock stock warm; do
+                run_case 4 "$layer" 0 0% 0
+            done
+        done ;;
+    dial-pairs|dial-burst|dial-cut|dial-soak-stock|dial-soak-warm)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        mixed=1 exit_edge=1 burst=1 rollover=4
+        case "$1" in
+            dial-cut) reserve=cut; run_case 4 websocket 1 0% 0 1 ;;
+            dial-soak-*) reserve=${1##*-}; exit_delay=20; run_case 4 websocket 1 0% 1800 1 ;;
+            dial-burst)
+                reserve_burst=1 exit_delay=20
+                for reserve in stock warm warm stock stock warm; do
+                    run_case 4 websocket 1 0% 0 1
+                done ;;
+            dial-pairs)
+                for exit_delay in 20 10; do
+                    for reserve in stock warm warm stock stock warm; do
+                        run_case 4 websocket 1 0% 0 1
+                    done
+                done ;;
+        esac ;;
     reserve-clean|reserve-long|reserve-cut)
         mixed=1 exit_edge=1 burst=1 rollover=4
         order="stock warm warm stock stock warm"

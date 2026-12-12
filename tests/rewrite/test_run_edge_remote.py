@@ -30,6 +30,19 @@ class RemoteRunner(unittest.TestCase):
             "rewrite/client/transport_breaker.py", "rewrite/client/ws_mux.py", "rewrite/deploy/fast_open.py",
         })
 
+    def test_no_cross_role_binary(self):
+        for flags in (["dial-cut"], ["dial-pairs", "--trial-client", "x"],
+                      ["native-weak", "--trial-server", "x"],
+                      ["reserve-clean", "--trial-server", "x"]):
+            with (
+                patch.object(sys, "argv", ["runner", "lab", *flags]),
+                patch.object(runner.subprocess, "run") as run,
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit),
+            ):
+                runner.main()
+            run.assert_not_called()
+
     def test_rejects_options_and_relative_paths_before_ssh(self):
         for args in (["-x", "cold-ws"], ["lab", "cold-ws", "--parent", "relative"]):
             with (

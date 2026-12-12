@@ -1,0 +1,109 @@
+"""Build a Linux-only, synthetic SOCKS exit experiment via a Go overlay."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+HASHES = {
+    "client.go": "10703a673c0f7ce689297cba49f2e07a4b9e78e23a69ce80c2401d1972d76546",
+    "protocol.go": "3b6723cb8c358da8ca26c7f4672b578a3e9de5bd30c291e7ee5da30df5195cbd",
+}
+
+
+def render(name, raw, *, window=False, ttl=1):
+    if hashlib.sha256(raw).hexdigest() != HASHES[name]:
+        raise ValueError("requires unmodified Xray 1b1647c SOCKS source")
+    text = raw.decode()
+    if name == "protocol.go":
+        # Split just the greeting. Authentication and CONNECT always run.
+        a = text.index("func ClientHandshake(")
+        b = text.index("common.Must2(b.Write([]byte{socks5Version, 0x01, authByte}))", a)
+        c = text.index("if authByte == authPassword {", b)
+        greeting = text[b:c].replace("return nil, ", "return ")
+        return text[:a] + """
+func selectMethod(reader io.Reader, writer io.Writer, authByte byte, b *buf.Buffer) error {
+    """ + greeting + """
+    return nil
+}
+func ClientHandshake(request *protocol.RequestHeader, reader io.Reader, writer io.Writer) (*protocol.RequestHeader, error) {
+    return handshakeWithMethod(request, reader, writer, false)
+}
+""" + text[a:b].replace("ClientHandshake(", "handshakeWithMethod(").replace(
+            "writer io.Writer)", "writer io.Writer, prepared bool)") + """
+    if !prepared {
+        if err := selectMethod(reader, writer, authByte, b); err != nil { return nil, err }
+    }
+    """ + text[c:]
+    text = text.replace('"context"', '"context"\n "os"\n "sync"\n "syscall"', 1)
+    text = text.replace("type Client struct {", "type Client struct {\n reserve singleReserve", 1)
+    text = text.replace("if err := retry.ExponentialBackoff", """
+    mode := os.Getenv("XCLI_RESERVE_FIXTURE")
+    if (mode == "warm" || mode == "cut") && server.User != nil &&
+        destination.Network == net.Network_TCP && destination.Address.String() == "192.0.2.1" &&
+        destination.Port == 443 && dest.Address.String() == "127.0.0.1" && dest.Port == 19444 {
+        conn = c.reserve.take(dialer, dest, mode)
+    }
+    prepared := conn != nil
+    if !prepared {
+    if err := retry.ExponentialBackoff""", 1).replace("defer func() {", "}\n defer func() {", 1)
+    text = text.replace("ClientHandshake(request, conn, conn)",
+                        "handshakeWithMethod(request, conn, conn, prepared)", 1)
+    reserve = Path(__file__).with_name("reserve_linux.go.inc").read_text()
+    if ttl not in (1, 3):
+        raise ValueError("invalid expiry")
+    if ttl == 3:
+        reserve = reserve.replace("r.expires = time.Now().Add(time.Second)",
+                                  "r.expires = time.Now().Add(3*time.Second)")
+        reserve = reserve.replace("time.AfterFunc(time.Second,", "time.AfterFunc(3*time.Second,")
+    if window:
+        text = text.replace("reserve singleReserve", "reserve windowReserve")
+        reserve += Path(__file__).with_name("reserve_window.go.inc").read_text()
+    return text + reserve
+
+
+def build(source, destination, *, race=False, window=False, ttl=1):
+    source = source.resolve(strict=True)
+    with tempfile.TemporaryDirectory() as folder:
+        temp = Path(folder)
+        files = {}
+        for name in HASHES:
+            original = source / "proxy/socks" / name
+            replacement = temp / name
+            replacement.write_text(render(name, original.read_bytes(), window=window, ttl=ttl))
+            subprocess.run(["gofmt", "-w", str(replacement)], check=True)
+            files[str(original)] = str(replacement)
+        if race:
+            if window:
+                files[str(source / "proxy/socks/reserve_window_test.go")] = str(
+                    Path(__file__).resolve().with_name("reserve_window_test.go.inc"))
+            files[str(source / "proxy/socks/reserve_test.go")] = str(
+                Path(__file__).resolve().with_name("reserve_test.go.inc"))
+        overlay = temp / "overlay.json"
+        overlay.write_text(json.dumps({"Replace": files}))
+        if race:
+            subprocess.run(["go", "test", "-race", "-mod=readonly", "-count=1",
+                            "-overlay", str(overlay), "./proxy/socks"], cwd=source, check=True)
+            return
+        binary = temp / "trial"
+        subprocess.run(["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
+                        "-overlay", str(overlay), "-ldflags=-s -w", "-o", str(binary),
+                        "./main"], cwd=source, check=True)
+        with destination.open("xb") as out:
+            out.write(binary.read_bytes())
+        destination.chmod(0o700)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("destination", nargs="?", type=Path)
+    parser.add_argument("--window", action="store_true", help="use four demand-filled slots")
+    parser.add_argument("--ttl", type=int, choices=(1, 3), default=1, help="idle limit in seconds")
+    parser.add_argument("--race", action="store_true")
+    args = parser.parse_args()
+    if args.race == bool(args.destination):
+        parser.error("choose either --race or a destination")
+    build(args.source, args.destination, race=args.race, window=args.window, ttl=args.ttl)

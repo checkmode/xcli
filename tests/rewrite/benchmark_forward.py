@@ -45,6 +45,7 @@ if MIHOMO and (not PROFILE or LAYER not in ("websocket", "hysteria") or MUX):
     raise ValueError("Mihomo requires a WebSocket or Hysteria profile without Xray mux")
 if EARLY and not (PROFILE and LAYER == "websocket"):
     raise ValueError("BENCH_EARLY requires a WebSocket profile")
+TRIAL_SERVER = os.getenv("BENCH_TRIAL_SERVER")
 SOAK = int(os.getenv("BENCH_SOAK_SECONDS", "0"))
 if not 0 <= SOAK <= 3600 or SOAK and not PROFILE:
     raise ValueError("BENCH_SOAK_SECONDS requires profile mode and 0..3600 seconds")
@@ -65,7 +66,7 @@ if EARLY and MUX and (MUX != 1 or not MIXED):
 if GATE and not (BURST and MUX == 1):
     raise ValueError("gate requires a two-port reuse burst")
 if BURST and (
-    not MIXED or PACED or FAULT or SOAK or not PROFILE or LAYER != "websocket"
+    not MIXED or PACED or FAULT or (SOAK and not TRIAL_SERVER) or not PROFILE or LAYER != "websocket"
 ):
     raise ValueError("burst requires a dedicated two-port WebSocket profile")
 if MIXED and (not (PACED or FAULT or BURST) or MUX not in (0, 1) or MIHOMO):
@@ -159,13 +160,26 @@ if NATIVE and (
     raise ValueError("invalid native trial")
 if REQUESTS != 390 and not (NATIVE and ROLLOVER and REQUESTS == 7200):
     raise ValueError("long run requires native trial")
-if ROLLOVER and (
+PLAIN_PATH = os.getenv("BENCH_PLAIN_PATH") == "1"
+if PLAIN_PATH and (
+    not TRIAL_SERVER or not PROFILE or ROLLOVER != 4 or MUX or EARLY or BURST or MIXED
+    or LAYER not in ("reality", "hysteria", "websocket") or EXIT_EDGE == DIRECT
+    or MIHOMO or HTTP_EXIT or NATIVE or FAST != "off" or SOAK
+    or os.getenv("BENCH_RESERVE") not in ("stock", "warm")
+):
+    raise ValueError("requires plain native dialer comparison")
+if ROLLOVER and not PLAIN_PATH and (
     ROLLOVER not in (3, 4) or not BURST or MUX != 1 or not EARLY
     or not EXIT_EDGE or DUAL != "off" or GATE or FAST != "off"
 ):
     raise ValueError("rollover needs the split early idle-reuse profile")
 RESERVE = os.getenv("BENCH_RESERVE", "off")
-if RESERVE != "off" and (
+RESERVE_BURST = os.getenv("BENCH_RESERVE_BURST") == "1"
+if RESERVE_BURST and (not TRIAL_SERVER or SOAK or RESERVE not in ("stock", "warm")):
+    raise ValueError("requires native burst comparison")
+if TRIAL_SERVER and (RESERVE == "off" or SOAK not in (0, 1800)):
+    raise ValueError("requires the native exit fixture")
+if RESERVE != "off" and not PLAIN_PATH and (
     RESERVE not in ("stock", "warm", "cut") or ROLLOVER != 4 or not MIXED
     or RTO != "off" or NATIVE or HTTP_EXIT or DIRECT or MIHOMO or LAYER != "websocket"
 ):
@@ -468,7 +482,7 @@ def udp_packets():
 def check_fixture_child(core):
     if Path("/proc/self/ns/net").readlink().as_posix() == os.environ["BENCH_PARENT_NET"]:
         raise RuntimeError("requires private loopback")
-    if core.args != [XRAY, "run", "-c", "server.json"] or core.poll() is not None:
+    if core.args != [TRIAL_SERVER or XRAY, "run", "-c", "server.json"] or core.poll() is not None:
         raise RuntimeError("missing temporary server child")
 
 
@@ -524,6 +538,29 @@ def measure_idle(connect, processes):
                           idle=idle, resume_ms=elapsed, throttles=throttles()-before)), flush=True)
 
 
+def reserve_metrics(bridge, start_cpu):
+    import resource
+    extra = dict(reserve=RESERVE, exit_rtt_ms=2*int(os.environ["BENCH_EXIT_DELAY"]),
+                 fixture_peak_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                 fixture_cpu=round(time.process_time()-start_cpu, 4),
+                 stats=bridge.reserve.stats.copy() if bridge else {})
+    if PLAIN_PATH:
+        extra.update(layer=LAYER, direct=DIRECT, exit_rtt_ms=0 if DIRECT else extra["exit_rtt_ms"],
+                     brutal_mbps=RATE if LAYER == "hysteria" else None)
+    if TRIAL_SERVER:
+        events = Path("reserve.events")
+        data = events.read_bytes() if events.exists() else b""
+        if set(data) - set(b"HMSPFC"):
+            raise ValueError("invalid reserve events")
+        extra.update(digest=os.environ["BENCH_NATIVE_DIGEST"], soak=SOAK)
+        if RESERVE != "stock" and not DIRECT:
+            extra["stats"] = {key: data.count(code) for key, code in zip(
+                ("hit", "miss", "stale", "prepared", "failed", "cut"), b"HMSPFC")}
+        elif data:
+            raise ValueError("reserve active in control")
+    return extra
+
+
 def measure_crossload(core, connect, bulk_connect, processes, bridge=None):
     """Independent scheduled probes, alternating bulk transfers and a persistent echo."""
     check_fixture_child(core)
@@ -543,14 +580,42 @@ def measure_crossload(core, connect, bulk_connect, processes, bridge=None):
             else:
                 sock.sendall(op + BLOCKS)
                 expected = b"K"
-            if receive(sock, len(expected)) != expected:
+            first = {}
+            if TRIAL_SERVER and op == b"e":
+                head = receive(sock, 1)
+                first["ttfb_ms"] = round((time.monotonic()-start)*1000, 3)
+                actual = head + receive(sock, len(expected)-1)
+            else:
+                actual = receive(sock, len(expected))
+            if actual != expected:
                 raise RuntimeError("native mixed payload mismatch")
         return dict(seq=seq, lag_ms=round((start-scheduled)*1000, 3),
-                    ms=round((time.monotonic()-start)*1000, 3), op=op.decode())
+                    ms=round((time.monotonic()-start)*1000, 3), op=op.decode(), **first)
 
     before = throttles()
     short, transfers, beats, resources = [], [], [], []
+    if RESERVE_BURST:
+        start_cpu = time.process_time()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            origin = time.monotonic()
+            for cycle in range(10):
+                resources.append(counters(processes))
+                for offset in (0, 0, 0, 0, 0.5, 1):
+                    scheduled = origin + cycle*2.5 + offset
+                    time.sleep(max(0, scheduled-time.monotonic()))
+                    short.append(pool.submit(exchange, len(short)+1, scheduled, b"e"))
+            samples = [task.result() for task in short]
+            time.sleep(max(0, origin+25-time.monotonic()))
+        resources.append(counters(processes))
+        print(json.dumps(dict(
+            **reserve_metrics(None, start_cpu), samples=samples, resources=resources,
+            elapsed=round(time.monotonic()-origin, 3), burst_cycles=10,
+            throttles=throttles()-before, edge_loss=os.environ["BENCH_LOSS"],
+        )), flush=True)
+        return
     count = 120 if RTO_LOAD or RESERVE != "off" else REQUESTS
+    if TRIAL_SERVER and SOAK:
+        count = SOAK*ROLLOVER
     start_cpu = time.process_time()
     timers = []
     if RTO_LOAD:
@@ -590,11 +655,7 @@ def measure_crossload(core, connect, bulk_connect, processes, bridge=None):
         time.sleep(max(0, origin + count/ROLLOVER - time.monotonic()))
         resources.append(counters(processes))
     if RESERVE != "off":
-        import resource
-        extra = dict(reserve=RESERVE, exit_rtt_ms=2*int(os.environ["BENCH_EXIT_DELAY"]),
-                     fixture_peak_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-                     fixture_cpu=round(time.process_time()-start_cpu, 4),
-                     stats=bridge.reserve.stats.copy() if bridge else {})
+        extra = reserve_metrics(bridge, start_cpu)
     elif RTO_LOAD:
         extra = dict(profile=RTO, floor_us=FLOOR, seed=int(os.environ["BENCH_SEED"]),
                      hz=os.sysconf("SC_CLK_TCK"), timers=timers,
@@ -1407,7 +1468,7 @@ def run():
     if not os.getuid():
         raise RuntimeError("run as unprivileged user")
     reserve_context = contextlib.nullcontext(None)
-    if RESERVE != "off":
+    if RESERVE != "off" and not TRIAL_SERVER:
         import exit_reserve
         reserve_context = exit_reserve.fixture(RESERVE)
     with tempfile.TemporaryDirectory() as root, ExitServer(
@@ -1741,11 +1802,22 @@ def run():
         for name, config in [("server", server), ("client", client)]:
             Path(name + ".json").write_text(json.dumps(config))
         env = dict(os.environ, SSL_CERT_FILE=root + "/cert.pem", GOMAXPROCS="2")
+        server_env = env
+        if TRIAL_SERVER:
+            import hashlib
+            digest = hashlib.sha256()
+            with Path(TRIAL_SERVER).open("rb") as executable:
+                for chunk in iter(lambda: executable.read(65536), b""):
+                    digest.update(chunk)
+            if (Path("/proc/self/ns/net").readlink().as_posix() == os.environ["BENCH_PARENT_NET"]
+                    or digest.hexdigest() != os.environ["BENCH_NATIVE_DIGEST"]):
+                raise RuntimeError("requires a private namespace and verified trial server")
+            server_env = dict(env, XCLI_RESERVE_FIXTURE=RESERVE)
         with contextlib.ExitStack() as stack:
 
             def start_pair():
                 server_proc = stack.enter_context(
-                    process([XRAY, "run", "-c", "server.json"], env)
+                    process([TRIAL_SERVER or XRAY, "run", "-c", "server.json"], server_env)
                 )
                 command = (
                     [MIHOMO, "-d", root, "-f", root + "/client.json"]
@@ -1913,6 +1985,8 @@ http {{
 
                     if ROLLOVER:
                         processes = dict(client=client_proc, core=core, nginx=nginx)
+                        if nginx is None:
+                            del processes["nginx"]
                         if AGED:
                             measure_idle(connect, processes)
                         elif CROSSLOAD or RTO_LOAD or RESERVE != "off":

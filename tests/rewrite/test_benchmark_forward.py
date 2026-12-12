@@ -274,6 +274,7 @@ class EdgeModes(unittest.TestCase):
                 "native-soak-128", "native-soak-1024",
                 "double-loss", "double-healthy", "double-weak", "double-backup",
                 "jitter-loss", "jitter-healthy", "jitter-weak", "jitter-backup",
+                "dial-cut", "dial-paths", "dial-pairs", "dial-burst", "dial-soak-stock", "dial-soak-warm",
                 "reserve-clean", "reserve-cut", "reserve-long",
                 "rollover-3", "rollover-4", "rto-up", "rto-down", "rto-mixed", "rto-paired",
                 "backup-cold", "backup-busy", "backup-weak",
@@ -288,6 +289,8 @@ class EdgeModes(unittest.TestCase):
             ):
                 with self.subTest(mode=mode):
                     run_env = dict(env, BENCH_NATIVE_CLIENT="/tmp/test") if mode.startswith("native-") else env
+                    if mode.startswith("dial-"):
+                        run_env = dict(env, BENCH_TRIAL_SERVER="/tmp/test-core")
                     output = subprocess.check_output(["sh", script, mode], env=run_env, text=True)
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
@@ -322,6 +325,31 @@ class EdgeModes(unittest.TestCase):
                             self.assertEqual(row["LOSS"], "0%" if case == "loss" else "0.25%")
                         continue
                     self.assertTrue(all(row["JITTER"] == "off" for row in rows))
+                    if mode.startswith("dial-"):
+                        expected = ["stock", "warm", "warm", "stock", "stock", "warm"]
+                        if mode == "dial-paths":
+                            self.assertEqual([r["RESERVE"] for r in rows], expected*3)
+                            for i, r in enumerate(rows):
+                                self.assertEqual(r["PLAIN_PATH"], "1")
+                                self.assertEqual(r["LAYER"], ("hysteria", "reality", "websocket")[i//6])
+                                self.assertEqual(r["EXIT_EDGE"], "0" if i//6 == 1 else "1")
+                                self.assertEqual(r["WS_MUX"], "0")
+                                self.assertEqual(r["EARLY"], "0")
+                            continue
+                        if mode == "dial-cut":
+                            expected = ["cut"]
+                        if mode == "dial-pairs":
+                            expected *= 2
+                        if "soak" in mode:
+                            expected = [mode.split("-")[-1]]
+                        self.assertEqual([r["RESERVE"] for r in rows], expected)
+                        for i, r in enumerate(rows):
+                            self.assertEqual(r["EXIT_DELAY"], "10" if mode == "dial-cut" or i >= 6 else "20")
+                            self.assertEqual(r["TRIAL_SERVER"], "/tmp/test-core")
+                            self.assertEqual(r["SOAK_SECONDS"], "1800" if "soak" in mode else "0")
+                            self.assertEqual(r["RESERVE_BURST"], str(int(mode == "dial-burst")))
+                            self.assertEqual(r["NATIVE_CLIENT"], "")
+                        continue
                     if mode.startswith("reserve-"):
                         expected = ["cut"] if mode == "reserve-cut" else [
                             "stock", "warm", "warm", "stock", "stock", "warm"]

@@ -969,3 +969,62 @@ at 20 ms exit RTT. Every trial schedules 120 full echo requests over
 initial exchange opens the heartbeat before the scheduled phase.
 Use the stock arm to remove the bridge completely. No system tuning
 or deployment is required.
+
+### Native exit reserve
+
+This Go overlay is confined to the synthetic TCP target 192.0.2.1:443
+and a SOCKS server at 127.0.0.1:19444 with a configured user. The
+stock client remains in place. Use a clean Xray checkout at
+`1b1647cd9ddf0abc34b981d4611fc03bcac1ca74`, Go 1.27.5, and the
+[isolated fixture prerequisites](#isolated-forwarding-profiles).
+The builder checks both original SOCKS file hashes and never overwrites
+the output. Use a fresh scratch directory outside the checkout.
+
+```sh
+cd tests/rewrite
+python3 build_reserve.py "$XRAY_SOURCE" --race
+python3 build_reserve.py "$XRAY_SOURCE" --race --window --ttl 3
+export GOOS=linux GOARCH=amd64 CGO_ENABLED=0
+python3 build_reserve.py "$XRAY_SOURCE" "$OUT/one"
+python3 build_reserve.py "$XRAY_SOURCE" "$OUT/one3" --ttl 3
+python3 build_reserve.py "$XRAY_SOURCE" "$OUT/four" --window
+python3 build_reserve.py "$XRAY_SOURCE" "$OUT/four3" --window --ttl 3
+digest=$(shasum -a 256 "$OUT/one" | cut -d ' ' -f1)
+for mode in cut pairs paths soak-stock soak-warm; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-$mode" --trial-server "$OUT/one" > "$OUT/$mode.jsonl" || exit 1
+done
+for mode in cut pairs paths; do
+    python3 check_dial.py "$mode" "$digest" "$OUT/$mode.jsonl" || exit 1
+done
+python3 check_dial.py soak "$digest" "$OUT/soak-stock.jsonl" "$OUT/soak-warm.jsonl"
+for name in one one3 four four3; do
+    case "$name" in four*) slots=4 ;; *) slots=1 ;; esac
+    python3 run_edge_remote.py "$LAB_HOST" dial-burst --trial-server "$OUT/$name" > "$OUT/$name.jsonl" || exit 1
+    digest=$(shasum -a 256 "$OUT/$name" | cut -d ' ' -f1)
+    python3 check_dial.py burst "$digest" "$OUT/$name.jsonl" --slots "$slots" || exit 1
+done
+```
+
+Run the race checks on a supported host with cgo enabled before setting
+the cross-build environment. Pair modes alternate stock and warm as AB,
+BA, AB within each profile. Stock uses the same trial binary with the
+reserve disabled. The first-byte clock starts before opening the local
+application socket and stops after the first echo byte. The remaining
+seven bytes are still checked. Report scheduled delay separately.
+The heartbeat initializes its connection before the scheduled phase.
+
+`dial-pairs` runs split WebSocket at 40 then 20 ms simulated exit RTT.
+`dial-paths` uses the original single port without Mux or early data
+for Hysteria2, direct Reality and WebSocket in that order. Reality has
+no exit delay. Hysteria2 uses 60 Mbps force-brutal and no Nginx process.
+`dial-soak-*` uses split WebSocket at 40 ms exit RTT for 30 minutes.
+`dial-cut` closes each tenth spare after method selection. `dial-burst`
+runs ten cycles spaced 2.5 s apart with four simultaneous requests
+followed by one at 0.5 s and one at 1 s. It has no background traffic.
+The four-slot build is for the burst trial only. The checker reports
+both the first burst and subsequent behavior through separate aggregates.
+
+The SSH runner sends the verified server executable to a temporary
+directory and launches it only inside the unprivileged private fixture.
+No installed executable or service is replaced. Return to the standard
+runner modes without a trial binary to remove the experiment.
