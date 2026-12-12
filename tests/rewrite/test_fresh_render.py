@@ -79,6 +79,9 @@ class FreshConfiguration(unittest.TestCase):
                              .replace('listen [::]:80 ipv6only=on default_server;', f'listen [::1]:{free_port()} ipv6only=on default_server;')
                              .replace('listen 127.0.0.1:8443 ssl proxy_protocol;',
                                       f'listen 127.0.0.1:{free_port()} ssl proxy_protocol;'))
+                    self.assertIn('proxy_buffer_size 16k;', nginx)
+                    self.assertEqual(nginx.count('proxy_buffer_size 16k;'), nginx.count('proxy_buffering off;'))
+                    self.assertEqual(nginx.count('proxy_buffers 4 16k;'), nginx.count('proxy_buffering off;'))
                     nginx_path = root / f'{role}-nginx.conf'
                     nginx_path.write_text(nginx)
                     result = subprocess.run([NGINX, '-t', '-c', str(nginx_path)],

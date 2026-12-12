@@ -48,10 +48,26 @@ class ImportConfigCompatibility(unittest.TestCase):
                     'nginx':new['nginx'].decode(),'locations':new['locations'].decode(),'entries':entries}
             except legacy.ImportErrorSafe:return {'ok':False}
         driver=subprocess.Popen([DRIVER],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,bufsize=1)
+        def rust_expected(expected):
+            # The Rust panel also records the verified peer on WS entries.
+            # Require both trusted headers and compare every other field verbatim.
+            if not expected['ok']:
+                return expected
+            for inbound in expected['core']['inbounds']:
+                stream=inbound.get('streamSettings',{})
+                if stream.get('network')=='ws':
+                    stream['sockopt']={'trustedXForwardedFor':['X-XCLI-Verified-Peer']}
+            for key in ('nginx','locations'):
+                for indent in (' ' * 12, ' ' * 4):
+                    host='\n'+indent+'proxy_set_header Host $host;\n'+indent
+                    expected[key]=expected[key].replace(host+'proxy_read_timeout',
+                        host+'proxy_set_header X-Forwarded-For $remote_addr;\n'+indent+
+                        'proxy_set_header X-XCLI-Verified-Peer 1;\n'+indent+'proxy_read_timeout')
+            return expected
         def compare(files,inputs):
             driver.stdin.write(json.dumps({'files':files,'inputs':inputs,'label':'fixture'})+'\n');driver.stdin.flush()
             actual=json.loads(driver.stdout.readline());expected=legacy_candidate(files,inputs)
-            self.assertEqual(actual,expected)
+            self.assertEqual(actual,rust_expected(expected))
             if actual['ok']:
                 public=json.dumps([actual['settings'],actual['monitor'],actual['nginx'],actual['locations']])
                 self.assertNotIn('synthetic-password',public)
@@ -70,7 +86,7 @@ class ImportConfigCompatibility(unittest.TestCase):
                     'monitor':json.loads(new['monitor']),'pool':json.loads(new['pool']),
                     'nginx':new['nginx'].decode(),'locations':new['locations'].decode(),'entries':entries}
             except legacy.ImportErrorSafe:expected={'ok':False}
-            self.assertEqual(actual,expected)
+            self.assertEqual(actual,rust_expected(expected))
             if actual['ok']:
                 public=json.dumps([actual['settings'],actual['monitor'],actual['nginx'],actual['locations']])
                 self.assertNotIn('synthetic-password',public)
@@ -90,7 +106,7 @@ class ImportConfigCompatibility(unittest.TestCase):
                     'monitor':json.loads(new['monitor']),'pool':json.loads(new['pool']),
                     'nginx':new['nginx'].decode(),'locations':new['locations'].decode(),'entries':entries}
             except legacy.ImportErrorSafe:expected={'ok':False}
-            self.assertEqual(actual,expected)
+            self.assertEqual(actual,rust_expected(expected))
             return actual
         def enable_hysteria(files, tag=None):
             old={key:json.dumps(files[key]).encode() for key in ('settings','core','monitor','pool')}
@@ -104,7 +120,7 @@ class ImportConfigCompatibility(unittest.TestCase):
                     'monitor':json.loads(new['monitor']),'pool':json.loads(new['pool']),
                     'nginx':new['nginx'].decode(),'locations':new['locations'].decode(),'entries':entries}
             except legacy.ImportErrorSafe:expected={'ok':False}
-            self.assertEqual(actual,expected)
+            self.assertEqual(actual,rust_expected(expected))
             return actual
         try:
             vmess_entry=enable_vmess(base);self.assertTrue(vmess_entry['ok'])

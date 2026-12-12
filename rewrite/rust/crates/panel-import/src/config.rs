@@ -535,11 +535,11 @@ fn add_prepared(
     let include = "include /etc/nginx/xcli-import-locations.conf;";
     let marker = format!("location = {path} {{");
     if files.had_locations {
-        if !files.nginx.contains(include) {
+        if files.nginx.matches(include).count() != 1 {
             return Err(ImportError("既有导入入口与 Nginx 配置不一致"));
         }
     } else {
-        if files.nginx.contains(include) || !files.nginx.contains(&marker) {
+        if files.nginx.contains(include) || files.nginx.matches(&marker).count() != 1 {
             return Err(ImportError("无法定位 Nginx 入口"));
         }
         *files.nginx = files
@@ -584,7 +584,7 @@ fn add_prepared(
             record.value_mut()["server_ip"] = json!(ip.to_string());
         }
         array_mut(files.pool.value_mut(), "proxies")?.push(std::mem::take(record.value_mut()));
-        files.locations.push_str(&format!("\nlocation = {entry_path} {{\n    proxy_pass http://127.0.0.1:{port};\n    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection $connection_upgrade;\n    proxy_set_header Host $host;\n    proxy_set_header X-Forwarded-For $remote_addr;\n    proxy_set_header X-XCLI-Verified-Peer 1;\n    proxy_read_timeout 600s;\n    proxy_send_timeout 600s;\n    proxy_buffering off;\n}}\n"));
+        files.locations.push_str(&format!("\nlocation = {entry_path} {{\n    proxy_pass http://127.0.0.1:{port};\n    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection $connection_upgrade;\n    proxy_set_header Host $host;\n    proxy_set_header X-Forwarded-For $remote_addr;\n    proxy_set_header X-XCLI-Verified-Peer 1;\n    proxy_read_timeout 600s;\n    proxy_send_timeout 600s;\n    proxy_buffering off;\n    proxy_buffer_size 16k;\n    proxy_buffers 4 16k;\n}}\n"));
         entries.push(entry);
     }
     let rules = files
@@ -694,7 +694,7 @@ pub fn enable_vmess(mut files: Files) -> Result<(Files, Vec<Value>), ImportError
         .to_owned();
     let vmess_path = format!("{path}/vmess");
     let marker = format!("location = {path} {{");
-    if !files.nginx.contains(&marker)
+    if files.nginx.matches(&marker).count() != 1
         || files.nginx.contains(&format!("location = {vmess_path} {{"))
     {
         return Err(ImportError("无法确定 VMess 的 Nginx 入口"));
@@ -712,7 +712,7 @@ pub fn enable_vmess(mut files: Files) -> Result<(Files, Vec<Value>), ImportError
             updated,
         )));
     }
-    let block = format!("location = {vmess_path} {{\n            proxy_pass http://127.0.0.1:10081;\n            proxy_http_version 1.1;\n            proxy_set_header Upgrade $http_upgrade;\n            proxy_set_header Connection $connection_upgrade;\n            proxy_set_header Host $host;\n            proxy_set_header X-Forwarded-For $remote_addr;\n            proxy_set_header X-XCLI-Verified-Peer 1;\n            proxy_read_timeout 600s;\n            proxy_send_timeout 600s;\n            proxy_buffering off;\n        }}\n        ");
+    let block = format!("location = {vmess_path} {{\n            proxy_pass http://127.0.0.1:10081;\n            proxy_http_version 1.1;\n            proxy_set_header Upgrade $http_upgrade;\n            proxy_set_header Connection $connection_upgrade;\n            proxy_set_header Host $host;\n            proxy_set_header X-Forwarded-For $remote_addr;\n            proxy_set_header X-XCLI-Verified-Peer 1;\n            proxy_read_timeout 600s;\n            proxy_send_timeout 600s;\n            proxy_buffering off;\n            proxy_buffer_size 16k;\n            proxy_buffers 4 16k;\n        }}\n        ");
     let updated = files.nginx.replace(&marker, &format!("{block}{marker}"));
     drop(Zeroizing::new(std::mem::replace(
         &mut *files.nginx,
@@ -954,7 +954,7 @@ fn location(entry: &Value) -> Result<String, ImportError> {
         .and_then(Value::as_u64)
         .filter(|port| (10450..10550).contains(port))
         .ok_or(ImportError("已保存的入口无效"))?;
-    Ok(format!("\nlocation = {path} {{\n    proxy_pass http://127.0.0.1:{port};\n    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection $connection_upgrade;\n    proxy_set_header Host $host;\n    proxy_set_header X-Forwarded-For $remote_addr;\n    proxy_set_header X-XCLI-Verified-Peer 1;\n    proxy_read_timeout 600s;\n    proxy_send_timeout 600s;\n    proxy_buffering off;\n}}\n"))
+    Ok(format!("\nlocation = {path} {{\n    proxy_pass http://127.0.0.1:{port};\n    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection $connection_upgrade;\n    proxy_set_header Host $host;\n    proxy_set_header X-Forwarded-For $remote_addr;\n    proxy_set_header X-XCLI-Verified-Peer 1;\n    proxy_read_timeout 600s;\n    proxy_send_timeout 600s;\n    proxy_buffering off;\n    proxy_buffer_size 16k;\n    proxy_buffers 4 16k;\n}}\n"))
 }
 
 /// Build a candidate for one existing manual residential proxy.

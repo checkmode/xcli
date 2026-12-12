@@ -97,6 +97,8 @@ def configure(settings, core, monitor, nginx, pool):
     proxy_read_timeout 600s;
     proxy_send_timeout 600s;
     proxy_buffering off;
+    proxy_buffer_size 16k;
+    proxy_buffers 4 16k;
 }}''')
     rules = core['routing']['rules']
     if any((rule.get('outboundTag') != 'blocked' or not rule.get('ip')) and

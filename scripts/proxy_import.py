@@ -276,7 +276,7 @@ def configure(old,proxies,protocol,label,rows):
             'settings':{'clients':[],'decryption':'none'},'streamSettings':{'network':'ws','wsSettings':{'path':path}}})
         core['outbounds'].append({'tag':tag+'-exit',**upstream(p,protocol,row.get('server_ip'))})
         pool['proxies'].append({**p,**({'server_ip':row['server_ip']} if protocol=='vmess' else {}),'tag':tag,'protocol':protocol,'country':row['country'],'entry':entry,'enabled':True,'deleted_at':0})
-        locations+=f'\nlocation = {path} {{\n    proxy_pass http://127.0.0.1:{port};\n    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection $connection_upgrade;\n    proxy_set_header Host $host;\n    proxy_read_timeout 600s;\n    proxy_send_timeout 600s;\n    proxy_buffering off;\n}}\n'
+        locations+=f'\nlocation = {path} {{\n    proxy_pass http://127.0.0.1:{port};\n    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection $connection_upgrade;\n    proxy_set_header Host $host;\n    proxy_read_timeout 600s;\n    proxy_send_timeout 600s;\n    proxy_buffering off;\n    proxy_buffer_size 16k;\n    proxy_buffers 4 16k;\n}}\n'
     rules=core['routing']['rules'];rules.append({'type':'field','inboundTag':[e['tag'] for e in entries],'network':'udp','outboundTag':'blocked'})
     rules.extend({'type':'field','inboundTag':[e['tag']],'network':'tcp','outboundTag':e['tag']+'-exit'} for e in entries)
     for entry in entries:
@@ -425,7 +425,7 @@ def manage_config(old,request,verified=None):
         e=p['entry'];path=e['ws_path'];port=e['port']
         if not re.fullmatch(r'/connect/[A-Za-z0-9_-]+/residential-[0-9]{2}',path) or type(port) is not int or not 10450<=port<10550:
             raise ImportErrorSafe('已保存的入口无效')
-        locations+=f'\nlocation = {path} {{\n    proxy_pass http://127.0.0.1:{port};\n    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection $connection_upgrade;\n    proxy_set_header Host $host;\n    proxy_read_timeout 600s;\n    proxy_send_timeout 600s;\n    proxy_buffering off;\n}}\n'
+        locations+=f'\nlocation = {path} {{\n    proxy_pass http://127.0.0.1:{port};\n    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection $connection_upgrade;\n    proxy_set_header Host $host;\n    proxy_read_timeout 600s;\n    proxy_send_timeout 600s;\n    proxy_buffering off;\n    proxy_buffer_size 16k;\n    proxy_buffers 4 16k;\n}}\n'
     new={**old,'settings':json.dumps(settings).encode(),'core':json.dumps(core).encode(),'monitor':json.dumps(monitor).encode(),
          'pool':json.dumps(pool).encode(),'locations':locations.encode()}
     if len(new['monitor'])>16384:raise ImportErrorSafe('探测配置容量不足')
@@ -447,7 +447,7 @@ def vmess_entry_config(old):
     if 'locations' not in old:
         if include in nginx:raise ImportErrorSafe('导入入口配置不一致')
         nginx=nginx.replace(marker,include+'\n        '+marker,1)
-    block=f'location = {path} {{\n            proxy_pass http://127.0.0.1:10081;\n            proxy_http_version 1.1;\n            proxy_set_header Upgrade $http_upgrade;\n            proxy_set_header Connection $connection_upgrade;\n            proxy_set_header Host $host;\n            proxy_read_timeout 600s;\n            proxy_send_timeout 600s;\n            proxy_buffering off;\n        }}\n        '
+    block=f'location = {path} {{\n            proxy_pass http://127.0.0.1:10081;\n            proxy_http_version 1.1;\n            proxy_set_header Upgrade $http_upgrade;\n            proxy_set_header Connection $connection_upgrade;\n            proxy_set_header Host $host;\n            proxy_read_timeout 600s;\n            proxy_send_timeout 600s;\n            proxy_buffering off;\n            proxy_buffer_size 16k;\n            proxy_buffers 4 16k;\n        }}\n        '
     nginx=nginx.replace(marker,block+marker,1)
     new={**old,'settings':json.dumps(settings).encode(),'core':json.dumps(core).encode(),'monitor':json.dumps(monitor).encode(),
          'nginx':nginx.encode(),'locations':old.get('locations',b''),'pool':old.get('pool',b'{"proxies":[]}')}
