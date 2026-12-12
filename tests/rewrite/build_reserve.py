@@ -13,7 +13,7 @@ HASHES = {
 }
 
 
-def render(name, raw, *, window=False, ttl=1, meter=False, demand=False, predict=False):
+def render(name, raw, *, window=False, ttl=1, meter=False, demand=False, predict=False, cohort=False):
     if hashlib.sha256(raw).hexdigest() != HASHES[name]:
         raise ValueError("requires unmodified Xray 1b1647c SOCKS source")
     text = raw.decode()
@@ -74,10 +74,15 @@ func ClientHandshake(request *protocol.RequestHeader, reader io.Reader, writer i
                                   "    if r.demand.allow(time.Now(), conn != nil) && !r.filling {", 1)
         policy = "reserve_predict.go.inc" if predict else "reserve_demand.go.inc"
         reserve += Path(__file__).with_name(policy).read_text()
+    if cohort:
+        if not meter or window or demand or predict or ttl != 1:
+            raise ValueError("group comparison needs metering and the default one-second expiry")
+        text = text.replace("reserve singleReserve", "reserve groupReserve")
+        reserve += Path(__file__).with_name("reserve_cohort.go.inc").read_text()
     return text + reserve
 
 
-def build(source, destination, *, race=False, window=False, ttl=1, meter=False, demand=False, predict=False):
+def build(source, destination, *, race=False, window=False, ttl=1, meter=False, demand=False, predict=False, cohort=False):
     source = source.resolve(strict=True)
     with tempfile.TemporaryDirectory() as folder:
         temp = Path(folder)
@@ -85,10 +90,13 @@ def build(source, destination, *, race=False, window=False, ttl=1, meter=False, 
         for name in HASHES:
             original = source / "proxy/socks" / name
             replacement = temp / name
-            replacement.write_text(render(name, original.read_bytes(), window=window, ttl=ttl, meter=meter, demand=demand, predict=predict))
+            replacement.write_text(render(name, original.read_bytes(), window=window, ttl=ttl, meter=meter, demand=demand, predict=predict, cohort=cohort))
             subprocess.run(["gofmt", "-w", str(replacement)], check=True)
             files[str(original)] = str(replacement)
         if race:
+            if cohort:
+                files[str(source / "proxy/socks/reserve_cohort_test.go")] = str(
+                    Path(__file__).resolve().with_name("reserve_cohort_test.go.inc"))
             if predict:
                 files[str(source / "proxy/socks/reserve_predict_test.go")] = str(
                     Path(__file__).resolve().with_name("reserve_predict_test.go.inc"))
@@ -126,9 +134,10 @@ if __name__ == "__main__":
     parser.add_argument("--ttl", type=int, choices=(1, 3), default=1, help="idle limit in seconds")
     parser.add_argument("--predict", action="store_true", help="include gap prediction on the synthetic exit")
     parser.add_argument("--demand", action="store_true", help="include the sparse traffic trial")
+    parser.add_argument("--cohort", action="store_true", help="group near-simultaneous arrivals in the exit fixture")
     parser.add_argument("--meter", action="store_true", help="enable optional shared counter instrumentation")
     parser.add_argument("--race", action="store_true")
     args = parser.parse_args()
     if args.race == bool(args.destination):
         parser.error("choose either --race or a destination")
-    build(args.source, args.destination, race=args.race, window=args.window, ttl=args.ttl, meter=args.meter, demand=args.demand, predict=args.predict)
+    build(args.source, args.destination, race=args.race, window=args.window, ttl=args.ttl, meter=args.meter, demand=args.demand, predict=args.predict, cohort=args.cohort)

@@ -2,7 +2,7 @@ import unittest
 
 from build_reserve import render
 from check_dial import ORDER, compare
-from demand_schedule import schedule
+from demand_schedule import group_schedule, schedule
 from test_check_rto_load import trial
 
 DIGEST = "a"*64
@@ -56,12 +56,11 @@ class DialTrial(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare([native(a, 30) for a in ORDER[:2]], "soak", DIGEST)
 
-    def test_predict_schedule_validation(self):
+    def patterns(self, policies, grouped=False):
         rows = []
-        policies = "eager adaptive predict predict eager adaptive adaptive predict eager".split()
         for i, policy in enumerate(policies):
             seed = (17, 43, 77)[i//3]
-            stages = schedule(seed)
+            stages = (group_schedule if grouped else schedule)(seed)
             points, snapshots = [], []
             for label, end, times in stages:
                 for t in times:
@@ -73,6 +72,23 @@ class DialTrial(unittest.TestCase):
                              layer="hysteria", direct=False, exit_rtt_ms=40, brutal_mbps=60,
                              reserve="warm", edge_loss="0%", throttles=0, soak=0,
                              samples=points, elapsed=end, stats=stats.copy(), snapshots=snapshots))
+            if grouped:
+                snapshot = {key: dict(cpu=0.1, rss_kib=32000, fds=8) for key in ("client", "core")}
+                rows[-1].update(group=policy, demand="off", resources=[snapshot]*5)
+        return rows
+
+    def test_group_schedule_validation(self):
+        rows = self.patterns("single eager adaptive adaptive single eager eager adaptive single".split(), True)
+        summary = compare(rows, "hy2-group", DIGEST)
+        self.assertEqual(summary[0]["phases"]["idle"]["events"]["miss"], 32)
+        with self.assertRaises(ValueError):
+            compare(rows[:-1], "hy2-group", DIGEST)
+        rows[0]["samples"][0]["offset_s"] += 0.05
+        with self.assertRaises(ValueError):
+            compare(rows, "hy2-group", DIGEST)
+
+    def test_predict_schedule_validation(self):
+        rows = self.patterns("eager adaptive predict predict eager adaptive adaptive predict eager".split())
         summary = compare(rows, "hy2-predict", DIGEST)
         self.assertEqual(summary[0]["total_dials"], 196)
         self.assertEqual(summary[0]["phases"]["sparse"]["events"]["stale"], 10)
@@ -98,6 +114,19 @@ class DialTrial(unittest.TestCase):
         self.assertEqual(result["p95_reduction_pct"][1]["mapped"], 33.33)
         self.assertEqual(result["results"][1]["starts"]["together"]["n"], 6)
         self.assertEqual(result["results"][1]["starts"]["separate"]["n"], 114)
+        groups = [dict(rows[2], group="single" if c == "s" else "adaptive") for c in "saassa"]
+        compare(groups, "hy2-group-pairs", DIGEST)
+        for mode in ("hy2-group-weak", "hy2-group-soak"):
+            with self.assertRaises(ValueError):
+                compare(groups[:1] if mode.endswith("soak") else groups, mode, DIGEST)
+        cuts = [dict(g, reserve="cut", stats=dict(g["stats"], cut=12, stale=12, hit=114, miss=13)) for g in groups]
+        compare(cuts, "hy2-group-cut", DIGEST)
+        cuts[1]["stats"]["cut"] = 9
+        with self.assertRaises(ValueError):
+            compare(cuts, "hy2-group-cut", DIGEST)
+        groups[0]["group"] = "adaptive"
+        with self.assertRaises(ValueError):
+            compare(groups, "hy2-group-pairs", DIGEST)
         pair = [dict(rows[1], digest=c*64) for c in "abbaab"]
         digests = DIGEST + "," + "b"*64
         pair[1]["stats"] = dict(pair[1]["stats"], prepared=129)

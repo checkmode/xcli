@@ -30,3 +30,29 @@ def schedule(seed):
         cursor = round(cursor+1.6, 6)
         stages.append((phase, cursor, arrivals))
     return stages
+
+
+def group_schedule(seed):
+    """Up to four arrivals/s, including idle gaps and sub-100 ms bursts."""
+    if seed not in (17, 43, 77):
+        raise ValueError("unknown arrival seed")
+    rng = Random(seed)
+    cursor = 0.0
+    phases = []
+    for name, count in (("idle", 8), ("busy", 12), ("variable", 16), ("resume", 12)):
+        offsets = []
+        for _ in range(count):
+            if name == "idle":
+                group = [0]*4
+                wait = rng.uniform(1.55, 1.85)
+            elif name in ("busy", "resume"):
+                group = [0, 0, 0.33, 0.66]
+                wait = 1.0
+            else:
+                group = [0]*rng.choice([1, 2, 3, 4])
+                wait = rng.uniform(max(0.4, len(group)/4), 1.85)
+            offsets.extend(round(cursor+offset, 6) for offset in group)
+            cursor += wait
+        cursor = round(max(cursor, offsets[-1]+1.65), 6)
+        phases.append((name, cursor, offsets))
+    return phases

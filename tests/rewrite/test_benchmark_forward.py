@@ -274,6 +274,7 @@ class EdgeModes(unittest.TestCase):
                 "native-soak-128", "native-soak-1024",
                 "double-loss", "double-healthy", "double-weak", "double-backup",
                 "jitter-loss", "jitter-healthy", "jitter-weak", "jitter-backup",
+                "dial-hy2-group", "dial-hy2-group-single-soak", "dial-hy2-group-cut", "dial-hy2-group-pairs", "dial-hy2-group-soak", "dial-hy2-group-weak",
                 "dial-hy2-overlap", "dial-hy2-predict", "dial-hy2-demand", "dial-hy2-meter", "dial-hy2-soak-stock", "dial-hy2-soak-append", "dial-hy2-soak-mapped",
                 "dial-weak", "dial-cut", "dial-paths", "dial-pairs", "dial-burst", "dial-soak-stock", "dial-soak-warm",
                 "reserve-clean", "reserve-cut", "reserve-long",
@@ -326,6 +327,25 @@ class EdgeModes(unittest.TestCase):
                             self.assertEqual(row["LOSS"], "0%" if case == "loss" else "0.25%")
                         continue
                     self.assertTrue(all(row["JITTER"] == "off" for row in rows))
+                    if mode.startswith("dial-hy2-group"):
+                        soak = mode.endswith("soak")
+                        if mode == "dial-hy2-group":
+                            expected = "single eager adaptive adaptive single eager eager adaptive single".split()
+                            self.assertEqual([r["PATTERN"] for r in rows], ["17"]*3+["43"]*3+["77"]*3)
+                        else:
+                            expected = ["single" if "single" in mode else "adaptive"] if soak else "single adaptive adaptive single single adaptive".split()
+                            self.assertTrue(all(r["PATTERN"] == "0" for r in rows))
+                        self.assertEqual([r["GROUP"] for r in rows], expected)
+                        for r in rows:
+                            self.assertEqual(r["LOSS"], "0.25%" if mode.endswith("weak") else "0%")
+                            self.assertEqual(r["METER"], "mapped")
+                            self.assertEqual(r["RESERVE"], "cut" if mode.endswith("cut") else "warm")
+                            self.assertEqual(r["LAYER"], "hysteria")
+                            self.assertEqual(r["PLAIN_PATH"], "1")
+                            self.assertEqual(r["EXIT_DELAY"], "20")
+                            self.assertEqual(r["SOAK_SECONDS"], "1800" if soak else "0")
+                        continue
+                    self.assertTrue(all(r["GROUP"] == "off" for r in rows))
                     if mode == "dial-hy2-overlap":
                         r, = rows
                         self.assertEqual(r["METER"], "append")

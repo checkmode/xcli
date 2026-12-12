@@ -164,7 +164,13 @@ PLAIN_PATH = os.getenv("BENCH_PLAIN_PATH") == "1"
 METER = os.getenv("BENCH_METER", "off")
 DEMAND = os.getenv("BENCH_DEMAND", "off")
 PATTERN = int(os.getenv("BENCH_PATTERN", "0"))
-if PATTERN and (PATTERN not in (17, 43, 77) or DEMAND not in ("eager", "adaptive", "predict")):
+GROUP = os.getenv("BENCH_GROUP", "off")
+if GROUP != "off" and (
+    GROUP not in ("single", "eager", "adaptive") or DEMAND != "off" or METER != "mapped"
+    or PATTERN not in (0, 17, 43, 77) or (SOAK and (PATTERN or GROUP == "eager"))
+):
+    raise ValueError("requires the grouped arrival fixture")
+if GROUP == "off" and PATTERN and (PATTERN not in (17, 43, 77) or DEMAND not in ("eager", "adaptive", "predict")):
     raise ValueError("unknown arrival trial")
 if DEMAND != "off" and (
     DEMAND not in ("eager", "strict", "adaptive", "predict") or METER != "mapped" or SOAK
@@ -175,11 +181,12 @@ if METER != "off" and (
     or (METER == "stock") != (os.getenv("BENCH_RESERVE") == "stock")
 ):
     raise ValueError("requires Hysteria2 meter comparison")
+GROUP_CUT = GROUP in ("single", "adaptive") and not PATTERN and not SOAK and os.getenv("BENCH_RESERVE") == "cut"
 if PLAIN_PATH and (
     not TRIAL_SERVER or not PROFILE or ROLLOVER != 4 or MUX or EARLY or BURST or MIXED
     or LAYER not in ("reality", "hysteria", "websocket") or EXIT_EDGE == DIRECT
     or MIHOMO or HTTP_EXIT or NATIVE or FAST != "off" or (SOAK and METER == "off")
-    or os.getenv("BENCH_RESERVE") not in ("stock", "warm")
+    or (not GROUP_CUT and os.getenv("BENCH_RESERVE") not in ("stock", "warm"))
 ):
     raise ValueError("requires plain native dialer comparison")
 if ROLLOVER and not PLAIN_PATH and (
@@ -575,6 +582,8 @@ def reserve_metrics(bridge, start_cpu):
         extra.update(digest=os.environ["BENCH_NATIVE_DIGEST"], soak=SOAK)
         if METER != "off":
             extra.update(meter=METER)
+        if GROUP != "off":
+            extra.update(group=GROUP)
         mapped = Path("reserve.counts")
         keys = ("hit", "miss", "stale", "prepared", "failed", "cut")
         if METER == "mapped":
@@ -625,7 +634,7 @@ def measure_crossload(core, connect, bulk_connect, processes, bridge=None):
 
     before = throttles()
     short, transfers, beats, resources = [], [], [], []
-    if DEMAND != "off":
+    if DEMAND != "off" or PATTERN:
         start_cpu = time.process_time()
         origin = time.monotonic()
         stages = [
@@ -635,8 +644,8 @@ def measure_crossload(core, connect, bulk_connect, processes, bridge=None):
             ("dense", 39, [28+i/4 for i in range(40)]),
         ]
         if PATTERN:
-            from demand_schedule import schedule
-            stages = schedule(PATTERN)
+            from demand_schedule import group_schedule, schedule
+            stages = (group_schedule if GROUP != "off" else schedule)(PATTERN)
         resources.append(counters(processes))
         snapshots = []
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -1878,7 +1887,7 @@ def run():
                     or digest.hexdigest() != os.environ["BENCH_NATIVE_DIGEST"]):
                 raise RuntimeError("requires a private namespace and verified trial server")
             server_env = dict(env, XCLI_RESERVE_FIXTURE=RESERVE, XCLI_RESERVE_METER=METER,
-                              XCLI_RESERVE_DEMAND=DEMAND)
+                              XCLI_RESERVE_DEMAND=DEMAND, XCLI_RESERVE_GROUP=GROUP)
         with contextlib.ExitStack() as stack:
 
             def start_pair():

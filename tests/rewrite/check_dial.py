@@ -2,7 +2,7 @@
 import argparse
 import json
 from pathlib import Path
-from demand_schedule import schedule
+from demand_schedule import schedule, group_schedule
 from check_native import latency, resources, sample
 from check_reserve import verify
 from check_rto import check
@@ -42,20 +42,23 @@ def burst(rows, digest, slots):
     return result
 
 
-def demand(rows, digest, *, predict=False):
+def demand(rows, digest, *, predict=False, grouped=False):
     order = ("eager", "adaptive", "strict", "strict", "eager", "adaptive",
              "adaptive", "strict", "eager")
     if predict:
         order = ("eager", "adaptive", "predict", "predict", "eager", "adaptive",
                  "adaptive", "predict", "eager")
+    if grouped:
+        order = ("single", "eager", "adaptive", "adaptive", "single", "eager",
+                 "eager", "adaptive", "single")
     check(len(rows) == len(order) and len(digest) == 64 and
           all(c in "0123456789abcdef" for c in digest), "incomplete demand trial")
     keys = ("hit", "miss", "prepared", "stale", "failed", "cut")
     results = []
     for row, arm in zip(rows, order):
-        seed = (17, 43, 77)[len(results)//3] if predict else 0
-        if predict:
-            stages = schedule(seed)
+        seed = (17, 43, 77)[len(results)//3] if predict or grouped else 0
+        if predict or grouped:
+            stages = (group_schedule if grouped else schedule)(seed)
             phases = [(name, len(offsets)) for name, _, offsets in stages]
             duration = stages[-1][1]
             check([s["offset_s"] for s in row["samples"]] ==
@@ -63,7 +66,10 @@ def demand(rows, digest, *, predict=False):
         else:
             phases = [("pairs", 8), ("sparse", 8), ("recovery", 8), ("dense", 40)]
             duration = 39
-        check(row.get("pattern", 0) == seed and row["demand"] == arm and row["digest"] == digest and row["meter"] == "mapped"
+        check(row.get("group") == (arm if grouped else None)
+              and row["demand"] == ("off" if grouped else arm), "policy mismatch")
+        slots = 4 if grouped and arm != "single" else 1
+        check(row.get("pattern", 0) == seed and row["digest"] == digest and row["meter"] == "mapped"
               and row["layer"] == "hysteria" and row["brutal_mbps"] == 60
               and row["reserve"] == "warm" and row["exit_rtt_ms"] == 40 and not row["direct"]
               and row["edge_loss"] == "0%" and row["throttles"] == row["soak"] == 0
@@ -73,6 +79,8 @@ def demand(rows, digest, *, predict=False):
         for i, s in enumerate(samples):
             sample(s, i+1)
             check(s["op"] == "e" and 0 < s["ttfb_ms"] <= s["ms"], "invalid timing")
+        if grouped:
+            usage = resources(row["resources"], len(phases), interval=1, names=("client", "core"))
         previous = dict.fromkeys(keys, 0)
         summary = {}
         lo = 0
@@ -82,7 +90,7 @@ def demand(rows, digest, *, predict=False):
             check(snapshot["phase"] == label and set(stats) == set(keys)
                   and all(type(stats[k]) is int and stats[k] >= previous[k] for k in keys)
                   and stats["hit"] + stats["miss"] == hi
-                  and stats["prepared"]-stats["stale"]-stats["hit"] in (0, 1)
+                  and 0 <= stats["prepared"]-stats["stale"]-stats["hit"] <= slots
                   and stats["failed"] == stats["cut"] == 0, "bad phase counters")
             times = [s["ttfb_ms"] for s in samples[lo:hi]]
             summary[label] = dict(events={k: stats[k]-previous[k] for k in keys},
@@ -90,10 +98,11 @@ def demand(rows, digest, *, predict=False):
             previous = stats
             lo = hi
         end = row["stats"]
-        check(end == previous or end == dict(previous, stale=previous["stale"]+1),
+        check(end == dict(previous, stale=end["stale"]) and 0 <= end["stale"]-previous["stale"] <= slots,
               "inconsistent final event counts")
         check(end["prepared"] == end["hit"]+end["stale"], "reserve did not drain")
         results.append(dict(arm=arm, seed=seed, phases=summary, stats=end,
+                            **({"usage": usage} if grouped else {}),
                             mean_ms=round(sum(s["ttfb_ms"] for s in samples)/len(samples), 3),
                             total_dials=end["prepared"]+end["miss"],
                             ttfb_ms=latency([s["ttfb_ms"] for s in samples])))
@@ -101,11 +110,19 @@ def demand(rows, digest, *, predict=False):
 
 
 def compare(rows, mode, digest, slots=1):
-    if mode == "hy2-overlap":
+    if mode == "hy2-group":
+        return demand(rows, digest, grouped=True)
+    if mode in ("hy2-group-pairs", "hy2-group-cut", "hy2-group-weak", "hy2-group-soak", "hy2-group-single-soak"):
+        limits = {"hy2-group-single-soak": (1,), "hy2-group-soak": (4,)}.get(mode, (1, 4, 4, 1, 1, 4))
+        check(len(rows) == len(limits), "incomplete group trial")
+        return [verify([r], mode, digest=digest, layer="hysteria", slots=n)
+                for r, n in zip(rows, limits)]
+    if mode in ("hy2-overlap", "hy2-overlap-soak"):
         one, four = digest.split(",")
-        check(len(rows) == 6 and one != four, "expected three distinct binary pairs")
+        limits = (1, 4) if mode == "hy2-overlap-soak" else (1, 4, 4, 1, 1, 4)
+        check(len(rows) == len(limits) and one != four, "expected matched binary pairs")
         return [verify([r], mode, digest=one if n == 1 else four, layer="hysteria", slots=n)
-                for r, n in zip(rows, (1, 4, 4, 1, 1, 4))]
+                for r, n in zip(rows, limits)]
     if mode in ("hy2-demand", "hy2-predict"):
         return demand(rows, digest, predict=mode == "hy2-predict")
     if mode in ("hy2-meter", "hy2-soak"):
@@ -125,7 +142,7 @@ def compare(rows, mode, digest, slots=1):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("hy2-overlap", "hy2-predict", "hy2-demand", "hy2-meter", "hy2-soak", "weak", "pairs", "paths", "burst", "cut", "soak"))
+    parser.add_argument("mode", choices=("hy2-group", "hy2-group-soak", "hy2-group-single-soak", "hy2-group-pairs", "hy2-group-cut", "hy2-group-weak", "hy2-overlap-soak", "hy2-overlap", "hy2-predict", "hy2-demand", "hy2-meter", "hy2-soak", "weak", "pairs", "paths", "burst", "cut", "soak"))
     parser.add_argument("digest")
     parser.add_argument("files", nargs="+", type=Path)
     parser.add_argument("--slots", type=int, choices=(1, 4), default=1)

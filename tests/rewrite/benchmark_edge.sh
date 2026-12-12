@@ -48,7 +48,7 @@ run_case() {
         streams=$1 layer=$2 mux=$3 loss=$4 soak=$5
         systemd-run --expand-environment=no --quiet --wait --collect --pipe \
             --setenv="XRAY=${XRAY:-/usr/local/lib/xcli/xray}" \
-            --setenv="BENCH_PATTERN=${pattern:-0}" --setenv="BENCH_DEMAND=${demand:-off}" --setenv="BENCH_METER=${meter:-off}" --setenv="BENCH_PLAIN_PATH=${plain_path:-0}" --setenv="BENCH_RESERVE_BURST=${reserve_burst:-0}" --setenv="BENCH_TRIAL_SERVER=${BENCH_TRIAL_SERVER:-}" \
+            --setenv="BENCH_GROUP=${group:-off}" --setenv="BENCH_PATTERN=${pattern:-0}" --setenv="BENCH_DEMAND=${demand:-off}" --setenv="BENCH_METER=${meter:-off}" --setenv="BENCH_PLAIN_PATH=${plain_path:-0}" --setenv="BENCH_RESERVE_BURST=${reserve_burst:-0}" --setenv="BENCH_TRIAL_SERVER=${BENCH_TRIAL_SERVER:-}" \
             --setenv="BENCH_NATIVE_CLIENT=${BENCH_NATIVE_CLIENT:-}" --setenv="BENCH_NATIVE_DIGEST=${BENCH_NATIVE_DIGEST:-}" \
             --setenv="BENCH_AGED=$aged" --setenv="BENCH_CROSSLOAD=$crossload" --setenv="BENCH_NATIVE=$native" --setenv="BENCH_REQUESTS=$requests" \
             --setenv="BENCH_RTO=$rto" --setenv="BENCH_FLOOR=$floor" --setenv="BENCH_SEED=$seed" \
@@ -186,6 +186,32 @@ case "${1:-baseline}" in
         else
             for jitter in normal limited limited normal normal limited; do
                 run_case 4 websocket 0 "$loss" 0 1
+            done
+        fi ;;
+    dial-hy2-group|dial-hy2-group-soak|dial-hy2-group-single-soak|dial-hy2-group-pairs|dial-hy2-group-weak|dial-hy2-group-cut)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        plain_path=1 rollover=4 exit_delay=20 exit_edge=1 reserve=warm meter=mapped
+        if [ "$1" = dial-hy2-group-soak ] || [ "$1" = dial-hy2-group-single-soak ]; then
+            group=adaptive
+            if [ "$1" = dial-hy2-group-single-soak ]; then group=single; fi
+            run_case 4 hysteria 0 0% 1800
+        elif [ "$1" != dial-hy2-group ]; then
+            loss=0%
+            if [ "$1" = dial-hy2-group-cut ]; then reserve=cut; fi
+            if [ "$1" = dial-hy2-group-weak ]; then loss=0.25%; fi
+            for group in single adaptive adaptive single single adaptive; do
+                run_case 4 hysteria 0 "$loss" 0
+            done
+        else
+            for pattern in 17 43 77; do
+                case "$pattern" in
+                    17) policies="single eager adaptive" ;;
+                    43) policies="adaptive single eager" ;;
+                    77) policies="eager adaptive single" ;;
+                esac
+                for group in $policies; do
+                    run_case 4 hysteria 0 0% 0
+                done
             done
         fi ;;
     dial-hy2-overlap)

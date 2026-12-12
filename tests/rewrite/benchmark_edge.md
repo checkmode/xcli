@@ -1091,3 +1091,45 @@ one=$(shasum -a 256 "$OUT/one" | cut -d ' ' -f1)
 four=$(shasum -a 256 "$OUT/four" | cut -d ' ' -f1)
 python3 check_dial.py hy2-overlap "$one,$four" "$OUT"/overlap-*.jsonl
 ```
+
+### Overlap and arrival groups
+
+Use the same one and four binaries and their hashes above. Run from
+tests/rewrite with absolute paths and a dedicated isolated Linux lab.
+Use a fresh output directory. For each long run allow 30 minutes plus
+startup. The old binaries use append counters.
+
+```sh
+for bin in one four; do
+    python3 run_edge_remote.py "$LAB_HOST" dial-hy2-soak-append --trial-server "$OUT/$bin" > "$OUT/long-$bin.jsonl" || exit 1
+done
+python3 check_dial.py hy2-overlap-soak "$one,$four" "$OUT/long-one.jsonl" "$OUT/long-four.jsonl"
+```
+
+The next modes all run the same binary using mapped counters. Run
+the race detector with native Go and cgo before cross compilation.
+Use Xray 1b1647c and Go 1.27.5.
+
+```sh
+GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH) CGO_ENABLED=1 python3 build_reserve.py "$XRAY_SOURCE" --race --meter --cohort
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 python3 build_reserve.py "$XRAY_SOURCE" "$OUT/group" --meter --cohort
+sha=$(shasum -a 256 "$OUT/group" | cut -d ' ' -f1)
+for mode in group group-pairs group-weak group-cut group-single-soak group-soak; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-$mode" --trial-server "$OUT/group" > "$OUT/$mode.jsonl" || exit 1
+    python3 check_dial.py "hy2-$mode" "$sha" "$OUT/$mode.jsonl" || exit 1
+done
+```
+
+The group mode uses three schedules, rotating single, eager (up to
+four) and adaptive. Each schedule includes widely spaced quadruplets,
+regular pairs plus two staggered arrivals, variable bursts and a return
+to regular traffic. Each phase ends with time to drain one-second
+spares. Demand history persists between phases. The other modes use
+the mixed heartbeat, bulk and short workload above. The short runs
+alternate single and adaptive in AB BA AB order. Weak adds unseeded
+0.25% netem loss on the access leg in both directions. Cut shuts down
+every tenth prepared socket per slot before handoff. The number of
+cuts is the sum of per-slot floors, so up to nine preparations per
+slot may remain after subtracting ten per cut. The two soak modes run
+single and adaptive respectively. Always compare like workloads and counters. Drop
+the trial server and use a standard mode to remove the experiment.
