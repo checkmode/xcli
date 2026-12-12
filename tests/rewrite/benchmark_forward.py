@@ -4,6 +4,9 @@ Run as an unprivileged user on a test host with Xray, nginx stream and openssl.
 Set XRAY to the binary path and BENCH_STREAMS to 1 or 4. No production
 configuration is read. The in-process SOCKS fixture terminates all traffic.
 Set BENCH_LAYER=reality for a loopback Reality client with an ephemeral TLS target.
+Set BENCH_COLD=target-first or core-first with reality to compare staggered
+first requests with the local TLS endpoint started before or after Xray.
+Offsets are from fixture readiness, not from process creation.
 Set BENCH_LAYER=stream to vary the outer TCP buffer while holding the
 WebSocket buffer at 16 KiB. The default varies the WebSocket buffer.
 0 KiB means nginx defaults. Speeds are decimal Mbit/s, CPU time is per
@@ -19,6 +22,11 @@ CHUNK = bytes(range(256)) * 256
 LAYER = os.getenv("BENCH_LAYER", "websocket")
 if LAYER not in ("websocket", "stream", "reality"):
     raise ValueError("BENCH_LAYER must be websocket, stream, or reality")
+COLD = os.getenv("BENCH_COLD", "")
+if COLD not in ("", "target-first", "core-first"):
+    raise ValueError("BENCH_COLD must be target-first or core-first")
+if COLD and LAYER != "reality":
+    raise ValueError("BENCH_COLD requires BENCH_LAYER=reality")
 PARALLEL = int(os.getenv("BENCH_STREAMS", "1"))
 if PARALLEL not in (1, 4):
     raise ValueError("BENCH_STREAMS must be 1 or 4")
@@ -229,9 +237,17 @@ def run():
         for name, config in [("server", server), ("client", client)]:
             Path(name + ".json").write_text(json.dumps(config))
         env = dict(os.environ, SSL_CERT_FILE=root + "/cert.pem", GOMAXPROCS="2")
-        with process([XRAY, "run", "-c", "server.json"], env) as core, process(
-            [XRAY, "run", "-c", "client.json"], env
-        ):
+        with contextlib.ExitStack() as stack:
+
+            def start_pair():
+                server_proc = stack.enter_context(
+                    process([XRAY, "run", "-c", "server.json"], env)
+                )
+                stack.enter_context(process([XRAY, "run", "-c", "client.json"], env))
+                return server_proc
+
+            if COLD != "target-first":
+                core = start_pair()
             trials = [0, 16, 8, 8, 16, 0, 16, 0, 8, 0, 8, 16]
             if LAYER == "stream":
                 trials = [0, 32, 32, 0, 32, 0, 0, 32]
@@ -302,6 +318,33 @@ http {{
 
                     def connect():
                         return socket.create_connection((HOST, local), timeout=10)
+
+                    if COLD:
+                        if COLD == "target-first":
+                            start_pair()
+                            # Match the nginx startup interval in core-first mode.
+                            time.sleep(0.16)
+                        start = time.monotonic()
+
+                        def first_byte(offset):
+                            time.sleep(max(0, start + offset - time.monotonic()))
+                            sent = time.monotonic()
+                            with connect() as sock:
+                                sock.sendall(b"eX")
+                                assert receive(sock, 1) == b"X"
+                                return {
+                                    "offset_ms": round((sent - start) * 1000),
+                                    "first_byte_ms": round(
+                                        (time.monotonic() - sent) * 1000, 2
+                                    ),
+                                }
+
+                        offsets = [0, 1, 2, 3, 4, 4.8, 5.3, 6]
+                        with ThreadPoolExecutor(max_workers=len(offsets)) as pool:
+                            print(
+                                json.dumps({COLD: list(pool.map(first_byte, offsets))})
+                            )
+                        continue
 
                     times = []
                     for _ in range(15):
