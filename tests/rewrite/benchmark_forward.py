@@ -203,18 +203,18 @@ WAVE = os.getenv("BENCH_WAVE") == "1"
 WINDOWS = int(os.getenv("BENCH_WINDOWS", "1"))
 SHARE = os.getenv("BENCH_SHARE") == "1"
 STAGGER = int(os.getenv("BENCH_STAGGER", "0"))
-if STAGGER and not (SHARE and STAGGER == 2 and CONTROL in ("rapid", "balance")):
+if STAGGER and not (SHARE and STAGGER == 2 and CONTROL in ("rapid", "balance", "catchup")):
     raise ValueError("invalid shared offset")
-if CONTROL == "balance" and not SHARE:
+if CONTROL in ("balance", "catchup") and not SHARE:
     raise ValueError("balance requires a single shared fixture")
-if SHARE and not (WAVE and WINDOWS == 1 and CONTROL in ("stock", "rapid", "balance")):
+if SHARE and not (WAVE and WINDOWS == 1 and CONTROL in ("stock", "rapid", "balance", "catchup")):
     raise ValueError("invalid shared profile")
 if WINDOWS != 1 and not (WINDOWS == 45 and WAVE and CONTROL in ("stock", "rapid")
                           and os.getenv("BENCH_COMPENSATION") == "0" and os.getenv("BENCH_STEP") == "1"):
     raise ValueError("invalid stability trial")
-if (WAVE and CONTROL == "off") or (not WAVE and CONTROL in ("flight", "rapid", "credit", "carry", "balance")):
+if (WAVE and CONTROL == "off") or (not WAVE and CONTROL in ("flight", "rapid", "credit", "carry", "balance", "catchup")):
     raise ValueError("invalid wave profile")
-if CONTROL != "off" and (CONTROL not in ("stock", "adaptive", "flight", "rapid", "credit", "carry", "balance") or not TRIAL_SERVER
+if CONTROL != "off" and (CONTROL not in ("stock", "adaptive", "flight", "rapid", "credit", "carry", "balance", "catchup") or not TRIAL_SERVER
         or RESERVE != "off" or os.getenv("BENCH_FLOW") != "3" or os.getenv("BENCH_FLOW_CAP") != "100"
         or RATE != 60 or ROLLOVER or os.getenv("BENCH_STEP") not in ("0", "1")):
     raise ValueError("invalid controller profile")

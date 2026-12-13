@@ -137,6 +137,7 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
+    dial-hy2-catchup|dial-hy2-catchup-late|dial-hy2-catchup-step|dial-hy2-catchup-weak|\
     dial-hy2-balance-late|dial-hy2-balance|dial-hy2-balance-weak|dial-hy2-balance-step|dial-hy2-balance-fixed|\
     dial-hy2-share|dial-hy2-share-weak|dial-hy2-share-step|dial-hy2-share-fixed)
         test -n "${BENCH_TRIAL_SERVER:-}"
@@ -148,7 +149,10 @@ case "${1:-baseline}" in
             *-fixed) compensation=0 ;;
         esac
         a=stock b=rapid
-        case "$1" in dial-hy2-balance*) a=rapid b=balance ;; esac
+        case "$1" in
+            dial-hy2-balance*) a=rapid b=balance ;;
+            dial-hy2-catchup*) a=balance b=catchup ;;
+        esac
         for control in "$a" "$b" "$b" "$a" "$a" "$b"; do
             run_case 1 hysteria 0 "$loss" 0
         done ;;

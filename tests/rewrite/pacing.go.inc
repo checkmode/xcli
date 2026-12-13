@@ -2,7 +2,9 @@
 // Per connection, only enabled in the isolated trial. Do not infer capacity
 // from tiny application-limited ACK bursts or count idle time as delivery.
 type deliveryControl struct {
-    flightOnly, rapid, balance bool
+    flightOnly, rapid, balance, catchup bool
+    progress congestion.ByteCount
+    bulkAt time.Duration
     clean, compensate, carry, stalled bool
     allowance, until, idleAt time.Duration
     rate, delivered congestion.ByteCount
@@ -72,6 +74,11 @@ func (d *deliveryControl) observe(now, base, smooth time.Duration, ceiling conge
             d.cancel(ceiling)
         }
     }
+    if d.catchup {
+        if now < d.bulkAt || now-d.bulkAt > 3*interval { d.progress = 0 }
+        d.bulkAt = now
+        d.progress += d.delivered
+    }
     if d.balance {
         defer func() {
             d.rate = labPair.mix(d, now, interval, ceiling, d.rate)
@@ -99,7 +106,7 @@ func (d *deliveryControl) observe(now, base, smooth time.Duration, ceiling conge
 type proposal struct {
     sender *deliveryControl
     at time.Duration
-    ceiling, rate congestion.ByteCount
+    ceiling, rate, progress congestion.ByteCount
 }
 
 type pairBudget struct {
@@ -121,10 +128,16 @@ func (p *pairBudget) mix(sender *deliveryControl, now, interval time.Duration, c
         if v.sender == nil || now-v.at > 2*interval { index = i }
     }
     if index < 0 { return rate }
-    p.slots[index] = proposal{sender, now, ceiling, rate}
+    p.slots[index] = proposal{sender, now, ceiling, rate, sender.progress}
     other := p.slots[1-index]
     if other.sender == nil || other.ceiling != ceiling || now < other.at || now-other.at > 2*interval {
         return rate
     }
-    return rate + (other.rate-rate)/2
+    mid := rate + (other.rate-rate)/2
+    if !sender.catchup { return mid }
+    // Close the ACK byte gap over roughly two seconds at equal load.
+    // Neither sender can borrow more than 12.5% of the midpoint.
+    limit := min(mid/8, ceiling-mid, mid-ceiling/10)
+    shift := (other.progress-sender.progress)/4
+    return mid + max(-limit, min(limit, shift))
 }

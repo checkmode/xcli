@@ -302,3 +302,46 @@ func TestPairUsesLoadedSamples(t *testing.T) {
 		t.Fatal("thin traffic renewed a stale offer", b.rate)
 	}
 }
+
+func TestBoundedCatchup(t *testing.T) {
+	t.Setenv("XCLI_PACING_FIXTURE", "catchup")
+	var p pairBudget
+	a := NewBrutalSender(1000, true).trial
+	b := NewBrutalSender(1000, true).trial
+	a.progress = 10000
+	p.mix(a, 1, 10, 1000, 800)
+	if p.mix(b, 2, 10, 1000, 800) != 900 || p.mix(a, 3, 10, 1000, 800) != 700 {
+		t.Fatal("missing bounded catchup")
+	}
+	p.mix(b, 4, 10, 1000, 990)
+	p.mix(a, 5, 10, 1000, 990)
+	if p.mix(b, 6, 10, 1000, 990) != 1000 || p.mix(a, 7, 10, 1000, 990) != 980 {
+		t.Fatal("ceiling")
+	}
+	if p.mix(a, 30, 10, 1000, 800) != 800 {
+		t.Fatal("stale debt")
+	}
+}
+
+func TestCatchupUsesCurrentBulkPeriod(t *testing.T) {
+	t.Setenv("XCLI_PACING_FIXTURE", "catchup")
+	const base = 40 * time.Millisecond
+	s := NewBrutalSender(7500000, true).trial
+	tick := func(ms, bytes int) {
+		s.observe(time.Duration(ms)*time.Millisecond, base, base, 7500000,
+			[]congestion.AckedPacketInfo{{BytesAcked: congestion.ByteCount(bytes)}})
+	}
+	tick(10000, 100)
+	tick(10080, 600000)
+	tick(10160, 600000)
+	if s.progress != 1200100 {
+		t.Fatal("missing bulk progress", s.progress)
+	}
+	for ms := 10240; ms <= 10400; ms += 80 {
+		tick(ms, 500)
+	}
+	tick(10480, 500000)
+	if s.progress != 500000 {
+		t.Fatal("echoes retained old progress", s.progress)
+	}
+}

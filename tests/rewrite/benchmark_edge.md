@@ -1581,3 +1581,36 @@ the common phase origin, including that delay. Count full shared
 seconds from t=3 s for late downloads. Count payload chunks completed
 strictly after the earlier final payload chunk as tail chunks. The
 completion gap includes the final application acknowledgement on upload.
+
+### Bounded progress correction
+
+Catchup compares Balance against a bounded adjustment using the ACK
+byte difference since each sender's current bulk period began. Each
+sender adds one quarter of the other sender's lead in bytes to its
+midpoint rate in bytes/s. A negative lead reduces the rate. The change
+is limited to one eighth of the midpoint and the available room to
+the original floor and ceiling. A gap over three sample intervals
+between qualifying bulk samples resets progress. Small echo-only
+samples cannot extend the period. The counter measures transport
+delivery and has no knowledge of request sizes or completion targets.
+
+Rebuild the lab overlay, compute its SHA-256 as above, then run
+
+```sh
+for m in catchup catchup-step catchup-weak catchup-late; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-$m" --trial-server "$OUT/pacing" > "$OUT/$m.jsonl"
+    python3 check_share.py "$m" "$OUT/$m.jsonl" "$sha" > "$OUT/$m.json"
+done
+```
+
+Each pair includes both users' download completion changes in ms.
+Positive values mean that user finished later. Inspect these alongside
+aggregate goodput. Equal test payloads are a favorable case for aligning
+completion times. This experiment cannot establish fairness across
+unrelated flows or justify sharing state across production users.
+
+Use sum_elapsed_ms for the combined transfer duration experienced by
+both clients. Subtract the actual socket open start from the completion
+timestamp independently for each transfer, then sum the two durations.
+This excludes the intentional two-second delay. Positive changes mean
+more combined waiting even if the final user finishes sooner.

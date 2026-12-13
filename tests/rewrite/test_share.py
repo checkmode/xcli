@@ -69,6 +69,7 @@ class Shared(unittest.TestCase):
         x = compare(rows, "balance-late", "a"*64)
         self.assertEqual([a["control"] for a in x["arms"]], ["rapid", "balance"])
         self.assertEqual(x["arms"][0]["d"]["tail_chunks"], 50)
+        self.assertEqual(x["arms"][0]["d"]["sum_elapsed_ms"], 22000)
         self.assertEqual(x["arms"][0]["d"]["finish_gap_ms"], 2000)
         self.assertEqual(len(x["runs"][0]["d"]["chunks"]), 7)
         self.assertEqual(len(x["runs"][0]["u"]["chunks"]), 9)
@@ -92,3 +93,17 @@ class Shared(unittest.TestCase):
         for mode in ("share", "balance-weak", "balance-fixed", "balance-step"):
             with self.assertRaises(ValueError):
                 compare(rows, mode, "a"*64)
+
+    def test_catchup_tracks_cost_per_user(self):
+        from check_share import CATCHUP_ORDER
+        rows = [fixture(c) for c in CATCHUP_ORDER]
+        for data in rows:
+            if data["peers"][0]["control"] == "catchup":
+                data["peers"][0]["events"][0]["streams"][0][-1] += 300_000_000
+                data["peers"][1]["events"][0]["streams"][0][-1] -= 200_000_000
+        report = compare(rows, "catchup", "a"*64)
+        self.assertEqual(report["arms"][1]["d"]["peer_finish_ms"], [11300, 10800])
+        self.assertEqual([p["sum_elapsed_change_ms"] for p in report["gain_pct"]], [100]*3)
+        self.assertEqual([p["peer_finish_change_ms"] for p in report["gain_pct"]], [[300, -200]]*3)
+        with self.assertRaises(ValueError):
+            compare(rows, "balance", "a"*64)

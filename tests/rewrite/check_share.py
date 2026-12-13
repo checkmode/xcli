@@ -8,6 +8,8 @@ from check_flow import check, latency, trial, LONG_VOLUME
 from check_wave import SECOND, opens
 
 PROFILES = ("share", "share-weak", "share-step", "share-fixed")
+CATCHUP = ("catchup", "catchup-weak", "catchup-step", "catchup-late")
+CATCHUP_ORDER = ("balance", "catchup", "catchup", "balance", "balance", "catchup")
 BALANCE = ("balance", "balance-weak", "balance-step", "balance-fixed", "balance-late")
 BALANCE_ORDER = ("rapid", "balance", "balance", "rapid", "rapid", "balance")
 ORDER = ("stock", "rapid", "rapid", "stock", "stock", "rapid")
@@ -27,7 +29,9 @@ def distribution(streams, offset=0):
     gap = max(b-a for s in streams for a, b in zip(s[1:-2], s[2:-1]))
     split = min(s[-2] for s in streams)
     remaining = sum(t > split for s in streams for t in s[2:-1])
-    return dict(tail_chunks=remaining, first_finish_ms=round(split/1e6, 3),
+    return dict(sum_elapsed_ms=round(sum(s[-1]-s[0] for s in streams)/1e6, 3),
+                peer_finish_ms=[round(s[-1]/1e6, 3) for s in streams],
+                tail_chunks=remaining, first_finish_ms=round(split/1e6, 3),
                 max_gap_ms=round(gap/1e6, 3), chunks=buckets, median_jain=round(median(active), 4),
                 worst_jain=round(min(active), 4), idle_seconds=jain.count(None),
                 stalled_seconds=sum(min(v) == 0 for v in buckets),
@@ -36,7 +40,7 @@ def distribution(streams, offset=0):
 
 
 def pair(data, profile, digest, arm):
-    offset = 2*SECOND if profile == "balance-late" else 0
+    offset = 2*SECOND if profile.endswith("-late") else 0
     peers = data["peers"]
     check(len(peers) == 2, "missing peer")
     first = []
@@ -65,9 +69,11 @@ def pair(data, profile, digest, arm):
 
 
 def compare(rows, profile, digest):
-    check(profile in PROFILES+BALANCE and len(rows) == 6, "expected a complete series")
+    check(profile in PROFILES+BALANCE+CATCHUP and len(rows) == 6, "expected a complete series")
     check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad digest")
     order = BALANCE_ORDER if profile in BALANCE else ORDER
+    if profile in CATCHUP:
+        order = CATCHUP_ORDER
     runs = [pair(row, profile, digest, arm) for row, arm in zip(rows, order)]
     arms, gains = [], []
     for name in order[:2]:
@@ -79,6 +85,9 @@ def compare(rows, profile, digest):
                    cpu=median(r["cpu"] for r in group), peak=max(r["peak"] for r in group))
         for op in "du":
             arm[op] = dict(total_mbps=median(r[op]["total_mbps"] for r in group),
+                           sum_elapsed_ms=median(r[op]["sum_elapsed_ms"] for r in group),
+                           peer_finish_ms=[median(r[op]["peer_finish_ms"][i] for r in group)
+                                           for i in (0, 1)],
                            finish_gap_ms=median(r[op]["finish_gap_ms"] for r in group),
                            tail_chunks=median(r[op]["tail_chunks"] for r in group),
                            max_gap_ms=max(r[op]["max_gap_ms"] for r in group),
@@ -89,6 +98,9 @@ def compare(rows, profile, digest):
     for i in range(0, 6, 2):
         a, b = sorted(runs[i:i+2], key=lambda r: r["control"] != order[0])
         gains.append(dict(p95_reduction=round(100*(1-b["first_ms"]["p95"]/a["first_ms"]["p95"]), 2),
+                          sum_elapsed_change_ms=round(b["d"]["sum_elapsed_ms"]-a["d"]["sum_elapsed_ms"], 3),
+                          peer_finish_change_ms=[round(y-x, 3) for x, y in zip(
+                              a["d"]["peer_finish_ms"], b["d"]["peer_finish_ms"])],
                           **{op: round(100*(b[op]["total_mbps"]/a[op]["total_mbps"]-1), 2)
                              for op in "du"}))
     return dict(profile=profile, digest=digest, arms=arms, gain_pct=gains, runs=runs)
@@ -96,7 +108,7 @@ def compare(rows, profile, digest):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=PROFILES+BALANCE)
+    parser.add_argument("profile", choices=PROFILES+BALANCE+CATCHUP)
     parser.add_argument("path", type=Path)
     parser.add_argument("digest")
     args = parser.parse_args()
