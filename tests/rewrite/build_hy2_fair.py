@@ -14,11 +14,12 @@ import build
 
 
 CADENCE = ("cadence", "half-step")
-RESERVE_VARIANTS = (*CADENCE, "ceiling", "flight-ceiling", "reserve", "short-ack", "flight-trace", "sustained", "limited", "gate")
+RESERVE_VARIANTS = (*CADENCE, "rebound", "ceiling", "flight-ceiling", "reserve", "short-ack", "flight-trace", "sustained", "limited", "gate")
 DRAIN_VARIANTS = ("drain", *RESERVE_VARIANTS)
 
 TESTS = {
     **{v: ("TestDrain", "TestReserve", "TestDelayCeiling", "TestDecisionInterval") for v in CADENCE},
+    "rebound": ("TestDrain", "TestReserve", "TestDelayCeiling", "TestRebound"),
     "ceiling": ("TestDrain", "TestReserve", "TestDelayCeiling"),
     "flight-ceiling": ("TestDrain", "TestReserve", "TestDelayCeiling"),
     "gate": ("TestDrain", "TestReserve", "TestSustained", "TestLimited", "TestGrowthGate"),
@@ -160,10 +161,12 @@ def pair(source, out, arch, variant=None):
             import hy2_drain
 
             hy2_drain.patch(tmp, proactive=variant in RESERVE_VARIANTS)
-        if variant in (*CADENCE, "ceiling", "flight-ceiling"):
+        if variant in (*CADENCE, "rebound", "ceiling", "flight-ceiling"):
             import hy2_ceiling
 
             hy2_ceiling.patch(tmp, flight=variant == "flight-ceiling")
+            if variant == "rebound":
+                hy2_ceiling.rebound(tmp)
             if variant in CADENCE:
                 hy2_ceiling.cadence(tmp, half=variant == "half-step")
         if variant in ("sustained", "limited", "gate"):

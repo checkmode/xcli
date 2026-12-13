@@ -1,7 +1,7 @@
 from unittest import TestCase
 from contextlib import ExitStack
 from hy2_fair import combine_listener, Link
-from hy2_shared import plan, ARMS, BASELINE, CADENCE, CEILINGS, SCENARIOS
+from hy2_shared import plan, ARMS, BASELINE, REBOUND, CADENCE, CEILINGS, SCENARIOS
 from check_hy2_shared import load
 
 
@@ -24,8 +24,18 @@ class SharedTests(TestCase):
             with self.assertRaises(ValueError):
                 Link(stack, [1, 1], scheduler=object(), rtt=(20, 100))
 
+    def test_comparison_args(self):
+        import argparse
+        from hy2_shared import comparison_args, SINGLE
+        for options, expected in [([], ARMS), (["--single"], CADENCE),
+                                  (["--baseline"], BASELINE), (["--rebound"], REBOUND),
+                                  (["--rebound", "--single"], REBOUND)]:
+            _, arms, cases = comparison_args(argparse.ArgumentParser(), options)
+            self.assertEqual(arms, expected)
+            self.assertIs(cases, SINGLE if "--single" in options else SCENARIOS)
+
     def test_order(self):
-        for arms in (ARMS, CEILINGS, BASELINE, CADENCE):
+        for arms in (ARMS, CEILINGS, BASELINE, CADENCE, REBOUND):
             for scenario in SCENARIOS:
                 orders = [[a for p, a in plan(i, arms) if p == scenario] for i in range(3)]
                 for order in orders:

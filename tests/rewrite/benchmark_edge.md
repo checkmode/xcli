@@ -4682,3 +4682,36 @@ delivery estimates subtract all forwarded UDP bytes and a partial
 64 KiB block from newly completed application bytes, flooring at zero.
 These estimates cannot distinguish buffered TCP data, delayed application
 reads or out-of-order QUIC reassembly. Timestamps can straddle a boundary.
+
+### HY2 long RTT first clean window
+
+Use the pinned build source and isolated guest from the preceding two
+matrices. Keep stock and ceiling. Add the new candidate as /binlab/rebound.
+
+```sh
+python3.13 -B build_hy2_fair.py "$src" "$OUT/rebound" --arch arm64 --rebound
+cmp "$OUT/rebound/stock" "$OUT/ceiling/stock"
+```
+
+In separate boots for each line and rep 0, 1, 2 with FINISHED on success,
+run single-user accounting first and the two-user matrix second.
+
+```sh
+python3 -B /tests/rewrite/hy2_shared.py --rebound --single --wire /binlab "$rep"
+python3 -B /tests/rewrite/hy2_shared.py --rebound /binlab "$rep"
+```
+
+On the host check the full series, with logs ordered by rep.
+
+```sh
+python3.13 -B check_hy2_wire.py --rebound solo[012].log
+python3.13 -B check_hy2_shared.py --rebound dual[012].log
+```
+
+Only the server changes. The clean state from the previous decision
+must be false and the current one true. Require base RTT at least 80 ms,
+current rate below half the limit and ACK-derived delivery between 90%
+and 110% of that rate. Raise the usual 1/16 increment to 1/3, clipping
+only the extra growth at half the limit. The normal step still applies
+near the boundary. No clock relative to the scripted capacity change
+or simulator signal enters the controller.

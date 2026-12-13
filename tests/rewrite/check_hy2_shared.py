@@ -5,7 +5,7 @@ import random
 import re
 from pathlib import Path
 from check_hy2_fair import checked_probes, measure, pct, require
-from hy2_shared import ARMS, BASELINE, CADENCE, SINGLE, CEILINGS, SCENARIOS, plan
+from hy2_shared import ARMS, BASELINE, REBOUND, CADENCE, SINGLE, CEILINGS, SCENARIOS, comparison_args, plan
 
 
 def single_metrics(row):
@@ -27,7 +27,7 @@ def load(log, rep, arms=ARMS, scenarios=SCENARIOS):
         require((tuple(r["rtt"]), r["loss"]) == scenarios[scenario])
         require(r["listeners"] == 1 and r["wait"] is False and r["seed"] == 20261214 + rep)
         require(r["mode"] == ("off" if arm == "stock" else "both"))
-        if arms in (CADENCE, BASELINE):
+        if arms in (CADENCE, BASELINE, REBOUND):
             require(r["restore"] == (0 if scenario == "steady" else 4))
             require(r["clients"] == (1 if scenarios is SINGLE else 2))
         if r["loss"]:
@@ -56,12 +56,12 @@ def active_prefix(rows):
     return 40
 
 
-def matched(rows, scenario, index):
+def matched(rows, scenario, index, arms=BASELINE):
     subset = [r for r in rows if r["profile"] == scenario]
     n = active_prefix(subset)
     require(n > 0)
     series = {}
-    for arm in BASELINE:
+    for arm in arms:
         selected = [r for r in subset if r["arm"] == arm]
         require([r["rep"] for r in selected] == [0, 1, 2])
         values = [r["probes"][index][:n] for r in selected]
@@ -81,11 +81,11 @@ def report(rows, arms=ARMS, scenarios=SCENARIOS):
           "max dispatch", max(t[0] for r in rows for user in r["probes"] for t in user))
     for scenario, (rtt, _) in scenarios.items():
         near = int(rtt[0] > rtt[1])
-        if arms == BASELINE:
+        if arms in (BASELINE, REBOUND):
             for index in ((0,) if scenarios is SINGLE else (near, 1-near)):
-                n, series = matched(rows, scenario, index)
+                n, series = matched(rows, scenario, index, arms)
                 print(scenario, index, "active starts", n, "P95 and failures", series)
-                for candidate in BASELINE[1:]:
+                for candidate in arms[1:]:
                     paired = zip(series["stock"], series[candidate], strict=True)
                     reduction = [round(100*(1-b/a), 2) if not (x or y) else None
                                  for (a,x), (b,y) in paired]
@@ -101,9 +101,9 @@ def report(rows, arms=ARMS, scenarios=SCENARIOS):
                   "stall ms", round(1000*max(m["stall"] for m in metrics), 1),
                   "cpu", round(sum(m["cpu"] for m in metrics), 2),
                   "rss", round(max(m["rss"] for m in metrics), 2), "drops", sum(m["drops"] for m in metrics))
-            if arms in (CADENCE, BASELINE):
+            if arms in (CADENCE, BASELINE, REBOUND):
                 print("rates", [round(v, 3) for v in rates])
-            if arms == BASELINE and scenarios is SINGLE and scenario != "steady":
+            if arms in (BASELINE, REBOUND) and scenarios is SINGLE and scenario != "steady":
                 phases = [delivery_phase(r["marks"][0]) for r in group]
                 print("delivered MiB at 1/4/4.5 s and finish s", phases,
                       "mean", [round(sum(v)/3, 4) for v in zip(*phases)])
@@ -126,17 +126,5 @@ def report(rows, arms=ARMS, scenarios=SCENARIOS):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", type=Path, nargs=3)
-    kinds = parser.add_mutually_exclusive_group()
-    kinds.add_argument("--ceilings", action="store_true")
-    kinds.add_argument("--cadence", action="store_true")
-    kinds.add_argument("--single", action="store_true")
-    parser.add_argument("--baseline", action="store_true",
-                        help="compare stock, bounded and ceiling, optionally with --single")
-    args = parser.parse_args()
-    if args.baseline and (args.cadence or args.ceilings):
-        parser.error("--baseline only supports --single")
-    arms = CADENCE if args.cadence or args.single else CEILINGS if args.ceilings else ARMS
-    if args.baseline:
-        arms = BASELINE
-    scenarios = SINGLE if args.single else SCENARIOS
+    args, arms, scenarios = comparison_args(parser)
     report([r for i,p in enumerate(args.logs) for r in load(p.read_text(), i, arms, scenarios)], arms, scenarios)

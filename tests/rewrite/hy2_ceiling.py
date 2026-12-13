@@ -71,3 +71,43 @@ func TestDecisionInterval(t *testing.T) {
 }
 """.replace("DEADLINE", "150" if half else "100").replace("LONG", "240" if half else "160"))
     subprocess.run(["gofmt", "-w", path, test], check=True)
+
+
+def rebound(tmp):
+    """One bounded increment on the first clean, fully used long-path window."""
+    path = tmp / "brutal.go"
+    body = build.replace(path.read_text(), "step := d.rate / 16", """step := d.rate / 16
+        if !previous && d.clean && base >= 80*time.Millisecond && d.rate < limit/2 {
+            // Require a complete decision window. Do not turn a delayed ACK
+            // burst into a larger increment or jump above half the configured cap.
+            if delivered <= d.rate*11/10 {
+                step = max(step, min(d.rate/3, limit/2-d.rate))
+            }
+        }""")
+    path.write_text(body)
+    test = tmp / "bounded_test.go"
+    test.write_text(test.read_text()+"""
+func TestRebound(t *testing.T) {
+    for _,tc:=range []struct {
+        base, delay time.Duration
+        rate, delivered, want congestion.ByteCount
+        clean bool
+    }{
+        {100,0,1800000,1800000,2400000,false},
+        {100,0,1800000,1800000,2250000,true},
+        {100,0,1800000,2000000,1912500,false},
+        {100,0,1800000,1500000,1912500,false},
+        {100,2,1800000,1800000,1912500,false},
+        {40,0,1800000,1800000,1912500,false},
+        {160,0,2700000,2700000,3000000,false},
+        {160,0,3000000,3000000,3187500,false},
+    }{
+        base:=tc.base*time.Millisecond
+        d:=boundedControl{start:time.Second,last:time.Second,rate:tc.rate,clean:tc.clean}
+        d.observe(time.Second+2*base,base,base+tc.delay*time.Millisecond,6000000,
+            []congestion.AckedPacketInfo{{BytesAcked:tc.delivered*congestion.ByteCount(2*tc.base)/1000}})
+        if d.rate!=tc.want {t.Fatal(tc,d.rate)}
+    }
+}
+""")
+    subprocess.run(["gofmt","-w",path,test],check=True)

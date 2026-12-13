@@ -3,7 +3,7 @@ import argparse
 from pathlib import Path
 from statistics import mean
 
-from check_hy2_shared import BASELINE, SINGLE, load, report, require
+from check_hy2_shared import BASELINE, REBOUND, SINGLE, load, report, require
 
 
 def validate(row):
@@ -38,12 +38,12 @@ def phase(row, start, stop):
     return [*fields, app, max(0, app-fields[3]-1/16)]
 
 
-def summarize(rows):
+def summarize(rows, arms=BASELINE):
     for row in rows:
         validate(row)
     print("scenario arm start/end s, UDP in/overflow/random/out, app, prior MiB")
     for name in SINGLE:
-        for arm in BASELINE:
+        for arm in arms:
             group = [r for r in rows if (r["profile"], r["arm"]) == (name, arm)]
             require(len(group) == 3)
             for start, stop in [(0,20),(20,80),(70,80),(80,90),(90,100)]:
@@ -56,8 +56,10 @@ def summarize(rows):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", type=Path, nargs=3)
+    parser.add_argument("--rebound", action="store_true")
     args = parser.parse_args()
+    arms = REBOUND if args.rebound else BASELINE
     rows = [r for i, path in enumerate(args.logs)
-            for r in load(path.read_text(), i, BASELINE, SINGLE)]
-    report(rows, BASELINE, SINGLE)
-    summarize(rows)
+            for r in load(path.read_text(), i, arms, SINGLE)]
+    report(rows, arms, SINGLE)
+    summarize(rows, arms)

@@ -15,6 +15,7 @@ SCENARIOS = {
 ARMS = ("stock", "bounded", "reserve")
 
 
+REBOUND = ("stock", "ceiling", "rebound")
 BASELINE = ("stock", "bounded", "ceiling")
 CADENCE = ("ceiling", "half-step", "cadence")
 SINGLE = {
@@ -33,24 +34,25 @@ def plan(rep, arms=ARMS, scenarios=SCENARIOS):
             yield name, arm
 
 
+def comparison_args(parser, argv=None):
+    variants = parser.add_mutually_exclusive_group()
+    for flag, arms in (("ceilings", CEILINGS), ("cadence", CADENCE),
+                       ("baseline", BASELINE), ("rebound", REBOUND)):
+        variants.add_argument("--"+flag, dest="arms", action="store_const", const=arms)
+    parser.add_argument("--single", action="store_true")
+    args = parser.parse_args(argv)
+    if args.single and args.arms in (CEILINGS, CADENCE):
+        parser.error("--single alone selects cadence, or combine with --baseline or --rebound")
+    arms = args.arms or (CADENCE if args.single else ARMS)
+    return args, arms, SINGLE if args.single else SCENARIOS
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("rep", type=int, choices=range(3))
-    kinds = parser.add_mutually_exclusive_group()
-    kinds.add_argument("--ceilings", action="store_true")
-    kinds.add_argument("--cadence", action="store_true")
-    kinds.add_argument("--single", action="store_true")
-    parser.add_argument("--baseline", action="store_true",
-                        help="compare stock, bounded and ceiling, optionally with --single")
     parser.add_argument("--wire", action="store_true", help="50 ms downlink UDP accounting")
-    args = parser.parse_args()
-    if args.baseline and (args.cadence or args.ceilings):
-        parser.error("--baseline only supports --single")
-    arms = CADENCE if args.cadence or args.single else CEILINGS if args.ceilings else ARMS
-    if args.baseline:
-        arms = BASELINE
-    scenarios = SINGLE if args.single else SCENARIOS
+    args, arms, scenarios = comparison_args(parser)
     paths = {k: args.root.resolve() / k for k in set(arms) | {"stock"}}
     hashes = {k: hashlib.sha256(v.read_bytes()).hexdigest() for k,v in paths.items()}
     for name, arm in plan(args.rep, arms, scenarios):
@@ -61,7 +63,7 @@ if __name__ == "__main__":
                     False, single=True, rtt=rtt, loss=loss, seed=seed,
                     bulk=0 if args.single else None, restore=restore,
                     active_only=args.single, wire=args.wire)
-        if args.single or args.cadence or args.baseline:
+        if arms in (CADENCE, BASELINE, REBOUND):
             row.update(restore=restore, clients=1 if args.single else 2)
         print(json.dumps(dict(rep=args.rep, arm=arm, profile=name, rtt=rtt, loss=loss,
                               seed=seed, hashes=hashes, **row)), flush=True)
