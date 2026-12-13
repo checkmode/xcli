@@ -19,13 +19,16 @@ def pct(values, percent):
     return sorted(values)[math.ceil(len(values) * percent / 100) - 1] if values else None
 
 
-def checked_probes(row, count=40, strict_timing=True):
+def checked_probes(row, count=40, strict_timing=True, *, clients=2):
+    require(clients in (1, 2))
     require(sum(row["lost"]) == row["drops"][1] and row["drops"][0] == 0)
     require(len(row["down"]) == len(row["lost"]) == 2)
-    require(all(0 <= x < y for x, y in zip(row["lost"], row["down"])))
-    require(len(row["cpu"]) == 3 and min(row["cpu"]) > 0 and row["peak"] > 0)
+    require(all(0 <= x < y for x, y in zip(row["lost"][:clients], row["down"][:clients])))
+    if clients == 1:
+        require(row["lost"][1] == row["down"][1] == 0)
+    require(len(row["cpu"]) == clients + 1 and min(row["cpu"]) > 0 and row["peak"] > 0)
     require(0 <= row["lag99_ms"] < (5 if strict_timing else math.inf))
-    require(len(row["probes"]) == len(row["missing"]) == 2)
+    require(len(row["probes"]) == len(row["missing"]) == clients)
     for missing, peer in zip(row["missing"], row["probes"]):
         require(all(0 <= n < count and isinstance(peer[n][1], str) for n in missing))
     results = []

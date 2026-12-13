@@ -4581,3 +4581,47 @@ means lower RTT, or client zero if equal. Weak uses 0.5% independent
 loss per direction with seeded admission order. No actual provider or
 public host is contacted. Preserve failed timing runs separately and
 rerun the entire affected rotation, keeping the original timing gates.
+
+### HY2 ACK decision cadence under unequal RTT and solo load
+
+Use the [single-listener guests](#single-hy2-listener-and-unequal-client-rtt).
+Use Go 1.27.5 and fresh output directories. From tests/rewrite build
+the three policies with the same pinned Xray module and compare stock
+client binaries. Place the common stock client in /binlab/stock and
+each candidate in /binlab under its variant name.
+
+```sh
+set -eu
+for arm in ceiling half-step cadence; do
+    python3.13 -B build_hy2_fair.py "$src" "$OUT/$arm" --arch arm64 "--$arm"
+    cmp "$OUT/ceiling/stock" "$OUT/$arm/stock"
+done
+python3.13 -B -m unittest discover -p 'test_hy2_*.py'
+```
+
+Use one of the following commands per guest boot, looping rep over 0,
+1 and 2 for each. Have the guest init print FINISHED only on success.
+Retain all six serial logs. No network interface other than lo is needed.
+
+```sh
+python3 -B /tests/rewrite/hy2_shared.py --cadence /binlab "$rep"
+python3 -B /tests/rewrite/hy2_shared.py --single /binlab "$rep"
+```
+
+On the host verify the logs in rep order.
+
+```sh
+python3.13 -B check_hy2_shared.py --cadence cad[012].log
+python3.13 -B check_hy2_shared.py --single solo[012].log
+```
+
+The dual-client matrix is unchanged. Single mode starts only one
+client, one download and one set of 40 short requests on the same QUIC
+transport. The second synthetic account stays idle. Check that zero
+datagrams were received for it. Single-user RTTs are 100 ms (far),
+100 ms with independent 0.5% random loss each way (far-loss), 160 ms
+(long), and 100 ms without a capacity step (steady). The shared FIFO
+limits are unchanged. For a companion loaded metric compare only the
+first floor(8 * shortest download seconds) requests, capped at 40, in
+each of the nine runs of that scenario. This uses scheduled start times.
+Retain all 40 requests in the full statistics and include any errors.

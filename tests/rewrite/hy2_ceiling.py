@@ -40,3 +40,34 @@ func TestDelayCeiling(t *testing.T) {
 }
 """.replace("NORMAL", "1050000" if flight else "1125000"))
     subprocess.run(["gofmt","-w",path,test],check=True)
+
+
+def cadence(tmp, half):
+    """Shorten the ACK observation window, preserving inactivity and boost budgets."""
+    path = tmp / "brutal.go"
+    body = path.read_text()
+    # Only change the decision boundary. Retain the old interval for the
+    # idle reset and accumulated pacing credit.
+    duration = "base + base/2" if half else "base"
+    body = build.replace(body, "if elapsed < interval {",
+                         f"if elapsed < max(80*time.Millisecond, {duration}) {{")
+    path.write_text(body)
+    test = tmp / "bounded_test.go"
+    test.write_text(test.read_text() + """
+func TestDecisionInterval(t *testing.T) {
+    for _, row := range []struct{base,expected time.Duration}{
+        {20,80}, {40,80}, {100,DEADLINE}, {160,LONG},
+    } {
+        base:=row.base*time.Millisecond
+        d:=boundedControl{rate:5000000}
+        start:=time.Second
+        at:=start+row.expected*time.Millisecond
+        for _,stamp:=range []time.Duration{start,at-time.Nanosecond,at} {
+            d.observe(stamp,base,base+9*time.Millisecond,10000000,
+                []congestion.AckedPacketInfo{{BytesAcked:90000}})
+            if (d.rate<5000000)!=(stamp==at) {t.Fatal(row,stamp,d.rate)}
+        }
+    }
+}
+""".replace("DEADLINE", "150" if half else "100").replace("LONG", "240" if half else "160"))
+    subprocess.run(["gofmt", "-w", path, test], check=True)

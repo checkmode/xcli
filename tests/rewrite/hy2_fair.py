@@ -254,7 +254,7 @@ def combine_listener(srv, ports, mode):
     return [ports[0], ports[0]]
 
 
-def trial(stock, candidate, mode, wait, *, single=False, bulk=None, scheduler=None, restore=4, trace=None,
+def trial(stock, candidate, mode, wait, *, single=False, active_only=False, bulk=None, scheduler=None, restore=4, trace=None,
           payload=PAYLOAD, probe_count=40, rtt=40, loss=0, seed=0):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -266,8 +266,13 @@ def trial(stock, candidate, mode, wait, *, single=False, bulk=None, scheduler=No
         threading.Thread(target=target.serve_forever, daemon=True).start()
         stack.callback(target.shutdown)
         srv, clients, udp, tcp = profiles(root, target.server_address[1])
+        if active_only:
+            if not single or bulk != 0:
+                raise ValueError("single client requires shared listener and first bulk user")
         if single:
             udp = combine_listener(srv, udp, mode)
+        if active_only:
+            clients, tcp = clients[:1], tcp[:1]
         link = Link(stack, udp, scheduler, restore, rtt=rtt, loss=loss, seed=seed)
         selected = [mode == "both" or mode == str(i) for i in range(2)]
         env = {
@@ -308,7 +313,7 @@ def trial(stock, candidate, mode, wait, *, single=False, bulk=None, scheduler=No
             marks = [[], []]
             for i, future in zip(active, results):
                 marks[i] = future.result()
-            pa, pb = [r.result() for r in results[-2:]]
+            replies = [r.result() for r in results[len(active):]]
         cpu = [round(c - base, 3) for (c, _), (base, _) in zip(resources(group), before)]
         if any(p.poll() is not None for p in [core, *workers]):
             raise RuntimeError("process exited")
@@ -324,7 +329,7 @@ def trial(stock, candidate, mode, wait, *, single=False, bulk=None, scheduler=No
             trace(log.read_text(), link.origin)
         link.close()
         missing = [
-            [n for n in range(probe_count) if bytes([i, n]) + bytes(14) not in target.replied] for i in range(2)
+            [n for n in range(probe_count) if bytes([i, n]) + bytes(14) not in target.replied] for i in range(len(tcp))
         ]
         return dict(
             **({"admitted": link.admitted, "injected": link.injected} if loss else {}),
@@ -338,7 +343,7 @@ def trial(stock, candidate, mode, wait, *, single=False, bulk=None, scheduler=No
             down=link.down,
             lost=link.lost,
             marks=marks,
-            probes=[pa, pb],
+            probes=replies,
             drops=link.drops,
             lag99_ms=round(statistics.quantiles(link.lag, n=100)[98] * 1000, 3),
         )

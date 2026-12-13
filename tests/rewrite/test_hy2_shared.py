@@ -36,3 +36,15 @@ class SharedTests(TestCase):
     def test_missing(self):
         with self.assertRaises(ValueError):
             load("FINISHED", 0)
+
+    def test_single_uses_only_one_active_peer(self):
+        from check_hy2_shared import single_metrics
+        from test_hy2_fair import fixture
+        r = fixture(0, False)
+        r.update(cpu=[1, 2], down=[3000, 0], lost=[3, 0], missing=[[]],
+                 marks=[r["marks"][0], []], probes=r["probes"][:1])
+        self.assertEqual(single_metrics(r)["rate"], 12 * 2**20 / 1e6)
+        for key, value in [("down", [3000, 1]), ("marks", [r["marks"][0], [1]]),
+                           ("probes", [r["probes"][0][:-1]]), ("cpu", [1, 2, 3])]:
+            with self.assertRaises(ValueError):
+                single_metrics(dict(r, **{key: value}))
