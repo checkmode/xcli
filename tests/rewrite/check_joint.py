@@ -6,6 +6,7 @@ from pathlib import Path
 from check_native import latency, resources
 from check_rto import check
 
+CADENCE = ("rhythm", "silent", "broken")
 ORDER = "base ingress both exit exit both ingress base ingress exit base both".split()
 BOUNDARY = "both eager eager both both eager".split()
 FEEDBACK = "both eager observed eager observed both observed both eager".split()
@@ -16,6 +17,9 @@ READY = 120_000_000
 
 
 def trial(row, mode, arm, digest):
+    if mode in CADENCE:
+        from demand_schedule import cadence_offsets
+        offsets = cadence_offsets(mode)
     long_run = mode == "long"
     repair = mode in RECOVERY["repair"]
     count = 7200 if long_run else (48 if mode in ("cut", "peer") or repair else 20)
@@ -24,8 +28,8 @@ def trial(row, mode, arm, digest):
     spacing = 400_000_000 if mode in ("sparse", "quiet") else 250_000_000
     if mode == "peer":
         spacing = 255_000_000
-    lead = arm in ("ingress", "both", "eager", "observed", "cut", "recovery", "join")
-    warm = arm in ("exit", "both", "eager", "observed", "cut", "recovery", "join")
+    lead = arm in ("ingress", "both", "eager", "observed", "cut", "recovery", "join", "cadence")
+    warm = arm in ("exit", "both", "eager", "observed", "cut", "recovery", "join", "cadence")
     check(row["joint"] == mode and row["lead"] == ("120" if lead else "none")
           and row["ready_ns"] == READY and row["exit"] == "socks"
           and row["layer"] == "hysteria" and row["rate"] == 60 and row["loss"] == "0%"
@@ -39,7 +43,7 @@ def trial(row, mode, arm, digest):
     else:
         check(probe == [], "unexpected probe")
     out = row["outbound"]
-    group = arm if arm in ("eager", "observed", "recovery", "join") else ("adaptive" if warm else None)
+    group = arm if arm in ("eager", "observed", "recovery", "join", "cadence") else ("adaptive" if warm else None)
     if arm == "cut":
         group = "observed"
     reserve = "cut" if arm == "cut" or repair else ("warm" if warm else "stock")
@@ -65,12 +69,14 @@ def trial(row, mode, arm, digest):
     check(len(samples) == count and len(accepts) == count+counts.get("stale", 0)
           and all(type(t) is int for t in accepts) and accepts == sorted(accepts), "bad exit count")
     duration, scheduled, handlers = [], [], []
-    prepared = 0
+    hit_ids = []
     for i, sample in enumerate(samples):
         times = sample["offsets_ns"]
         check(len(times) == 7 and all(type(t) is int for t in times), "missing timestamp")
         due, start, opened, handler, reply, payload, end = times
         expected = (i//width)*width*spacing
+        if mode in CADENCE:
+            expected = offsets[i]*1_000_000
         if mode == "late" and i >= 40:
             expected += 20_000_000
         if mode == "resume":
@@ -80,12 +86,20 @@ def trial(row, mode, arm, digest):
               and end < due+width*spacing and 0 < handler < reply,
               "invalid exchange")
         # A reserved socket can enter the handler before this request exists.
-        if handler < opened:
-            check(warm and i >= width, "impossible early handler")
-            prepared += 1
+        # At 40 + 40 ms RTT, a fresh dial enters the handler about 80 ms
+        # after local open. Joining at +65 ms leaves roughly 15 ms instead.
+        hit = handler < opened
+        if mode in CADENCE:
+            delta = handler-opened
+            check(delta < 30_000_000 or delta >= 70_000_000, "ambiguous exit timing")
+            hit = delta < 30_000_000
+        if hit:
+            check(warm and due > 0, "impossible early handler")
+            hit_ids.append(i+1)
         handlers.append(handler+READY)
         duration.append(round((end-start)/1e6, 6))
         scheduled.append(round((end-due+(READY if i < width else 0))/1e6, 6))
+    prepared = len(hit_ids)
     check(prepared == counts.get("hit", 0), "handler times disagree with reserve")
     check(accepts[0] >= READY+min(s["offsets_ns"][2] for s in samples[:width])
           and all(a <= h for a, h in zip(accepts, sorted(handlers))), "premature exit or missing accept")
@@ -93,6 +107,15 @@ def trial(row, mode, arm, digest):
     check(len(row["resources"]) == snapshots, "missing resource data")
     usage = resources(row["resources"]+[row["drained"]], snapshots, interval=1, names=("client", "core"))
     extra = {}
+    if mode in CADENCE:
+        extra.update(request_ms=duration, stale=counts["stale"],
+                     hit_ids=hit_ids)
+        if mode == "broken":
+            closes = row["peer_closes_ns"]
+            check(len(closes) == int(arm == "cadence") <= counts["stale"]
+                  and all(type(t) is int and 3_440_000_000 <= t < samples[9]["offsets_ns"][1]
+                          for t in closes) and 10 not in extra["hit_ids"], "invalid idle closure")
+            extra["peer_closes"] = len(closes)
     if repair or mode in RECOVERY["spacing"] or mode == "peer":
         extra["bursts"] = [dict(ms=latency(duration[i:i+4]),
                                 slow=sum(t > 200 for t in duration[i:i+4]),
@@ -139,9 +162,11 @@ def compare(rows, mode, digest):
         order = ("both", "observed")
     if mode == "feedback":
         order = FEEDBACK * len(PROFILES)
+    if mode in CADENCE:
+        order = "join cadence cadence join join cadence".split()
     if mode in RECOVERY:
         order = RECOVERY_ORDER * len(RECOVERY[mode])
-    check(mode in ("pairs", "quads", "boundary", "feedback", "long", "cut", "repair", "spacing", "peer") and len(rows) == len(order)
+    check(mode in CADENCE + ("pairs", "quads", "boundary", "feedback", "long", "cut", "repair", "spacing", "peer") and len(rows) == len(order)
           and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "incomplete comparison")
     if mode in RECOVERY:
         return {key: [trial(row, key, arm, digest)
@@ -156,7 +181,7 @@ def compare(rows, mode, digest):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("join-spacing", "join-peer", "pairs", "quads", "boundary", "feedback", "long", "cut", "repair", "spacing", "peer"))
+    parser.add_argument("mode", choices=CADENCE + ("join-spacing", "join-peer", "pairs", "quads", "boundary", "feedback", "long", "cut", "repair", "spacing", "peer"))
     parser.add_argument("digest")
     parser.add_argument("files", nargs="+", type=Path)
     args = parser.parse_args()

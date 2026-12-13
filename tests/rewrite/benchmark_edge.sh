@@ -304,6 +304,13 @@ case "${1:-baseline}" in
         for width in 1 4 4 1 1 4; do
             run_case "$width" hysteria 0 "$loss" 0
         done ;;
+    dial-hy2-joint-rhythm|dial-hy2-joint-silent|dial-hy2-joint-broken)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        first_wave=1 exit_edge=1 exit_delay=20 access_delay=20 rollover=4 plain_path=1
+        joint=${1##*-} lead=120 meter=mapped reserve=warm
+        for group in join cadence cadence join join cadence; do
+            run_case 4 hysteria 0 0% 0
+        done ;;
     dial-hy2-joint-join-spacing|dial-hy2-joint-join-peer)
         test -n "${BENCH_TRIAL_SERVER:-}"
         first_wave=1 exit_edge=1 exit_delay=20 access_delay=20 rollover=4 plain_path=1

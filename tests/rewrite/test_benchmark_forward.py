@@ -275,6 +275,7 @@ class EdgeModes(unittest.TestCase):
                 "double-loss", "double-healthy", "double-weak", "double-backup",
                 "jitter-loss", "jitter-healthy", "jitter-weak", "jitter-backup",
                 "dial-hy2-joint-long-adaptive", "dial-hy2-joint-long-observed",
+                "dial-hy2-joint-rhythm", "dial-hy2-joint-silent", "dial-hy2-joint-broken",
                 "dial-hy2-joint-join-spacing", "dial-hy2-joint-join-peer",
                 "dial-hy2-joint-repair", "dial-hy2-joint-spacing", "dial-hy2-joint-peer",
                 "dial-hy2-joint-cut", "dial-hy2-joint-pairs", "dial-hy2-joint-quads",
@@ -468,6 +469,11 @@ class EdgeModes(unittest.TestCase):
                     self.assertTrue(all(r["FLOW"] == "0" for r in rows))
                     if mode.startswith("dial-hy2-joint-"):
                         variant = mode.split("-")[-1]
+                        if variant in ("rhythm", "silent", "broken"):
+                            self.assertEqual([r["GROUP"] for r in rows], "join cadence cadence join join cadence".split())
+                            self.assertTrue(all(r["JOINT"] == variant and r["LEAD"] == "120" and
+                                                r["METER"] == "mapped" and r["RESERVE"] == "warm" for r in rows))
+                            continue
                         if variant in ("repair", "spacing", "peer"):
                             shapes = {"repair": ["failure", "late"], "spacing": ["quiet", "regular", "resume"],
                                       "peer": ["peer"]}[variant]

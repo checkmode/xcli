@@ -56,3 +56,16 @@ def group_schedule(seed):
         cursor = round(max(cursor, offsets[-1]+1.65), 6)
         phases.append((name, cursor, offsets))
     return phases
+
+
+def cadence_offsets(mode):
+    """Absolute deadlines in ms. The 180 ms sample seeds history after initial setup."""
+    start = (0, 0, 0, 0, 1500, 1565, 1690, 1820)
+    if mode == "silent":
+        return start + (3320, 4820, 6320, 7820, 9320, 9385, 9510, 9640, 11140, 12640, 14140, 15640)
+    if mode == "broken":
+        return (0, 0, 0, 180) + start[4:] + (3320, 3580, 3705, 3835, 5335, 5400, 5525, 5655, 7155, 7220, 7345, 7475)
+    if mode == "rhythm":
+        # Gaps 1650, 1400 and 1900 ms. Last gap exceeds the tolerance.
+        return start + (3470, 3535, 3660, 3790, 5190, 5255, 5380, 5510, 7410, 7475, 7600, 7730)
+    raise ValueError("unknown cadence schedule")

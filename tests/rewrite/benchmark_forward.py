@@ -216,9 +216,12 @@ PROBE_US = int(os.getenv("BENCH_PROBE_US", "62500"))
 ARRIVAL = FACTOR == 6 and CONTROL == "bounded" and GROUP in ("recovery", "join")
 if PROBE_US != 62500 and not (ARRIVAL and PROBE_US in (30000, 95000)):
     raise ValueError("unsupported first probe offset")
-if GROUP == "cadence" and not (FACTOR == 7 and CONTROL == "bounded" and RESERVE == "warm"):
+CADENCE_TEST = os.getenv("BENCH_JOINT") in ("rhythm", "silent", "broken")
+if CADENCE_TEST and (FACTOR or RESERVE != "warm" or GROUP not in ("join", "cadence")):
+    raise ValueError("invalid cadence comparison")
+if GROUP == "cadence" and not CADENCE_TEST and not (FACTOR == 7 and CONTROL == "bounded" and RESERVE == "warm"):
     raise ValueError("invalid burst prediction trial")
-if GROUP == "join" and not (RESERVE == "warm" and (
+if GROUP == "join" and not CADENCE_TEST and not (RESERVE == "warm" and (
         (FACTOR in (6, 7) and CONTROL == "bounded") or
         (FACTOR == 0 and os.getenv("BENCH_JOINT") in ("quiet", "regular", "resume", "peer")))):
     raise ValueError("invalid pending setup trial")
@@ -359,7 +362,7 @@ if GROUP == "recovery" and not (REPAIR or CHAIN or FACTOR):
 if REPAIR and (GROUP not in ("observed", "recovery", "join")
                or RESERVE != ("cut" if JOINT in ("failure", "late") else "warm")):
     raise ValueError("wrong fault or spacing comparison")
-FEEDBACK = REPAIR or JOINT in ("periodic", "sparse", "double", "long", "cut")
+FEEDBACK = CADENCE_TEST or REPAIR or JOINT in ("periodic", "sparse", "double", "long", "cut")
 if JOINT == "cut" and GROUP != "observed":
     raise ValueError("fault control requires observed admission")
 if JOINT == "long" and (SOAK != 1800 or GROUP not in ("adaptive", "observed")):
@@ -372,7 +375,8 @@ if JOINT != "off" and (
     or (RESERVE, GROUP, METER) not in (
         ("stock", "off", "stock"), ("warm", "adaptive", "mapped"), ("warm", "eager", "mapped"),
         ("warm", "observed", "mapped"), ("cut", "observed", "mapped"),
-        ("warm", "recovery", "mapped"), ("cut", "recovery", "mapped"), ("warm", "join", "mapped"))
+        ("warm", "recovery", "mapped"), ("cut", "recovery", "mapped"), ("warm", "join", "mapped"),
+        ("warm", "cadence", "mapped"))
     or (GROUP == "eager" and JOINT != "boundary" and not FEEDBACK)
     or (RESERVE == "cut" and JOINT != "cut" and not REPAIR)
     or ((JOINT == "boundary" or FEEDBACK) and (RESERVE == "stock" or os.getenv("BENCH_LEAD") != "120"))
@@ -471,10 +475,11 @@ class Target(socketserver.BaseRequestHandler):
                 method_at = time.monotonic()
             s.sendall(bytes([5, method]))
             if PROFILE:
-                if JOINT == "peer" and 2 <= (accepted-self.server.origin)/1e9 < 8:
+                if ((JOINT == "peer" and 2 <= (accepted-self.server.origin)/1e9 < 8)
+                        or (JOINT == "broken" and 3.32 <= (accepted-self.server.origin)/1e9 < 3.52)):
                     # Only close idle method-selected sockets. Ordinary dials
                     # send credentials on the next round trip.
-                    s.settimeout(0.25)
+                    s.settimeout(0.12 if JOINT == "broken" else 0.25)
                     try:
                         s.recv(1, socket.MSG_PEEK)
                     except socket.timeout:
@@ -1108,19 +1113,27 @@ def measure_first_wave(connect, target, processes):
             origin = time.monotonic_ns()
         width = 2 if JOINT in ("pairs", "double") else 4
         spacing = 400_000_000 if JOINT in ("sparse", "quiet") else 250_000_000
-        if JOINT == "peer":
+        if JOINT in ("peer", "broken"):
             spacing = 255_000_000
             target.origin = origin
             target.peer_closes = []
         count = SOAK*4 if SOAK else (48 if JOINT in ("cut", "failure", "late", "peer") else 20)
+        if CADENCE_TEST:
+            from demand_schedule import cadence_offsets
+            offsets = cadence_offsets(JOINT)
         for index in range(0, count, width):
-            due = origin + index * spacing
+            due = origin + (offsets[index]*1_000_000 if CADENCE_TEST else index * spacing)
             if JOINT == "late" and index >= 40:
                 due += 20_000_000
             elif JOINT == "resume":
                 due = origin + (0, 1600, 3200, 4220, 5240)[index//4]*1_000_000
             time.sleep(max(0, (due-time.monotonic_ns())/1e9))
-            tasks = [pool.submit(echo, index+i, due) for i in range(1, width+1)]
+            tasks = []
+            for i in range(index, index+width):
+                if CADENCE_TEST:
+                    due = origin + offsets[i]*1_000_000
+                    time.sleep(max(0, (due-time.monotonic_ns())/1e9))
+                tasks.append(pool.submit(echo, i+1, due))
             samples.extend(task.result() for task in tasks)
             if JOINT == "long":
                 payload = (index+10000).to_bytes(8, "big")
@@ -1136,7 +1149,7 @@ def measure_first_wave(connect, target, processes):
             extra.update(heartbeat_ms=beats, elapsed_ns=time.monotonic_ns()-origin)
         if JOINT != "off":
             time.sleep(1.3)
-            if JOINT == "peer":
+            if JOINT in ("peer", "broken"):
                 extra.update(peer_closes_ns=sorted(target.peer_closes))
             extra.update(joint=JOINT, outbound=reserve_metrics(None, start_cpu),
                          drained=counters(processes))

@@ -122,3 +122,25 @@ class Joint(unittest.TestCase):
         row["outbound"]["stats"].update(hit=2, miss=18, prepared=3)
         with self.assertRaises(ValueError):
             trial(row, "periodic", "observed", DIGEST)
+
+    def test_join_during_setup_and_verified_closure(self):
+        from demand_schedule import cadence_offsets
+        row = prepared()
+        row.update(joint="broken", peer_closes_ns=[3_520_000_000])
+        row["outbound"]["group"] = "cadence"
+        accepts = []
+        for i, ms in enumerate(cadence_offsets("broken")):
+            delay = 16 if i == 5 else 81
+            points = [ms, ms+1, ms+2, ms+2+delay, ms+82+delay, ms+122+delay, ms+162+delay]
+            row["samples"][i]["offsets_ns"] = [x*10**6 for x in points]
+            accepts.append(READY+(points[3]-1)*10**6)
+        row["exit_accept_ns"] = sorted(accepts+[READY+3_400_000_000])
+        self.assertEqual(trial(row, "broken", "cadence", DIGEST)["hit_ids"], [6])
+        for closures in ([], [3_600_000_000], [3_000_000_000]):
+            row["peer_closes_ns"] = closures
+            with self.assertRaises(ValueError):
+                trial(row, "broken", "cadence", DIGEST)
+        row["peer_closes_ns"] = [3_520_000_000]
+        row["samples"][5]["offsets_ns"][3] += 25_000_000
+        with self.assertRaises(ValueError):
+            trial(row, "broken", "cadence", DIGEST)
