@@ -3888,3 +3888,23 @@ maximum receiver gap in ms, elapsed ms from local sendall completion
 for that block to the receiver mark, and whether the window passes the
 timing checks. This elapsed time includes intervening queues. The
 threshold is 100 ms on the longest gap within each 12 MiB upload.
+
+### Shared recovery gate
+
+Use the same clean Xray source, Reserve and limited builds as above.
+Run trials in offline Linux ARM64 environments. Each server process
+models just one shared bottleneck. Never group unrelated paths this way.
+
+```sh
+set -eu
+python3 -B tests/rewrite/build_hy2_fair.py "$src" gate --arch arm64 --gate
+cmp reserve/stock gate/stock
+for i in 0 1 2
+do
+  python3 -B tests/rewrite/hy2_threeway.py --gate gate/candidate gate/stock reserve/candidate limited/candidate "$i" step far loss near > "gate3-$i.jsonl"
+done
+cat gate3-0.jsonl gate3-1.jsonl gate3-2.jsonl > gate3.jsonl
+python3 -B tests/rewrite/check_hy2_threeway.py --gate gate3.jsonl
+```
+
+See [the gate results](forwarding-hy2-gate-20261214.md) for the decision.

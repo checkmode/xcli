@@ -2,7 +2,7 @@ import random
 import unittest
 
 from check_hy2_threeway import matched, validate
-from hy2_threeway import ARMS, LIMITED, PROFILES, RAMP, order
+from hy2_threeway import ARMS, GATE, LIMITED, PROFILES, RAMP, order
 from test_hy2_fair import fixture
 
 
@@ -23,7 +23,9 @@ def sample(arms=ARMS):
                         row["injected"].append(sum(rng.random() < loss for _ in range(n)))
                 if arms in (RAMP, LIMITED):
                     row["sustained_steps"] = int(arm == "sustained")
-                if arms == LIMITED:
+                if arms == GATE:
+                    row["gate_steps"] = row["refused"] = int(arm == "gate")
+                if arms in (LIMITED, GATE):
                     row["hashes"]["stock"] = "3" * 64
                     row["limited_steps"] = int(arm == "limited")
                 rows.append(row)
@@ -31,6 +33,14 @@ def sample(arms=ARMS):
 
 
 class Check(unittest.TestCase):
+    def test_gate_counters(self):
+        rows = sample(GATE)
+        result = validate(rows, GATE)
+        self.assertEqual(result["far", "gate"][0]["refused"], 1)
+        for field, value in (("refused", 1), ("gate_steps", 1), ("refused", False)):
+            with self.assertRaises(ValueError):
+                validate([dict(rows[0], **{field: value}), *rows[1:]], GATE)
+
     def test_limited(self):
         rows = sample(LIMITED)
         self.assertEqual(validate(rows, LIMITED)["step", "limited"][0]["steps"], 1)

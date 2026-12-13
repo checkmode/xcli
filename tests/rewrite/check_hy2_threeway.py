@@ -6,7 +6,7 @@ import argparse
 from pathlib import Path
 
 from check_hy2_fair import measure, pct, require
-from hy2_threeway import ARMS, LIMITED, PROFILES, RAMP, order
+from hy2_threeway import ARMS, GATE, PROFILES, add_modes, order, policies
 
 
 def validate(rows, arms=ARMS, *, strict_timing=True):
@@ -34,14 +34,15 @@ def validate(rows, arms=ARMS, *, strict_timing=True):
         else:
             require("injected" not in row and "admitted" not in row)
         m = measure(row, strict_timing=strict_timing)
-        if arms in (RAMP, LIMITED):
-            n = row.get("sustained_steps")
-            require(type(n) is int and n >= 0 and (n == 0 or arm == "sustained"))
-            m["steps"] = n
-            if arms == LIMITED:
-                limited = row.get("limited_steps")
-                require(type(limited) is int and limited >= 0 and (limited == 0 or arm == "limited"))
-                m["steps"] += limited
+        for name in ("sustained", "limited", "gate"):
+            if name in arms:
+                n = row.get(name + "_steps")
+                require(type(n) is int and n >= 0 and (n == 0 or arm == name))
+                m["steps"] = m.get("steps", 0) + n
+        if arms == GATE:
+            n = row.get("refused")
+            require(type(n) is int and n >= 0 and (n == 0 or arm == "gate"))
+            m["refused"] = n
         key = tuple(sorted(map(tuple, row["marks"])))
         require(key not in seen)
         seen.add(key)
@@ -72,9 +73,10 @@ def matched(rows, replacements, arms=ARMS):
 
 
 def report(groups):
-    ramp = ("step", "sustained") in groups
+    gate = ("step", "gate") in groups
+    ramp = gate or ("step", "sustained") in groups
     print("profile arm ok p50 p95 p99 Mbps maxGapS minShare minJain drops cpuSec peakMiB perRunP95"
-          + (" steps slowestPeerP99 worstTrialUser0Share" if ramp else ""))
+          + (" steps slowestPeerP99 worstTrialUser0Share" if ramp else "") + (" refused" if gate else ""))
     for (profile, arm), runs in groups.items():
         probes = [[v for r in m["results"] for v in r["ok"]] for m in runs]
         times = sum(probes, [])
@@ -88,18 +90,18 @@ def report(groups):
             vals.append(max((pct(r["ok"], 99) for m in runs for r in m["results"] if r["ok"]), default=None))
             worst = min(runs, key=lambda m: min(m["share"], 1 - m["share"]))
             vals.append(worst["share"])
+        if gate:
+            vals.append(sum(m["refused"] for m in runs))
         print(profile, arm, len(times), *("NA" if v is None else round(v, 3) for v in vals))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--limited", action="store_true")
-    mode.add_argument("--ramp", action="store_true")
+    add_modes(parser)
     parser.add_argument("data", nargs="+", type=Path)
     args = parser.parse_args()
     rows, *retries = [list(map(json.loads, f.read_text().splitlines())) for f in args.data]
-    arms = LIMITED if args.limited else RAMP if args.ramp else ARMS
+    arms = policies(args)
     if retries:
         print("original", sorted(bad_groups(rows)))
         report(validate(rows, arms, strict_timing=False))
