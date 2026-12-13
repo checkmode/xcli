@@ -1993,3 +1993,5 @@ The first probe follows the sentinel and bulk open. Compare paired
 latencies and actual exit counts within each mode. No arrival offset
 is passed to the server controller. An idle echo validates the total
 access plus exit delay in each phase.
+
+See [Cadence under irregular demand](forwarding-irregular-20261213.md) for the paired idle, missed follow-up and peer-close procedures.
