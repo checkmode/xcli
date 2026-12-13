@@ -12,6 +12,10 @@ def main():
             or os.getenv("BENCH_FLOW_CAP") != "100"
             or os.getenv("BENCH_CONTROL") not in ("stock", "adaptive", "flight", "rapid", "credit", "carry", "balance", "catchup", "pulse", "ledger", "bounded")):
         raise RuntimeError("private pacing fixture required")
+    delay = int(os.environ["BENCH_ACCESS_DELAY"])
+    if delay != 20 and not (delay in (10, 30) and os.getenv("BENCH_FACTOR") == "6"
+                            and os.getenv("BENCH_STEP") == "1" and os.getenv("BENCH_WAVE") == "1"):
+        raise ValueError("unexpected capped access delay")
     loss = os.environ["BENCH_LOSS"]
     if loss not in ("0%", "0.25%"):
         raise ValueError("unknown loss")
@@ -40,7 +44,7 @@ def main():
                     time.sleep(max(0, offset-(time.monotonic_ns()-origin)/1e9))
                     start = time.monotonic_ns()-origin
                     subprocess.run(["tc", "qdisc", "change", "dev", "lo", "parent", "1:4",
-                                    "handle", "40:", "netem", "limit", "320", "delay", "20ms",
+                                    "handle", "40:", "netem", "limit", "320", "delay", f"{delay}ms",
                                     "loss", loss, "rate", f"{rate}mbit"], check=True)
                     changes.append([rate, start, time.monotonic_ns()-origin])
             row = json.loads(child.stdout.readline())
@@ -48,6 +52,8 @@ def main():
                 first = origin
             if count > 1:
                 row.update(window=index, offset_ns=origin-first)
+            if os.getenv("BENCH_FACTOR") == "6":
+                row["access_rtt_ms"] = 2*delay
             row["changes"] = changes
             print(json.dumps(row), flush=True)
         if child.stdout.read() or child.wait():

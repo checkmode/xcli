@@ -47,6 +47,27 @@ class Ledger(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare(rows, bad, "a"*64)
 
+    def test_access_rtt(self):
+        for delay in (20, 60):
+            rows = samples()
+            for row in rows:
+                row["control"] = {"stock": "rapid", "rapid": "ledger", "ledger": "bounded"}[row["control"]]
+                row["access_rtt_ms"] = delay
+                for event in row["events"]:
+                    event["beats"] = [[a, a+(delay+41)*10**6] for a, _ in event["beats"]]
+            mode = f"bounded-rtt{delay}"
+            compare(rows, mode, "a"*64)
+            with self.assertRaises(ValueError):
+                compare(rows, "bounded-step", "a"*64)
+            rows[-1]["access_rtt_ms"] = 40
+            with self.assertRaises(ValueError):
+                compare(rows, mode, "a"*64)
+            rows[-1]["access_rtt_ms"] = delay
+            event = rows[-1]["events"][-1]
+            event["beats"] = [[a, a+80*10**6] for a, _ in event["beats"]]
+            with self.assertRaises(ValueError):
+                compare(rows, mode, "a"*64)
+
     def test_invalid_trace(self):
         for arm, column, value in ((0, 0, 0), (0, 1, 0), (1, 2, 100), (1, 3, NOMINAL+1),
                                    (2, 3, NOMINAL*5//4+1), (2, 4, 0), (2, 5, 10**9+1), (0, 5, 1)):

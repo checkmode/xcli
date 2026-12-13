@@ -10,7 +10,8 @@ from check_flow import LONG_VOLUME, check, latency, summarize
 PROFILES = ("step", "weak", "narrow", "fixed", "steady")
 ARMS = ("stock", "rapid", "ledger")
 SUSTAIN = tuple("sustain-"+a for a in (*ARMS, "bounded"))
-BOUNDED = tuple("bounded-"+p for p in PROFILES if p != "fixed")
+RTTS = {"bounded-rtt20": 20, "bounded-rtt60": 60}
+BOUNDED = tuple("bounded-"+p for p in PROFILES if p != "fixed") + tuple(RTTS)
 
 
 def rotations(arms):
@@ -46,6 +47,8 @@ def compare(rows, profile, digest):
     bounded = profile in BOUNDED
     arms_order = ("rapid", "ledger", "bounded") if bounded else ARMS
     case = profile.removeprefix("bounded-") if bounded else profile
+    if profile in RTTS:
+        case = "step"
     check(case in PROFILES and len(rows) == 9, "expected three triplets")
     check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad digest")
     runs, contrasts = [], []
@@ -54,6 +57,12 @@ def compare(rows, profile, digest):
         for i, arm in enumerate(order):
             row = rows[3*block+i]
             result = measure_arm(row, case, 6, arm+"-warm", digest)
+            check(row.get("access_rtt_ms", 40) == RTTS.get(profile, 40), "wrong access delay")
+            if profile in RTTS:
+                expected = RTTS[profile]+row["exit_rtt_ms"]
+                for op in "du":
+                    check(expected-2 <= result[op]["idle_ms"]["p50"] <= expected+10,
+                          "idle echo does not confirm simulated path delay")
             result.update(sender=telemetry(row, case), arm=arm)
             runs.append(result)
             group[arm] = result

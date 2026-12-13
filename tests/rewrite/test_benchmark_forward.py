@@ -279,7 +279,7 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-joint-cut", "dial-hy2-joint-pairs", "dial-hy2-joint-quads",
                 "dial-hy2-joint-boundary", "dial-hy2-joint-feedback",
                 "dial-hy2-fixed", "dial-hy2-fixed-weak",
-                *(f"dial-hy2-bounded-{case}" for case in ("step", "weak", "narrow", "steady")),
+                *(f"dial-hy2-bounded-{case}" for case in ("step", "weak", "narrow", "steady", "rtt20", "rtt60")),
                 *(f"dial-hy2-ledger-{case}" for case in ("step", "steady", "weak", "fixed", "narrow")),
                 *(f"dial-hy2-sustain-{arm}" for arm in ("stock", "rapid", "ledger", "bounded")),
                 "dial-hy2-rebound",
@@ -333,6 +333,8 @@ class EdgeModes(unittest.TestCase):
                         orders = rotations(("rapid", "ledger", "bounded")) if "bounded" in mode else ORDERS
                         self.assertEqual([r["CONTROL"] for r in rows], [a for order in orders for a in order])
                         for r in rows:
+                            delay = {"rtt20": "10", "rtt60": "30"}.get(mode.split("-")[-1], "20")
+                            self.assertEqual(r["ACCESS_DELAY"], delay)
                             self.assertEqual((r["FACTOR"], r["RESERVE"], r["GROUP"]), ("6", "warm", "recovery"))
                             self.assertEqual(r["STEP"], "0" if mode.endswith("steady") else "1")
                             self.assertEqual(r["LOSS"], "0.25%" if mode.endswith("weak") else "0%")

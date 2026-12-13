@@ -1889,3 +1889,25 @@ Rapid as its middle arm. Verify 45 consecutive windows, the persistent
 sentinel, cumulative exit counts and all four transition positions.
 Compare each arm's first and last five window peaks and final FD
 counts as well as pooled latency and per-transfer median goodput.
+
+### Access delay sensitivity
+
+Keep the 3d0d55d binary, 40 ms exit RTT, 320 packet queue limit and
+step schedule fixed. The alternate access profiles set **both**
+directions at setup and preserve that one-way delay on every rate
+change. The verifier also checks idle echo medians against the sum
+of both simulated RTTs in both directions of the bulk workload.
+
+```sh
+set -e
+sha=$(shasum -a 256 "$OUT/paired" | cut -d ' ' -f1)
+for rtt in 20 60; do
+    mode=bounded-rtt$rtt
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-$mode" --trial-server "$OUT/paired" > "$OUT/$mode.jsonl"
+    python3 check_ledger.py "$mode" "$OUT/$mode.jsonl" "$sha" > "$OUT/$mode.json"
+done
+```
+
+Use paired results within each profile. Absolute first-byte times
+include the access delay itself. The 245 ms diagnostic threshold
+from the 40 ms study is not an acceptance threshold at other RTTs.

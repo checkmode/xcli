@@ -104,8 +104,9 @@ run_case() {
                 if [ "$BENCH_FLOW_CAP" = 100 ]; then bands=4 down=4; fi
                 tc qdisc add dev lo root handle 1: prio bands "$bands" priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
                 if [ "$BENCH_FLOW_CAP" = 100 ]; then
+                    case "$BENCH_FACTOR/$BENCH_ACCESS_DELAY" in 6/10|6/30|*/20) ;; *) exit 2 ;; esac
                     for band in 2 4; do
-                        tc qdisc add dev lo parent 1:$band handle ${band}0: netem limit 320 delay 20ms loss "$BENCH_LOSS" rate 100mbit
+                        tc qdisc add dev lo parent 1:$band handle ${band}0: netem limit 320 delay "${BENCH_ACCESS_DELAY}ms" loss "$BENCH_LOSS" rate 100mbit
                     done
                 elif [ "$BENCH_RTO" = mixed ] || [ "$BENCH_RTO" = paired ]; then
                     for band in 2 4; do
@@ -143,7 +144,7 @@ case "${1:-baseline}" in
         plain_path=1 rollover=4 factor=7 windows=45 compensation=1
         control=${1##*-} reserve=warm group=recovery meter=mapped
         run_case 1 hysteria 0 0% 0 ;;
-    dial-hy2-bounded-step|dial-hy2-bounded-weak|dial-hy2-bounded-narrow|dial-hy2-bounded-steady|\
+    dial-hy2-bounded-rtt20|dial-hy2-bounded-rtt60|dial-hy2-bounded-step|dial-hy2-bounded-weak|dial-hy2-bounded-narrow|dial-hy2-bounded-steady|\
     dial-hy2-ledger-step|dial-hy2-ledger-weak|dial-hy2-ledger-steady|dial-hy2-ledger-narrow|dial-hy2-ledger-fixed)
         test -n "${BENCH_TRIAL_SERVER:-}"
         flow=3 flow_cap=100 exit_edge=1 exit_delay=20 step=1 wave=1 loss=0%
@@ -153,6 +154,8 @@ case "${1:-baseline}" in
             *-steady) step=0 ;;
             *-narrow) restore=65 ;;
             *-fixed) compensation=0 ;;
+            *-rtt20) access_delay=10 ;;
+            *-rtt60) access_delay=30 ;;
         esac
         case "$1" in
             dial-hy2-bounded-*) a=rapid b=ledger c=bounded ;;
