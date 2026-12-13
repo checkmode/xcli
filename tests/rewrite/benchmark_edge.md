@@ -3610,3 +3610,10 @@ to the checker. Keep the originals. Steps count probe launches and
 commits count additional growth decisions across both listeners.
 The diagnostic prints are local to the experimental overlay. Neither
 build changes the shipped sender or any existing deployment.
+
+For the third series substitute `--backoff` for `--tail` in a fresh
+output directory and verify both TestTailSample and TestProbeBackoff.
+This variant keeps the second sampling method. An unconfirmed attempt
+postpones the next eligible probe by 4, 8 or 16 controller intervals
+after evaluation, capped at 16. Confirmation returns the cooldown to
+two intervals after evaluation. An idle reset forgets the failure count.

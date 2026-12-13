@@ -5,7 +5,7 @@ import subprocess
 import build
 
 
-def patch(tmp, tail=False):
+def patch(tmp, tail=False, backoff=False):
     path = tmp / "brutal.go"
     s = build.replace(path.read_text(), "type boundedControl struct {", """type boundedControl struct {
     probing, low bool
@@ -46,6 +46,16 @@ def patch(tmp, tail=False):
         s = build.replace(s, "min(extra, delivered-d.rate)", "min(extra, evidence-d.rate)")
         s = build.replace(s, "d.probing, d.until, d.retry =", """d.cut, d.prefix = 0, 0
         d.probing, d.until, d.retry =""")
+    if backoff:
+        s = build.replace(s, "probing, low bool", """probing, low bool
+        failures uint""")
+        s = build.replace(s, "wasLow, tested := d.low, d.probing", """wasLow, tested := d.low, d.probing
+        if tested {
+            d.failures = min(3, d.failures+1)
+            d.retry = now + (2*interval << d.failures)
+        }""")
+        s = build.replace(s, "step += min(extra, evidence-d.rate)", """d.failures, d.retry = 0, now+2*interval
+        step += min(extra, evidence-d.rate)""")
     path.write_text(s)
     tests = tmp / "bounded_test.go"
     tests.write_text(tests.read_text() + """
@@ -90,6 +100,24 @@ func TestTailSample(t *testing.T) {
         }
         if (d.rate>2125000)!=high {t.Fatal("wrong half",d)}
     }
+}
+""")
+    if backoff:
+        tests.write_text(tests.read_text() + """
+func TestProbeBackoff(t *testing.T) {
+    now:=time.Second
+    d:=&boundedControl{rate:2000000, start:now, last:now}
+    for i, want:=range []time.Duration{320,640,1280,1280,160} {
+        d.probing,d.cut,d.prefix=true,0,0
+        d.rate=2000000
+        size:=congestion.ByteCount(160000)
+        if i==4 {size=199000}
+        now+=80*time.Millisecond
+        d.observe(now,40*time.Millisecond,42*time.Millisecond,8000000,
+            []congestion.AckedPacketInfo{{BytesAcked:size}})
+        if d.retry-now!=want*time.Millisecond {t.Fatal("backoff",i,d)}
+    }
+    if d.failures!=0 {t.Fatal("stale failures")}
 }
 """)
     subprocess.run(["gofmt", "-w", path, tests], check=True)
