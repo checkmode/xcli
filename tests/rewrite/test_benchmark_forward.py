@@ -307,7 +307,7 @@ class EdgeModes(unittest.TestCase):
                 "hy2-first-both", "hy2-first-wave", "hy2-first-access", "hy2-first-exit",
                 "dial-hy2-group", "dial-hy2-group-single-soak", "dial-hy2-group-cut", "dial-hy2-group-pairs", "dial-hy2-group-soak", "dial-hy2-group-weak",
                 "dial-hy2-overlap", "dial-hy2-predict", "dial-hy2-demand", "dial-hy2-meter", "dial-hy2-soak-stock", "dial-hy2-soak-append", "dial-hy2-soak-mapped",
-                "dial-weak", "dial-cut", "dial-paths", "dial-combined-paths", "dial-pairs", "dial-burst", "dial-soak-stock", "dial-soak-warm",
+                "dial-weak", "dial-cut", "dial-paths", "dial-combined-paths", "dial-ledger-paths", "dial-pairs", "dial-burst", "dial-soak-stock", "dial-soak-warm",
                 "reserve-clean", "reserve-cut", "reserve-long",
                 "rollover-3", "rollover-4", "rto-up", "rto-down", "rto-mixed", "rto-paired",
                 "backup-cold", "backup-busy", "backup-weak",
@@ -605,8 +605,8 @@ class EdgeModes(unittest.TestCase):
                     self.assertTrue(all(r["METER"] == "off" for r in rows))
                     if mode.startswith("dial-"):
                         expected = ["stock", "warm", "warm", "stock", "stock", "warm"]
-                        if mode in ("dial-paths", "dial-combined-paths"):
-                            paired = "1" if mode == "dial-combined-paths" else "0"
+                        if mode in ("dial-paths", "dial-combined-paths", "dial-ledger-paths"):
+                            paired = {"dial-combined-paths": "1", "dial-ledger-paths": "2"}.get(mode, "0")
                             self.assertTrue(all(r["PATH_PAIR"] == paired for r in rows))
                             self.assertEqual([r["RESERVE"] for r in rows], expected*3)
                             for i, r in enumerate(rows):

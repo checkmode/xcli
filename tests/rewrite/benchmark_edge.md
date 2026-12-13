@@ -1861,3 +1861,20 @@ falls to 25 Mbps. The across count checks whether the reply came
 after the change completed. Other groups all remaining opens.
 Steady has no changes. There are only three opens per transition
 per arm, so check all three values before interpreting a percentile.
+
+### Ledger cross-path controls
+
+Use the paired binary from 0925b31, identical to the compensated
+stability build. Run the current harness against that executable.
+The sender label records the environment selection for the server.
+Only Hysteria2 invokes that sender. WebSocket exercises the same
+prepared exit. Direct Reality exercises neither component and must
+produce empty exit accounting. The order and workload match the
+earlier combined path controls.
+
+```sh
+set -e
+sha=$(shasum -a 256 "$OUT/paired" | cut -d ' ' -f1)
+python3 run_edge_remote.py "$LAB_HOST" dial-ledger-paths --trial-server "$OUT/paired" > "$OUT/ledger-paths.jsonl"
+python3 check_dial.py ledger-paths "$sha" "$OUT/ledger-paths.jsonl" > "$OUT/ledger-paths.json"
+```

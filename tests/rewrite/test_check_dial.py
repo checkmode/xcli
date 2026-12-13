@@ -162,6 +162,12 @@ class DialTrial(unittest.TestCase):
         compare(coupled, "combined-paths", DIGEST)
         with self.assertRaises(ValueError):
             compare(coupled, "paths", DIGEST)
+        ledger = [dict(r, path_sender="ledger" if r["reserve"] == "warm" else "stock") for r in coupled]
+        compare(ledger, "ledger-paths", DIGEST)
+        with self.assertRaises(ValueError):
+            compare(ledger, "combined-paths", DIGEST)
+        with self.assertRaises(ValueError):
+            compare(coupled, "ledger-paths", DIGEST)
         coupled[7]["stats"] = rows[1]["stats"]
         with self.assertRaises(ValueError):
             compare(coupled, "combined-paths", DIGEST)

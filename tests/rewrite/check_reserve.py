@@ -8,7 +8,8 @@ from check_native import latency, resources, sample
 from check_rto import check
 
 
-def verify(rows, mode, *, digest=None, layer=None, slots=1, combined=False):
+def verify(rows, mode, *, digest=None, layer=None, slots=1, combined=False, sender="rapid"):
+    check(sender == "rapid" or (combined and sender == "ledger"), "wrong sender")
     native = digest is not None
     plain = layer is not None
     direct = layer == "reality"
@@ -45,7 +46,7 @@ def verify(rows, mode, *, digest=None, layer=None, slots=1, combined=False):
     results = []
     for row, arm in zip(rows, order):
         if combined:
-            check(row["path_sender"] == ("rapid" if arm == "warm" else "stock") and
+            check(row["path_sender"] == (sender if arm == "warm" else "stock") and
                   row["path_group"] == ("recovery" if arm == "warm" else "off"), "wrong combined settings")
         else:
             check("path_sender" not in row and "path_group" not in row, "unexpected combined treatment")

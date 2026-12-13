@@ -198,7 +198,11 @@ RESERVE = os.getenv("BENCH_RESERVE", "off")
 RESERVE_BURST = os.getenv("BENCH_RESERVE_BURST") == "1"
 if RESERVE_BURST and (not TRIAL_SERVER or SOAK or RESERVE not in ("stock", "warm")):
     raise ValueError("requires native burst comparison")
-PATH_PAIR = os.getenv("BENCH_PATH_PAIR") == "1"
+PATH_PAIR = os.getenv("BENCH_PATH_PAIR", "0")
+if PATH_PAIR not in ("0", "1", "2"):
+    raise ValueError("unknown combined sender")
+PATH_SENDER = "ledger" if PATH_PAIR == "2" else "rapid"
+PATH_PAIR = PATH_PAIR != "0"
 if PATH_PAIR and not (PLAIN_PATH and RESERVE in ("stock", "warm") and METER == GROUP == "off"
                       and not SOAK and os.getenv("BENCH_FLOW") == "0" and os.getenv("BENCH_CONTROL") == "off"
                       and (LAYER == "reality") == DIRECT):
@@ -752,7 +756,7 @@ def reserve_metrics(bridge, start_cpu):
         mapped = Path("reserve.counts")
         keys = ("hit", "miss", "stale", "prepared", "failed", "cut")
         if PATH_PAIR:
-            extra.update(path_sender="rapid" if RESERVE == "warm" else "stock",
+            extra.update(path_sender=PATH_SENDER if RESERVE == "warm" else "stock",
                          path_group="recovery" if RESERVE == "warm" else "off")
         if METER == "mapped" or (PATH_PAIR and RESERVE == "warm" and not DIRECT):
             import struct
@@ -2439,7 +2443,7 @@ def run():
             server_env = dict(env, XCLI_PACING_TRACE="1" if FACTOR == 6 else "0", XCLI_PACING_FIXTURE=CONTROL, XCLI_RESERVE_FIXTURE=RESERVE, XCLI_RESERVE_METER=METER,
                               XCLI_RESERVE_DEMAND=DEMAND, XCLI_RESERVE_GROUP=GROUP)
         if PATH_PAIR:
-            server_env.update(XCLI_PACING_FIXTURE="rapid" if RESERVE == "warm" else "stock",
+            server_env.update(XCLI_PACING_FIXTURE=PATH_SENDER if RESERVE == "warm" else "stock",
                               XCLI_RESERVE_GROUP="recovery" if RESERVE == "warm" else "off",
                               XCLI_RESERVE_METER="mapped" if RESERVE == "warm" else "stock")
         with contextlib.ExitStack() as stack:

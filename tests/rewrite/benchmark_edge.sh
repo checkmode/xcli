@@ -483,8 +483,9 @@ case "${1:-baseline}" in
             if [ "$meter" = stock ]; then reserve=stock; fi
             run_case 4 hysteria 0 0% "$duration"
         done ;;
-    dial-paths|dial-combined-paths)
+    dial-paths|dial-combined-paths|dial-ledger-paths)
         if [ "$1" = dial-combined-paths ]; then path_pair=1; fi
+        if [ "$1" = dial-ledger-paths ]; then path_pair=2; fi
         test -n "${BENCH_TRIAL_SERVER:-}"
         plain_path=1 rollover=4 exit_delay=20
         for layer in hysteria reality websocket; do
