@@ -287,7 +287,7 @@ DUAL_RUN = ((DUAL_REPEAT or (WINDOWS == 45 and os.getenv("BENCH_LOSS") == "0%"))
             and os.getenv("BENCH_DROP_TEST") == "normal")
 STREAM_KIB = int(os.getenv("BENCH_STREAM_KIB", "0"))
 if STREAM_KIB and not (DUAL_REPEAT and DUAL_RUN and GROUP == "cadence" and PROBE_US == 30000
-                       and STREAM_KIB in (8192, 704) and not UPLOAD_MIB):
+                       and STREAM_KIB in (8192, 704, 1152) and not UPLOAD_MIB):
     raise ValueError("invalid shared receive window")
 if SHARE and not (WAVE and (WINDOWS == 1 or DUAL_RUN) and CONTROL in ("stock", "rapid", "balance", "catchup", "pulse", "bounded", "slope")):
     raise ValueError("invalid shared profile")

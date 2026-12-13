@@ -2550,3 +2550,9 @@ and download-phase tails. A negative delta_ms denotes less delay
 with B. Require full runner success plus complete=true. Never
 count --partial results toward acceptance. These lab values only
 apply to this fixture's 100 Mbps and 40 ms access RTT.
+
+For the second independent comparison replace dial-hy2-creditpair-
+with dial-hy2-creditwide- and pass --candidate 1152 to the checker.
+Use a separate output directory. This pairs 1152 KiB with a new
+8192 KiB baseline using the same order. Compare each candidate
+only to its own control. The default checker rejects 1152 KiB.

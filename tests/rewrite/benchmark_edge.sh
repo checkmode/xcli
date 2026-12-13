@@ -236,6 +236,7 @@ case "${1:-baseline}" in
             if [ "$reserve" = warm ]; then group=recovery meter=mapped; fi
             run_case 1 hysteria 0 "$loss" 0
         done ;;
+    dial-hy2-creditwide-clean|dial-hy2-creditwide-weak|\
     dial-hy2-creditpair-clean|dial-hy2-creditpair-weak|\
     dial-hy2-follow-clean|dial-hy2-follow-weak|dial-hy2-recur-clean|dial-hy2-recur-weak)
         test -n "${BENCH_TRIAL_SERVER:-}"
@@ -243,9 +244,11 @@ case "${1:-baseline}" in
         plain_path=1 rollover=4 split_exit=1 control=bounded light_peer=1 meter=mapped reserve=warm
         drop_test=normal lease=2 margin=lease loss=0%
         case "$1" in *-weak) loss=0.25% ;; esac
-        case "$1" in dial-hy2-creditpair-*)
+        case "$1" in dial-hy2-creditpair-*|dial-hy2-creditwide-*)
             probe_us=30000 group=cadence
-            for stream_kib in 8192 704 704 8192 8192 704; do
+            candidate=704
+            case "$1" in dial-hy2-creditwide-*) candidate=1152 ;; esac
+            for stream_kib in 8192 "$candidate" "$candidate" 8192 8192 "$candidate"; do
                 run_case 1 hysteria 0 "$loss" 0
             done
             exit 0 ;;

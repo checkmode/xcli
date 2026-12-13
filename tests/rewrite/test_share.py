@@ -227,7 +227,8 @@ class Shared(unittest.TestCase):
         with self.assertRaises(ValueError):
             recur(series, "clean", "a"*64)
 
-        from check_creditpair import compare as credit, ORDER as sizes
+        from check_creditpair import compare as credit, order
+        sizes = order(704)
         for i, row in enumerate(follow):
             row["stream_kib"] = sizes[i//4]
             row["outbound"]["group"] = "cadence"
@@ -244,6 +245,11 @@ class Shared(unittest.TestCase):
             credit(follow[:-1], "clean", "a"*64)
         with self.assertRaises(ValueError):
             credit(follow[:16]+follow[:8], "clean", "a"*64)
+        with self.assertRaises(ValueError):
+            credit(follow, "clean", "a"*64, candidate=1152)
+        for i, row in enumerate(follow):
+            row["stream_kib"] = order(1152)[i//4]
+        self.assertTrue(credit(follow, "clean", "a"*64, candidate=1152)["complete"])
         follow[0]["stream_kib"] = 704
         with self.assertRaises(ValueError):
             credit(follow, "clean", "a"*64)

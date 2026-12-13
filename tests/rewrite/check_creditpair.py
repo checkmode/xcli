@@ -7,14 +7,17 @@ from check_dualrun import audit
 from check_matched_upload import matched, samples
 from check_share import check, latency
 
-ORDER = (8192, 704, 704, 8192, 8192, 704)
+def order(candidate):
+    check(candidate in (704, 1152), "unsupported receive window")
+    return (8192, candidate, candidate, 8192, 8192, candidate)
 
 
-def compare(rows, profile, digest, partial=False):
+def compare(rows, profile, digest, partial=False, *, candidate=704):
+    sizes = order(candidate)
     check(profile in ("clean", "weak"), "wrong link profile")
     check(len(rows) == 24 or (partial and 0 < len(rows) < 24), "incomplete credit trial")
     runs, pairs, seen = [], [], set()
-    for i, kib in enumerate(ORDER):
+    for i, kib in enumerate(sizes):
         group = rows[4*i:4*i+4]
         if not group:
             break
@@ -36,16 +39,16 @@ def compare(rows, profile, digest, partial=False):
         runs.append(run)
         if i % 2 and run["complete"]:
             by_size = {r["stream_kib"]: r for r in runs[-2:]}
-            positions = {size: samples(rows[j:j+4]) for j,size in ((4*i-4, ORDER[i-1]), (4*i, kib))}
-            pair = matched(positions[8192], positions[704])
-            for key, size in (("reference", 8192), ("candidate", 704)):
+            positions = {size: samples(rows[j:j+4]) for j,size in ((4*i-4, sizes[i-1]), (4*i, kib))}
+            pair = matched(positions[8192], positions[candidate])
+            for key, size in (("reference", 8192), ("candidate", candidate)):
                 original = by_size[size]["summary"]["latency"]["upload_active"]
                 check(all(original[q] == pair["active"][key][q] for q in ("n","p50","p95","p99")),
                       "active summary mismatch")
-            pair["rate_change_pct"] = {k: round(100*(by_size[704]["aggregate_mbps"][k] /
+            pair["rate_change_pct"] = {k: round(100*(by_size[candidate]["aggregate_mbps"][k] /
                                                     by_size[8192]["aggregate_mbps"][k]-1), 3) for k in "du"}
             pairs.append(pair)
-    return dict(profile=profile, digest=digest, complete=len(pairs) == 3, runs=runs, pairs=pairs)
+    return dict(profile=profile, candidate_kib=candidate, digest=digest, complete=len(pairs) == 3, runs=runs, pairs=pairs)
 
 
 if __name__ == "__main__":
@@ -54,6 +57,7 @@ if __name__ == "__main__":
     parser.add_argument("path", type=Path)
     parser.add_argument("digest")
     parser.add_argument("--partial", action="store_true")
+    parser.add_argument("--candidate", type=int, choices=(704, 1152), default=704)
     args = parser.parse_args()
     print(json.dumps(compare([json.loads(s) for s in args.path.read_text().splitlines()],
-                             args.profile, args.digest, args.partial), indent=2))
+                             args.profile, args.digest, args.partial, candidate=args.candidate), indent=2))
