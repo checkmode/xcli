@@ -200,7 +200,10 @@ async def trial(lab, root, name, enabled, cold=None, batch=None):
                 return
             writer.write(response)
             completed.append(True)
-            await pipe(reader, writer)
+            if batch is not None and hasattr(batch, "serve"):
+                await batch.serve(reader, writer)
+            else:
+                await pipe(reader, writer)
         finally:
             writer.close()
 

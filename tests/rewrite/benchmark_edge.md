@@ -3954,3 +3954,55 @@ For a small smoke test there may be no drops. The full run requires
 observed drops and retransmissions per arm. The final diagnostic divides
 each run into non-overlapping windows of 100 in request assignment order.
 These windows share processes and cannot be counted as independent trials.
+
+### WebSocket mixed-load endurance
+
+Use a separate diskless guest for each arm as in the full Clash profile
+test. Include bench_ws_soak.py at the guest root. Keep the same filters
+and replace the netem line during setup with the command below. Both
+directions deliberately share one 100 Mbps queue. Do not change the
+host network. In each fresh guest run exactly one of the two arms,
+followed by the final statistics and marker only if the arm succeeds.
+
+```sh
+tc qdisc add dev lo parent 1:2 handle 20: netem delay 20ms loss 0.25% rate 100mbit
+# After installing the filters, set arm to control or early.
+set -eu
+case "$arm" in
+    control) python3 -B /bench_ws_soak.py /lab --seconds 1800 ;;
+    early) python3 -B /bench_ws_soak.py /lab --seconds 1800 --early ;;
+    *) exit 2 ;;
+esac
+tc -s qdisc show dev lo
+echo FINISHED
+```
+
+Preserve each complete console log. The checker reads the final queue
+statistics in the Debian bookworm iproute2 format. Run on the host:
+
+```sh
+python3 -B tests/rewrite/test_ws_soak.py
+python3 -B tests/rewrite/check_ws_soak.py mixcontrol.log
+python3 -B tests/rewrite/check_ws_soak.py mixearly.log --early
+```
+
+One persistent connection echoes an initial greeting, a unique sequence
+each second and a final marker after the requested duration. Every ten
+seconds two fresh connections simultaneously request a 4 MiB download
+and upload. Both peers verify ordered block contents and acknowledge
+completion. Twenty additional connections per window each echo eight
+bytes at half-second intervals. A failed exchange aborts the run.
+The harness verifies the exact number of upgrades and SOCKS connects,
+including a single long connection, and checks header presence.
+
+Short and heartbeat times start at scheduled dispatch. Short latency
+ends at the first echo byte. Lag measures actual short dispatch minus
+schedule. The two fixed slots launch and second start at offsets zero
+and 500 ms from the planned bulk launch. The transfer rates use total
+payload divided by summed active durations per direction, including
+setup and confirmation. CPU is the difference in guest process ticks
+across the heartbeat interval, and RSS is the sampled peak sum across
+client, server and Nginx processes, including shared pages in each.
+The cold value measures the initial exchange after the local readiness
+probe. No-traffic startup is outside these measurements. Arrays give
+nearest-rank P50, P95, P99 and maximum in ms.
