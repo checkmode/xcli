@@ -14,11 +14,12 @@ import build
 
 
 CADENCE = ("cadence", "half-step")
-RESERVE_VARIANTS = (*CADENCE, "rebound", "ceiling", "flight-ceiling", "reserve", "short-ack", "flight-trace", "sustained", "limited", "gate")
+RESERVE_VARIANTS = (*CADENCE, "rtt-credit", "rebound", "ceiling", "flight-ceiling", "reserve", "short-ack", "flight-trace", "sustained", "limited", "gate")
 DRAIN_VARIANTS = ("drain", *RESERVE_VARIANTS)
 
 TESTS = {
     **{v: ("TestDrain", "TestReserve", "TestDelayCeiling", "TestDecisionInterval") for v in CADENCE},
+    "rtt-credit": ("TestDrain", "TestReserve", "TestDelayCeiling", "TestRebound"),
     "rebound": ("TestDrain", "TestReserve", "TestDelayCeiling", "TestRebound"),
     "ceiling": ("TestDrain", "TestReserve", "TestDelayCeiling"),
     "flight-ceiling": ("TestDrain", "TestReserve", "TestDelayCeiling"),
@@ -161,11 +162,11 @@ def pair(source, out, arch, variant=None):
             import hy2_drain
 
             hy2_drain.patch(tmp, proactive=variant in RESERVE_VARIANTS)
-        if variant in (*CADENCE, "rebound", "ceiling", "flight-ceiling"):
+        if variant in (*CADENCE, "rtt-credit", "rebound", "ceiling", "flight-ceiling"):
             import hy2_ceiling
 
             hy2_ceiling.patch(tmp, flight=variant == "flight-ceiling")
-            if variant == "rebound":
+            if variant in ("rebound","rtt-credit"):
                 hy2_ceiling.rebound(tmp)
             if variant in CADENCE:
                 hy2_ceiling.cadence(tmp, half=variant == "half-step")
@@ -207,7 +208,11 @@ def pair(source, out, arch, variant=None):
             )
             subprocess.run(["gofmt", "-w", path], check=True)
         verify_window(src, tmp, spec, variant)
-        for name, flags in (("stock", []), ("candidate", ["-overlay", spec])):
+        flags = ["-overlay", spec]
+        if variant == "rtt-credit":
+            import hy2_rtt_credit
+            flags.append(hy2_rtt_credit.prepare(src, tmp))
+        for name, flags in (("stock", []), ("candidate", flags)):
             binary = out.resolve() / name
             subprocess.run(
                 [

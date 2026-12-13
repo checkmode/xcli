@@ -4882,3 +4882,50 @@ python3.13 -B check_hy2_upstream.py --growth --stream-rtt "$rtt" \
 These are receiver configuration bounds, not observations of negotiated
 credit at a particular time. Consult the pinned flow_controller_base.go
 and internal/protocol/params.go for the native update algorithm.
+
+### RTT budget for QUIC stream receive credit
+
+Build the Rebound overlay plus a temporary replacement of the pinned
+quic-go module. Run the build on a Darwin or Linux host with the local
+Go 1.27.5 toolchain and native race tests enabled. The client must
+match the prior stock binary. Use a new output directory.
+
+```sh
+python3.13 -B build_hy2_fair.py "$src" "$OUT/rtt-credit" --arch arm64 --rtt-credit
+cmp "$OUT/rebound/stock" "$OUT/rtt-credit/stock"
+```
+
+The modified server is for isolated experiments only. In the previous
+guest setup use this candidate as /binlab/rebound. At each RTT (100,
+160 ms) rotate default, adaptive and auto in three concurrent sequences,
+starting each sequence at a different arm. Every arm is a fresh boot.
+Use trace with 8192 KiB for default, rtt with 640 for adaptive, trace
+with 640 for auto. Keep the maximum at 8192 for every arm.
+
+```sh
+XCLI_LAB_CREDIT="$policy" python3 -B /tests/rewrite/hy2_scoped_soak.py \
+  /binlab/stock /binlab/rebound bounded --rtt "$rtt" --trace-windows 2 \
+  --upstream-ms 105 --stream-kib "$initial" --max-kib 8192
+```
+
+Print FINISHED on success and retain the serial log. From tests/rewrite
+verify each series in rotation order.
+
+```sh
+python3.13 -B check_hy2_upstream.py --adaptive --stream-rtt "$rtt" \
+  0default.log 0adaptive.log 0auto.log 1adaptive.log 1auto.log 1default.log \
+  2auto.log 2default.log 2adaptive.log
+```
+
+Each credit event records seconds from cycle start, stream ID, bytes
+read, old and new window bytes, advertised offset, minimum and smoothed
+RTT in ns. Growth summaries use seconds since scheduled upload start.
+The flag affects the whole lab server process. Do not use it on a
+shared production server. Restore the original executable for rollback.
+
+For the 100 ms matrix direct the guest command output to /lab.log in
+the guest RAM filesystem, then run /bin/busybox cat /lab.log before
+FINISHED. Synchronous serial writes between timed windows can delay
+the following requests. Retain the same flags and cold boots. The
+160 ms runs in this series used direct serial output, so compare arms
+within one matrix. The archive contains both 100 ms logging methods.

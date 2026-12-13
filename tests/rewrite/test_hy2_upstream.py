@@ -63,6 +63,27 @@ class Upstream(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify(data,stream_rtt=100,growth=True)
 
+    def test_credit_events(self):
+        from check_hy2_upstream import validate_credit
+        events = []
+        old = 640*1024
+        for i in range(1,13):
+            total = i*1024*1024
+            events.append([10+i/4, 100, total, old, 750000, total+750000,
+                           100000000, 105000000])
+            old = 750000
+        w = dict(credit=events, up=3.2)
+        self.assertEqual(validate_credit(w,"adaptive")["final"],750000)
+        for index, value in ((0,9), (1,101), (3,640), (4,810000), (5,0), (6,99000000)):
+            row = events[0].copy()
+            row[index] = value
+            with self.assertRaises(ValueError):
+                validate_credit(dict(w,credit=[row,*events[1:]]),"adaptive")
+        with self.assertRaises(ValueError):
+            validate_credit(dict(w, credit=events[:-1]),"adaptive")
+        with self.assertRaises(ValueError):
+            validate_credit(w,"auto")
+
     def test_snapshot(self):
         with patch("hy2_scoped_soak.now",return_value=7.0):
             self.assertEqual(queue_snapshot(SimpleNamespace(tails=[7.012,6.9])),[12,0])

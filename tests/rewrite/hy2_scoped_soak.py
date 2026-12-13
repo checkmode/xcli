@@ -71,6 +71,17 @@ def watch_bbr(log, start, done):
             time.sleep(0.005)
 
 
+def credit_events(path, origin):
+    result = []
+    for line in path.read_bytes().splitlines():
+        if line.startswith(b"LAB_CREDIT "):
+            stamp, stream, read, old, new, offset, base, smooth = map(int,line.split()[1:])
+            t = stamp/1e9-origin
+            if t >= 0:
+                result.append([round(t,6),stream,read,old,new,offset,base,smooth])
+    return result
+
+
 def rate_events(path, origin):
     events = []
     for line in path.read_bytes().splitlines():
@@ -180,6 +191,7 @@ def run(stock, server, mode, count, offset=10, *, rtt=40, upstream_ms=None, stre
             json.dumps(
                 dict(
                     mode=mode,
+                    **({"credit_mode":os.environ["XCLI_LAB_CREDIT"]} if os.getenv("XCLI_LAB_CREDIT") else {}),
                     windows=count,
                     upload_offset=offset,
                     rtt_ms=rtt,
@@ -242,6 +254,8 @@ def run(stock, server, mode, count, offset=10, *, rtt=40, upstream_ms=None, stre
                         marks=marks,
                         up=seconds,
                         rates=rate_events(log, origin),
+                        **({"credit":credit_events(log, origin)}
+                           if os.getenv("XCLI_LAB_CREDIT") else {}),
                         minimum=minimum_events(root / "client.log", origin, index == 0),
                         bbr=monitor.result(timeout=1) if monitor else None,
                         sent=relative(sent),

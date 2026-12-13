@@ -25,25 +25,59 @@ def samples(windows, indices):
                 observations=[[q[0],q[1],round(d+t,3) if n else None] for (d,t,n),q in probes])
 
 
-def verify(data, *, stream_rtt=None, growth=False):
+RTT_ARMS = {"default":(8192,8192), "adaptive":(640,8192), "auto":(640,8192)}
+
+
+def validate_credit(w, arm):
+    size = RTT_ARMS[arm][0]*1024
+    offset, read, last = size, 0, 10
+    growth = []
+    events = w["credit"]
+    require(events and len({e[1] for e in events}) == 1)
+    for stamp, stream, total, old, new, grant, base, smooth in events:
+        require(number(stamp,last) and stamp <= 10+w["up"]+.1)
+        require(all(type(n) is int and n >= 0 for n in (stream,total,old,new,grant,base,smooth)))
+        require(old == size and old <= new <= min(2*old,8<<20))
+        require(total > read and grant == total+new and grant > offset)
+        require(base > 0 and smooth > 0)
+        if new > old:
+            expected = min(2*old,8<<20)
+            if arm == "adaptive" and base < 2000000000:
+                expected = min(expected,max(old,base*7500000//1000000000))
+            require(new == expected)
+            growth.append([round(stamp-10,6),total,new,base,smooth])
+        size, offset, read, last = new, grant, total, stamp
+    require(offset >= 12*2**20)
+    return dict(updates=len(events),growth=growth,final=size)
+
+
+def verify(data, *, stream_rtt=None, growth=False, adaptive=False):
     require(len(data) == 9)
     hashes = data[0][0]["hashes"]
     traces = {k:set() for k in ("marks","sent","received")}
     require(not growth or stream_rtt is not None)
-    levels = tuple(GROWTH) if growth else STREAMS if stream_rtt is not None else LIMITS
+    require(not adaptive or (not growth and stream_rtt is not None))
+    levels = tuple(RTT_ARMS) if adaptive else tuple(GROWTH) if growth else STREAMS if stream_rtt is not None else LIMITS
     groups = {n:[] for n in levels}
     for run, level in zip(data, order(levels), strict=True):
         limit = 105 if stream_rtt is not None else level
         head = run[0]
         require(head["hashes"] == hashes and head["rtt_ms"] == (stream_rtt or 100))
-        if growth:
-            require((head.get("stream_kib"), head.get("max_kib")) == GROWTH[level])
+        if adaptive:
+            require(head["credit_mode"] == ("rtt" if level == "adaptive" else "trace"))
+        else:
+            require("credit_mode" not in head)
+        if growth or adaptive:
+            expected = (RTT_ARMS if adaptive else GROWTH)[level]
+            require((head.get("stream_kib"), head.get("max_kib")) == expected)
         else:
             require("max_kib" not in head)
             require(head.get("stream_kib") == (level if stream_rtt is not None else None))
         require(head["upload_offset"] == 10 and head["upstream_ms"] == limit)
         windows = check(run, "bounded", 2)
         for w in windows:
+            if adaptive:
+                w["credit_summary"] = validate_credit(w,level)
             require(len(w["queues"]) == 60)
             for up, down in w["queues"]:
                 require(number(up) and number(down) and up <= limit and down <= 105)
@@ -55,8 +89,8 @@ def verify(data, *, stream_rtt=None, growth=False):
     return groups
 
 
-def compare(data, *, stream_rtt=None, growth=False):
-    groups = verify(data, stream_rtt=stream_rtt, growth=growth)
+def compare(data, *, stream_rtt=None, growth=False, adaptive=False):
+    groups = verify(data, stream_rtt=stream_rtt, growth=growth, adaptive=adaptive)
     result = {}
     for phase in (0,1):
         # One prefix for all nine uploads in this phase.
@@ -74,6 +108,8 @@ def compare(data, *, stream_rtt=None, growth=False):
                 overflow=[w["drops"][0] for w in ws],
                 common_count=n, active=samples(ws,range(n)),
                 early=samples(ws,range(3,6)), at_2500=samples(ws,[10]) if n>=11 else None)
+            if adaptive:
+                result[phase][limit]["credit"] = [w["credit_summary"] for w in ws]
             if stream_rtt is not None:
                 result[phase][limit]["by_run"] = [
                     samples([w],range(n))["latency"] for w in ws
@@ -86,5 +122,6 @@ if __name__ == "__main__":
     parser.add_argument("logs", nargs=9, type=Path)
     parser.add_argument("--stream-rtt", type=int, choices=(40,100,160))
     parser.add_argument("--growth", action="store_true")
+    parser.add_argument("--adaptive", action="store_true")
     args = parser.parse_args()
-    print(json.dumps(compare([serial(p) for p in args.logs], stream_rtt=args.stream_rtt, growth=args.growth),indent=2))
+    print(json.dumps(compare([serial(p) for p in args.logs], stream_rtt=args.stream_rtt, growth=args.growth, adaptive=args.adaptive),indent=2))
