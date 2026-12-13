@@ -85,7 +85,7 @@ def pair(data, profile, digest, arm):
                    for i, op in enumerate("du")})
 
 
-def light_trial(data, profile, digest, arm, *, reused=False):
+def light_trial(data, profile, digest, arm, *, reused=False, first_us=62500):
     """Measure the interactive peer independently of bulk throughput."""
     check(len(data["peers"]) == 2, "missing peer")
     bulk, peer = data["peers"]
@@ -95,7 +95,7 @@ def light_trial(data, profile, digest, arm, *, reused=False):
               and r.get("compensation", True) is True and "outbound" not in r, "wrong shared sender")
     result = trial(bulk, loss, "cap", 1, 60, shared=True)
     bulk_opens = opens(dict(bulk, changes=data["changes"]), profile in ("light", "light-weak", "split-steady", "margin-steady", "lease-steady"),
-                       reused=reused, timing=SCHEDULES[data["timing"]] if profile in TIMING+SHIFTED else None)
+                       reused=reused, first_us=first_us, timing=SCHEDULES[data["timing"]] if profile in TIMING+SHIFTED else None)
     check(peer["width"] == peer["bytes_per_stream"] == peer["throttles"] == 0
           and peer["accepts"] == 145-int(reused) and peer["loss"] == loss and peer["rate"] == 60
           and peer["layer"] == "hysteria" and peer["cap_mbps"] == 100 and peer["exit_rtt_ms"] == 40
@@ -120,7 +120,7 @@ def light_trial(data, profile, digest, arm, *, reused=False):
         gaps = [(a, b) for a, b in zip(chunks, chunks[1:]) if b-a > 100_000_000]
         first, scheduled, active, idle, during = [], [], [], [], []
         for j, (a, b) in enumerate(peer[key]):
-            due = 62_500_000+j*125_000_000
+            due = 62_500_000+j*125_000_000 if j else first_us*1000
             check(type(a) is int and type(b) is int and due <= a < due+50_000_000 and a < b < 20*SECOND,
                   "invalid interactive open")
             ms = round((b-a)/1e6, 3)
@@ -159,7 +159,7 @@ def light_comparison(rows, profile, digest):
     return dict(profile=profile, digest=digest, arms=arms, gain_pct=gains, runs=runs)
 
 
-def split_trial(data, profile, digest, arm, *, reused=False, history=None):
+def split_trial(data, profile, digest, arm, *, reused=False, history=None, first_us=62500, weak_repeat=False):
     bulk = profile == "split-bulk"
     check(not reused or profile in CROSS, "invalid persistent comparison")
     expected = [75-int(reused), (75 if bulk else 145)-int(reused)]
@@ -212,7 +212,9 @@ def split_trial(data, profile, digest, arm, *, reused=False, history=None):
         cpu, peak = run["cpu"], run["peak"]
         rates = {op: run[op]["total_mbps"] for op in "du"}
     else:
-        run = light_trial(data, profile, digest, "bounded", reused=reused)
+        check(not weak_repeat or (profile in CROSS and history and "first_us" in data), "invalid weak repeat")
+        run = light_trial(data, "cross-weak" if weak_repeat else profile, digest, "bounded",
+                          reused=reused, first_us=first_us)
         cpu, peak = run["usage"]["total_cpu_s"], run["usage"]["sampled_peak_mib"]
         rates = {op: run[op]["mbps"] for op in "du"}
         samples.update(upload_active=run["u"]["active"], upload_idle=run["u"]["idle"],

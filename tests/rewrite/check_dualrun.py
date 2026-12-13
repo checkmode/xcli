@@ -32,21 +32,31 @@ def summarize(windows):
                 drops={q: sum(r["drops"][q] for r in windows) for q in ("20:", "40:")})
 
 
-def audit(rows, arm, digest, partial=False):
+def audit(rows, arm, digest, partial=False, *, repeat_us=None, weak=False):
+    count = COUNT if repeat_us is None else 4
+    check((repeat_us is None and not weak) or
+          (repeat_us in (30000, 62500, 95000) and arm in ("join", "cadence")), "bad repeat")
     check(arm in ARMS and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad identity")
-    check(len(rows) == COUNT or (partial and 0 < len(rows) < COUNT), "incomplete sustained trial")
+    check(len(rows) == count or (partial and 0 < len(rows) < count), "incomplete sustained trial")
     history = arm if arm in ("join", "cadence") else None
     records = [[], []]
     prev, end, windows = {}, 0, []
     for index, row in enumerate(rows):
         offset = row["offset_ns"]
-        check(row["window"] == index and row["continuity"] == [index, COUNT+index]
+        check(row["window"] == index and row["continuity"] == [index, count+index]
               and type(offset) is int and (end <= offset < end+SECOND if index else offset == 0),
               "persistent sequence or timing mismatch")
         check(row["lease_trial"] is True and row["cross_window"] is True
               and not {"flight", "backlog", "drift_ns"}.intersection(row), "wrong workload")
         profile = "cross-far" if index % 2 else "cross-step"
-        run = split_trial(row, profile, digest, "lease" if history else arm, reused=index > 0, history=history)
+        check(row.get("first_us") == repeat_us, "wrong first arrival")
+        if repeat_us is not None:
+            for peer in row["peers"]:
+                for requests in (peer["fresh"], peer.get("upload_fresh") or []):
+                    if requests:
+                        check(requests[0][0] < (repeat_us+5000)*1000, "late first arrival")
+        run = split_trial(row, profile, digest, "lease" if history else arm, reused=index > 0,
+                          history=history, first_us=repeat_us or 62500, weak_repeat=weak)
         run["exit_policy"] = row["outbound"]["group"]
         run["transition"] = transition(row)
         totals = row["cumulative"]
@@ -69,7 +79,7 @@ def audit(rows, arm, digest, partial=False):
     # sequence and report only the bulk observer's combined resource totals.
     usage, _ = [resources(r, len(r)-1, interval=1, names=NAMES) for r in records]
     check(end >= len(rows)*40*SECOND, "short observation")
-    return dict(arm=arm, digest=digest, complete=len(rows) == COUNT, elapsed_s=round(end/SECOND, 3),
+    return dict(arm=arm, digest=digest, complete=len(rows) == count, elapsed_s=round(end/SECOND, 3),
                 usage=usage, stats=prev, summary=summarize(windows),
                 repeated=summarize(windows[1:]) if len(windows) > 1 else None,
                 phases={key: summarize(group) for key in ("normal", "far")

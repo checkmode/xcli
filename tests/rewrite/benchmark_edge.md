@@ -2451,3 +2451,34 @@ first window creates both sentinel connections, which can seed
 the reserve. The repeated field describes only windows 1–44.
 First, second and third refer to fresh opens during download.
 Primary percentiles include the entire scheduled sequence.
+
+## Recurring first-request pairs
+
+Reuse the sustained comparison build and digest. From tests/rewrite
+use an empty output directory and a dedicated isolated lab host.
+
+```sh
+set -eu
+for profile in clean weak; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-recur-$profile" --trial-server "$OUT/trial" > "$OUT/$profile.jsonl"
+    python3 check_recur.py "$profile" "$OUT/$profile.jsonl" "$sha" > "$OUT/$profile.json"
+done
+```
+
+Each series has six fresh process groups with four consecutive
+40 s windows each. Join and Cadence share the Lease sender.
+First fresh opens are due at 30, 62.5 and 95 ms respectively
+for pairs AB, BA and AB. This moves the first request in both
+download streams and in the interactive upload stream. Later
+requests stay on the original clock. The second rate reduction
+alternates between normal and +31 ms within each group. Weak
+adds 0.25% loss per access direction. Loss draws are independent.
+
+The primary summary includes window zero and all scheduled
+positions. Repeated excludes only window zero. Pair reductions
+are positive when Cadence has lower P95. Compare unused sockets
+at equal successful request counts to measure extra dials.
+Each offset has a single pair per profile. Require both runner
+success and a complete audit. The --partial flag permits live
+diagnostics only. These four-window runs cannot replace a full
+45-window endurance trial.

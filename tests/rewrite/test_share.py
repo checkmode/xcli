@@ -187,6 +187,33 @@ class Shared(unittest.TestCase):
             with self.assertRaises(ValueError):
                 audit(rows[:2], policy, "a"*64, True)
 
+        from check_recur import compare as recur, ORDER as arms, OFFSETS
+        from copy import deepcopy
+        series = []
+        for i, arm in enumerate(arms):
+            for j, row in enumerate(deepcopy(rows[:4])):
+                row.update(margin="lease", first_us=OFFSETS[i//2], continuity=[j, 4+j])
+                row["outbound"]["group"] = arm
+                for actor, peer in enumerate(row["peers"]):
+                    for key in ("fresh", "upload_fresh"):
+                        if peer.get(key):
+                            start = row["first_us"]*1000 + 2*len(series)+actor
+                            peer[key][0] = [start, start+250_000_000]
+                series.append(row)
+        r = recur(series, "clean", "a"*64)
+        self.assertTrue(r["complete"])
+        self.assertEqual(len(r["pairs"]), 3)
+        self.assertEqual(r["pairs"][0]["extra_dials"], 0)
+        self.assertFalse(recur(series[:5], "clean", "a"*64, True)["complete"])
+        for bad in (series[:-1], series[4:8]+series[:4]+series[8:], series[:16]+series[:8]):
+            with self.assertRaises(ValueError):
+                recur(bad, "clean", "a"*64)
+        with self.assertRaises(ValueError):
+            recur(series, "weak", "a"*64)
+        series[0]["peers"][1]["upload_fresh"][0][0] += 6_000_000
+        with self.assertRaises(ValueError):
+            recur(series, "clean", "a"*64)
+
     def test_margin_trace(self):
         rows = self.light_rows(["bounded"]*6)
         for row, arm in zip(rows, "base trim trim base base trim".split()):

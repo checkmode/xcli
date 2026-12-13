@@ -217,7 +217,7 @@ MARGIN = os.getenv("BENCH_FLIGHT_LIMIT", "off")
 CROSS_WINDOW = os.getenv("BENCH_LEASE") == "2"
 LEASE = os.getenv("BENCH_LEASE") in ("1", "2")
 LIMITS = ("base", "elastic", "revoke", "lease") if CROSS_WINDOW else ("base", "lease" if LEASE else "trim")
-DUAL_HISTORY = (WINDOWS == 45 and CROSS_WINDOW and MARGIN == "lease" and SHARE and SPLIT_EXIT
+DUAL_HISTORY = (WINDOWS in (4, 45) and CROSS_WINDOW and MARGIN == "lease" and SHARE and SPLIT_EXIT
                 and GROUP in ("join", "cadence"))
 FLIGHT_TRACE = os.getenv("BENCH_FLIGHT_TRACE") == "1"
 if (MARGIN != "off" or FLIGHT_TRACE or LEASE) and not (SPLIT_EXIT and MARGIN in LIMITS
@@ -244,7 +244,7 @@ if UPLOAD_MIB and not (UPLOAD_MIB in (2, 8) and FACTOR == 6 and CONTROL == "boun
                        and os.getenv("BENCH_RESTORE") == "100" and os.getenv("BENCH_COMPENSATION") == "1"):
     raise ValueError("invalid upload timing profile")
 ARRIVAL = FACTOR == 6 and CONTROL == "bounded" and GROUP in ("recovery", "join")
-if PROBE_US != 62500 and not (ARRIVAL and PROBE_US in (30000, 95000)):
+if PROBE_US != 62500 and not ((ARRIVAL or (DUAL_HISTORY and WINDOWS == 4)) and PROBE_US in (30000, 95000)):
     raise ValueError("unsupported first probe offset")
 CADENCE_TEST = os.getenv("BENCH_JOINT") in ("rhythm", "silent", "broken")
 if CADENCE_TEST and (FACTOR or RESERVE != "warm" or GROUP not in ("join", "cadence")):
@@ -279,9 +279,10 @@ if STAGGER and not (SHARE and STAGGER == 2 and CONTROL in ("rapid", "balance", "
     raise ValueError("invalid shared offset")
 if CONTROL in ("balance", "catchup") and not SHARE:
     raise ValueError("balance requires a single shared fixture")
-DUAL_RUN = (WINDOWS == 45 and SHARE and CROSS_WINDOW and SPLIT_EXIT and not FACTOR
+DUAL_REPEAT = WINDOWS == 4 and DUAL_HISTORY and os.getenv("BENCH_LOSS") in ("0%", "0.25%")
+DUAL_RUN = ((DUAL_REPEAT or (WINDOWS == 45 and os.getenv("BENCH_LOSS") == "0%")) and SHARE and CROSS_WINDOW and SPLIT_EXIT and not FACTOR
             and not FLIGHT_TRACE and MARGIN in ("base", "elastic", "lease") and LIGHT_PEER
-            and os.getenv("BENCH_DROP_TEST") == "normal" and os.getenv("BENCH_LOSS") == "0%")
+            and os.getenv("BENCH_DROP_TEST") == "normal")
 if SHARE and not (WAVE and (WINDOWS == 1 or DUAL_RUN) and CONTROL in ("stock", "rapid", "balance", "catchup", "pulse", "bounded", "slope")):
     raise ValueError("invalid shared profile")
 if FACTOR == 7 or DUAL_RUN:
@@ -1023,7 +1024,8 @@ def sustained_peers(ports, target, processes, gate, start_cpu):
                 raise RuntimeError("fixture process exited")
             print(json.dumps(dict(peers=peers, listeners=counts, unused=unused, outbound=out,
                                   margin=MARGIN, lease_trial=True, cross_window=True,
-                                  continuity=[index, WINDOWS+index], cumulative=totals)), flush=True)
+                                  continuity=[index, WINDOWS+index], cumulative=totals,
+                                  **(dict(first_us=PROBE_US) if DUAL_REPEAT else {}))), flush=True)
             for listener, peer in zip(listeners, target.peers):
                 listener.accepts.clear()
                 listener.unused.clear()

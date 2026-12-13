@@ -27,7 +27,7 @@ def main():
         raise ValueError("invalid queue trace")
     weak = margin in ("base", "trim", "lease", "elastic", "revoke") and timing == "normal"
     group = os.getenv("BENCH_GROUP")
-    dual_history = (os.getenv("BENCH_WINDOWS") == "45" and margin == "lease" and group in ("join", "cadence"))
+    dual_history = (os.getenv("BENCH_WINDOWS") in ("4", "45") and margin == "lease" and group in ("join", "cadence"))
     if timing != "off" and (timing not in shifts or (loss != "0%" and not weak) or any(
             os.getenv("BENCH_"+key) != value for key, value in
             dict(STEP="1", WAVE="1", CONTROL="bounded", GROUP=group if dual_history else "recovery", RESERVE="warm",
@@ -37,10 +37,10 @@ def main():
                "python3", "-Bu", "benchmark_forward.py"]
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as child:
         count = int(os.getenv("BENCH_WINDOWS", "1"))
-        if count not in (1, 45) and not (count == 3 and os.getenv("BENCH_FACTOR") == "5"):
+        if count not in (1, 45) and not (count == 4 and dual_history) and not (count == 3 and os.getenv("BENCH_FACTOR") == "5"):
             raise ValueError("bad duration")
         for index in range(count):
-            if count == 45 and os.getenv("BENCH_SHARE") == "1":
+            if count in (4, 45) and os.getenv("BENCH_SHARE") == "1":
                 timing = "far" if index % 2 else "normal"
             marker = child.stdout.readline()
             if not marker:
