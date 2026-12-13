@@ -8,13 +8,15 @@ from check_native import latency, resources, sample
 from check_rto import check
 
 
-def verify(rows, mode, *, digest=None, layer=None, slots=1):
+def verify(rows, mode, *, digest=None, layer=None, slots=1, combined=False):
     native = digest is not None
     plain = layer is not None
     direct = layer == "reality"
     grouped = mode in ("hy2-group-pairs", "hy2-group-cut", "hy2-group-weak", "hy2-group-soak", "hy2-group-single-soak")
     overlap = grouped or mode in ("hy2-overlap", "hy2-overlap-soak")
-    check(slots == 1 or (overlap and slots == 4), "invalid reserve capacity")
+    if combined:
+        check(native and plain and mode == "long" and slots == 4, "wrong combined path")
+    check(slots == 1 or ((overlap or combined) and slots == 4), "invalid reserve capacity")
     measured = overlap or mode in ("hy2-meter", "hy2-soak")
     if measured:
         check(layer == "hysteria" and native, "wrong meter profile")
@@ -42,6 +44,11 @@ def verify(rows, mode, *, digest=None, layer=None, slots=1):
     check(len(rows) == len(order), "incomplete comparison")
     results = []
     for row, arm in zip(rows, order):
+        if combined:
+            check(row["path_sender"] == ("rapid" if arm == "warm" else "stock") and
+                  row["path_group"] == ("recovery" if arm == "warm" else "off"), "wrong combined settings")
+        else:
+            check("path_sender" not in row and "path_group" not in row, "unexpected combined treatment")
         method = methods[len(results)] if measured else None
         check(row.get("meter") == method, "wrong event measurement")
         expected_group = ("single" if slots == 1 else "adaptive") if grouped else None

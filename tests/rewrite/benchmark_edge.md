@@ -1767,3 +1767,27 @@ Download starts at the window origin, then fresh requests are due
 at 62.5 and 187.5 ms and every 125 ms thereafter through 8.9375 s.
 The second request metric refers to the second fresh request, after
 the bulk start. Counts and resource metrics include all windows.
+
+### Cross-path controls for the combined binary
+
+Use the f16c7e2 paired build, without the later second-arrival variant.
+The comparison runs the plain workload with the stock client on each
+of Hysteria2 with a fixed SOCKS exit, Reality direct and WebSocket with
+a fixed SOCKS exit. Each path uses stock/warm, warm/stock, stock/warm
+on the same executable. Warm enables Rapid and the recovery group
+policy. Hysteria2 uses its normal 60 Mbps setting with compensation.
+The other transports have no Hysteria2 sender. Reality never calls
+the SOCKS handler. The verifier rejects nonempty exit accounting
+on the direct path.
+
+```sh
+set -e
+sha=$(shasum -a 256 "$OUT/paired" | cut -d ' ' -f1)
+python3 run_edge_remote.py "$LAB_HOST" dial-combined-paths --trial-server "$OUT/paired" > "$OUT/paths.jsonl"
+python3 check_dial.py combined-paths "$sha" "$OUT/paths.jsonl" > "$OUT/paths.json"
+```
+
+Each 30 s run has 120 scheduled fresh echoes, 30 persistent echoes
+and six 1 MiB transfers alternating between download and upload.
+Include setup in the effective rates. Do not compare these rates
+directly to the 64 MiB workload.

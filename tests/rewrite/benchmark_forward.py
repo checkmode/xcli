@@ -198,6 +198,11 @@ RESERVE = os.getenv("BENCH_RESERVE", "off")
 RESERVE_BURST = os.getenv("BENCH_RESERVE_BURST") == "1"
 if RESERVE_BURST and (not TRIAL_SERVER or SOAK or RESERVE not in ("stock", "warm")):
     raise ValueError("requires native burst comparison")
+PATH_PAIR = os.getenv("BENCH_PATH_PAIR") == "1"
+if PATH_PAIR and not (PLAIN_PATH and RESERVE in ("stock", "warm") and METER == GROUP == "off"
+                      and not SOAK and os.getenv("BENCH_FLOW") == "0" and os.getenv("BENCH_CONTROL") == "off"
+                      and (LAYER == "reality") == DIRECT):
+    raise ValueError("invalid combined path comparison")
 CONTROL = os.getenv("BENCH_CONTROL", "off")
 WAVE = os.getenv("BENCH_WAVE") == "1"
 WINDOWS = int(os.getenv("BENCH_WINDOWS", "1"))
@@ -737,7 +742,10 @@ def reserve_metrics(bridge, start_cpu):
             extra.update(group=GROUP)
         mapped = Path("reserve.counts")
         keys = ("hit", "miss", "stale", "prepared", "failed", "cut")
-        if METER == "mapped":
+        if PATH_PAIR:
+            extra.update(path_sender="rapid" if RESERVE == "warm" else "stock",
+                         path_group="recovery" if RESERVE == "warm" else "off")
+        if METER == "mapped" or (PATH_PAIR and RESERVE == "warm" and not DIRECT):
             import struct
             if events.exists():
                 raise ValueError("unexpected file events")
@@ -2411,6 +2419,10 @@ def run():
                 raise RuntimeError("requires a private namespace and verified trial server")
             server_env = dict(env, XCLI_PACING_FIXTURE=CONTROL, XCLI_RESERVE_FIXTURE=RESERVE, XCLI_RESERVE_METER=METER,
                               XCLI_RESERVE_DEMAND=DEMAND, XCLI_RESERVE_GROUP=GROUP)
+        if PATH_PAIR:
+            server_env.update(XCLI_PACING_FIXTURE="rapid" if RESERVE == "warm" else "stock",
+                              XCLI_RESERVE_GROUP="recovery" if RESERVE == "warm" else "off",
+                              XCLI_RESERVE_METER="mapped" if RESERVE == "warm" else "stock")
         with contextlib.ExitStack() as stack:
 
             def start_pair():

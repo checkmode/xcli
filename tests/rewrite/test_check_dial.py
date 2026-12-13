@@ -157,6 +157,18 @@ class DialTrial(unittest.TestCase):
                                       for x in r["resources"]]
                 rows.append(r)
         compare(rows, "paths", DIGEST)
+        coupled = [dict(r, path_sender="rapid" if r["reserve"] == "warm" else "stock",
+                        path_group="recovery" if r["reserve"] == "warm" else "off") for r in rows]
+        compare(coupled, "combined-paths", DIGEST)
+        with self.assertRaises(ValueError):
+            compare(coupled, "paths", DIGEST)
+        coupled[7]["stats"] = rows[1]["stats"]
+        with self.assertRaises(ValueError):
+            compare(coupled, "combined-paths", DIGEST)
+        coupled[7]["stats"] = {}
+        coupled[1]["path_sender"] = "stock"
+        with self.assertRaises(ValueError):
+            compare(coupled, "combined-paths", DIGEST)
         rows[7]["stats"] = rows[1]["stats"]
         with self.assertRaises(ValueError):
             compare(rows, "paths", DIGEST)

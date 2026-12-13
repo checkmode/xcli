@@ -129,9 +129,11 @@ def compare(rows, mode, digest, slots=1):
         return verify(rows, mode, digest=digest, layer="hysteria")
     if mode == "burst":
         return burst(rows, digest, slots)
-    if mode == "paths":
+    if mode in ("paths", "combined-paths"):
         check(len(rows) == 18, "missing path")
-        return {layer: verify(rows[i*6:i*6+6], "long", digest=digest, layer=layer)
+        combined = mode == "combined-paths"
+        return {layer: verify(rows[i*6:i*6+6], "long", digest=digest, layer=layer,
+                              slots=4 if combined else 1, combined=combined)
                 for i, layer in enumerate(("hysteria", "reality", "websocket"))}
     if mode == "pairs":
         check(len(rows) == 12, "expected two series")
@@ -142,7 +144,7 @@ def compare(rows, mode, digest, slots=1):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("hy2-group", "hy2-group-soak", "hy2-group-single-soak", "hy2-group-pairs", "hy2-group-cut", "hy2-group-weak", "hy2-overlap-soak", "hy2-overlap", "hy2-predict", "hy2-demand", "hy2-meter", "hy2-soak", "weak", "pairs", "paths", "burst", "cut", "soak"))
+    parser.add_argument("mode", choices=("hy2-group", "hy2-group-soak", "hy2-group-single-soak", "hy2-group-pairs", "hy2-group-cut", "hy2-group-weak", "hy2-overlap-soak", "hy2-overlap", "hy2-predict", "hy2-demand", "hy2-meter", "hy2-soak", "weak", "pairs", "paths", "combined-paths", "burst", "cut", "soak"))
     parser.add_argument("digest")
     parser.add_argument("files", nargs="+", type=Path)
     parser.add_argument("--slots", type=int, choices=(1, 4), default=1)
