@@ -19,7 +19,7 @@ case "${experiment:-}" in
         esac ;;
 esac
 case "${experiment:-}" in
-    guard|guardloss|blackhole|fixed|reserve|upstream|downstream|limits)
+    cycleplain|cycleauto|cycleon|cycleoff|guard|guardloss|blackhole|fixed|reserve|upstream|downstream|limits)
         for module in inet_diag tcp_diag tcp_bbr; do insmod "/$module.ko"; done
         case "$experiment" in downstream|limits) insmod /sch_fq.ko ;; esac
         echo 3 > /proc/sys/net/ipv4/tcp_fastopen
@@ -37,6 +37,10 @@ if [ "${experiment:-queues}" = cc ] || [ "${experiment:-queues}" = bbr ]; then
     fi
 fi
 case "${experiment:-queues}-$rep" in
+    cycleplain-[0123]) order="base-on" ;;
+    cycleauto-[0123]) order="fast-guard-on" ;;
+    cycleon-[0123]) order="fast-guard-on" ;;
+    cycleoff-[0123]) order="fast-on" ;;
     limits-0|limits-2) order="hostfq-on fq-on" ;;
     limits-1|limits-3) order="fq-on hostfq-on" ;;
     downstream-0) order="fq-on fifo-on downaqm-on downflow-on" ;;
@@ -81,12 +85,14 @@ for policy in $order; do
         *) loss=0.25% ;;
     esac
     case "${experiment:-}" in
-        blackhole|guardloss) bands=5 ;;
+        cycleplain|cycleauto|cycleon|cycleoff|blackhole|guardloss) bands=5 ;;
     esac
     case "${experiment:-}" in
-        guard|guardloss)
+        cycleplain|cycleauto|cycleon|cycleoff|guard|guardloss)
             export XCLI_LAB_TFO_GUARD=off
-            if [ "$policy" = fast-guard-on ]; then export XCLI_LAB_TFO_GUARD=on; fi ;;
+            if [ "$policy" = fast-guard-on ]; then export XCLI_LAB_TFO_GUARD=on; fi
+            if [ "$experiment" = cycleauto ]; then export XCLI_LAB_TFO_GUARD=adaptive; fi
+            if [ "$experiment" = cycleplain ]; then export XCLI_LAB_TFO_GUARD=plain; fi ;;
     esac
     /sbin/tc qdisc add dev lo root handle 1: prio bands "$bands" priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
     for lane in 2 3; do
@@ -104,7 +110,9 @@ for policy in $order; do
         esac
         /sbin/tc qdisc add dev lo parent "${lane}1:1" handle "${lane}2:" "$@"
     done
-    if [ "$bands" = 5 ]; then
+    if [ "${experiment:-}" = cycleplain ] || [ "${experiment:-}" = cycleon ] || [ "${experiment:-}" = cycleoff ] || [ "${experiment:-}" = cycleauto ]; then
+        /sbin/tc qdisc add dev lo parent 1:5 handle 50: netem loss 100%
+    elif [ "$bands" = 5 ]; then
         # Synthetic loopback only. Drop expanded IPv4 SYNs with a TCP
         # header >=48 bytes (cached cookie), preserving normal retries.
         /sbin/tc filter add dev lo parent 1: protocol ip prio 1 u32 \
@@ -118,7 +126,10 @@ for policy in $order; do
             /sbin/tc filter add dev lo parent 1: protocol ip prio 4 u32 match ip "$field" 19444 0xffff flowid 1:4
         done
         /sbin/tc qdisc add dev lo parent 1:4 handle 40: netem delay 20ms limit 4096
-        python3 -B /bench_ws_fixed.py /lab "$rep" "$policy" ${smoke:-} ${fallback:-}
+        case "${experiment:-}" in
+            cycleplain|cycleauto|cycleon|cycleoff) python3 -B /bench_ws_cycle.py /lab "$rep" ;;
+            *) python3 -B /bench_ws_fixed.py /lab "$rep" "$policy" ${smoke:-} ${fallback:-} ;;
+        esac
     else
         python3 -B /bench_ws_duplex.py /lab "$rep" "$policy" ${smoke:-} $recovery
     fi

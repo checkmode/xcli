@@ -19,10 +19,11 @@ def write(path, text):
     subprocess.run(["gofmt", "-w", path], check=True)
 
 
-def prepare(src):
+def prepare(src, adaptive=False):
     sock = src / "proxy/socks"
     for name in ("tfo_guard.go", "tfo_guard_test.go"):
-        write(sock / name, (ROOT / (name + ".inc")).read_text())
+        template = name.replace("guard", "adaptive") if adaptive else name
+        write(sock / name, (ROOT / (template + ".inc")).read_text())
     client = sock / "client.go"
     body = replace(client.read_text(), "type Client struct {", "type Client struct {\n guard tfoGuard")
     body = replace(body, "var conn stat.Connection", """var conn stat.Connection
@@ -52,6 +53,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--adaptive", action="store_true")
     args = parser.parse_args()
     os.environ.update(GOWORK="off", GOFLAGS="", GOTOOLCHAIN="local", GOENV="off")
     if subprocess.check_output(["go","env","GOVERSION"], text=True).strip() != "go1.27.5":
@@ -60,7 +62,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(shutil.copytree(args.source, Path(tmp)/"core"))
         verify(src)
-        prepare(src)
+        prepare(src, args.adaptive)
         target = Path(tmp)/"xray"
         subprocess.run(["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-o", target, "./main"],
                        cwd=src, env=dict(os.environ, GOOS="linux", GOARCH="arm64", CGO_ENABLED="0"), check=True)

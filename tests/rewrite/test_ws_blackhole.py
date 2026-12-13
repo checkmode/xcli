@@ -51,7 +51,7 @@ class BlackholeTests(unittest.TestCase):
         script = Path(__file__).with_name("bench_ws_duplex_guest.sh").read_text()
         self.assertIn('test "$$" = 1', script)
         self.assertIn('test "$(ls /sys/class/net)" = lo', script)
-        self.assertIn('blackhole|guardloss) bands=5', script)
+        self.assertIn('cycleon|cycleoff|blackhole|guardloss) bands=5', script)
         for order in ("fast-on fast-guard-on", "fast-guard-on fast-on"):
             self.assertIn(f'order="{order}"', script)
 

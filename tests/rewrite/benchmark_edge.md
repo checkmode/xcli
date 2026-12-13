@@ -4481,3 +4481,55 @@ CONNECT, suppresses Fast Open on that client instance for five minutes.
 The original request is never replayed by this logic. A slow target
 can also trip the guard. No claim of attribution to the TCP layer
 follows from this signal. Remove the experimental binary to roll back.
+
+### Mid-session TFO failure, recovery and relapse
+
+Use the [silent-loss guests](#silent-loss-after-socks-fast-open-cookie-acquisition)
+and the same Go 1.27.5 toolchain. In tests/rewrite, build two binaries
+from the same pinned source. The unmodified stock binary is the same
+as in the initial silent-loss study.
+
+```sh
+python3.13 -B build_tfo_guard.py "$XRAY_SOURCE" "$OUT/guardcore"
+python3.13 -B build_tfo_guard.py --adaptive "$XRAY_SOURCE" "$OUT/adaptivecore"
+python3.13 -B -m unittest discover -p 'test_ws_*.py'
+```
+
+Add bench_ws_cycle.py at guest root. In each disposable initramfs use
+exactly one experiment from this table and set rep to 0 through 3 in
+four independent boots. Leave sender, fallback and smoke unset.
+
+experiment | /lab/xray | guard | outbound Fast Open
+---|---|---|---
+cycleplain | stock | plain | disabled
+cycleoff | guardcore | off | enabled
+cycleon | guardcore | on | enabled with fixed five-minute cooldown
+cycleauto | adaptivecore | adaptive | enabled with bounded concurrency and backoff
+
+The VM has no external NIC. The Python child of PID 1 changes only
+the guest's lo filter at seconds 31, 95 and 351. The synthetic failure
+queue stays present throughout, making its drop count cumulative.
+An established heartbeat stays open for 384 seconds. The workload
+repeats the 16-window schedule three times without restarting any
+process. Each window contains ten new echoes and zero to two 4 MiB
+transfers. At the seventh second of each window record the cumulative
+exit accepts, authentications, received SYN data and fault drops.
+The first window excludes the initial cookie acquisition from those
+deltas. Check after clean guest shutdown, using the experiment names
+as log prefixes.
+
+```sh
+python3.13 -B check_ws_cycle.py plain cycleplain[0123].log
+python3.13 -B check_ws_cycle.py off cycleoff[0123].log
+python3.13 -B check_ws_cycle.py on cycleon[0123].log
+python3.13 -B check_ws_cycle.py adaptive cycleauto[0123].log
+```
+
+The checker rejects missing timestamps, misplaced SYN data, loss
+outside the fault periods, partial authentications, incomplete traffic
+and missing heartbeat samples. Check first resumed window separately
+from pooled latency. A window is eight seconds, numbered from zero.
+All arms have the same synthetic Early Data profile. Comparisons
+across boots share schedules but not a random-loss seed or CPU affinity.
+Recovery in this experiment should not be equated with an improvement
+over ordinary TCP. Preserve the plain control in rollout decisions.
