@@ -166,7 +166,7 @@ DEMAND = os.getenv("BENCH_DEMAND", "off")
 PATTERN = int(os.getenv("BENCH_PATTERN", "0"))
 GROUP = os.getenv("BENCH_GROUP", "off")
 if GROUP != "off" and (
-    GROUP not in ("single", "eager", "adaptive", "observed", "recovery", "rebound", "join", "cadence", "follow", "guard") or DEMAND != "off" or METER != "mapped"
+    GROUP not in ("single", "eager", "adaptive", "observed", "recovery", "rebound", "join", "cadence", "follow", "forecast", "guard") or DEMAND != "off" or METER != "mapped"
     or PATTERN not in (0, 17, 43, 77) or (SOAK and (PATTERN or GROUP == "eager"))
 ):
     raise ValueError("requires the grouped arrival fixture")
@@ -218,9 +218,9 @@ CROSS_WINDOW = os.getenv("BENCH_LEASE") == "2"
 LEASE = os.getenv("BENCH_LEASE") in ("1", "2")
 LIMITS = ("base", "elastic", "revoke", "lease") if CROSS_WINDOW else ("base", "lease" if LEASE else "trim")
 DUAL_HISTORY = (WINDOWS in (4, 45) and CROSS_WINDOW and MARGIN == "lease" and SHARE and SPLIT_EXIT
-                and GROUP in ("join", "cadence", "follow"))
-if GROUP == "follow" and not (DUAL_HISTORY and WINDOWS == 4 and os.getenv("BENCH_PROBE_US") == "30000"):
-    raise ValueError("follow requires the early repeat comparison")
+                and GROUP in ("join", "cadence", "follow", "forecast"))
+if GROUP in ("follow", "forecast") and not (DUAL_HISTORY and WINDOWS == 4 and os.getenv("BENCH_PROBE_US") == "30000"):
+    raise ValueError("history policy requires the early repeat comparison")
 FLIGHT_TRACE = os.getenv("BENCH_FLIGHT_TRACE") == "1"
 if (MARGIN != "off" or FLIGHT_TRACE or LEASE) and not (SPLIT_EXIT and MARGIN in LIMITS
         and (GROUP == "recovery" or DUAL_HISTORY) and RESERVE == "warm" and os.getenv("BENCH_LIGHT_PEER") == "1"):
@@ -298,6 +298,10 @@ if (RX_DETAIL and RX_MODE not in ("base", "adaptive", "early", "glide", "restore
     raise ValueError("invalid early receive comparison")
 if RX_MODE != "off" and (RX_MODE, STREAM_KIB) not in (("base", 8192), ("fixed", 704), ("adaptive", 704), ("early", 704), ("glide", 8192), ("restore", 8192)):
     raise ValueError("invalid receive mode")
+TRACE_OPEN = os.getenv("BENCH_TRACE_OPEN") == "1"
+if (TRACE_OPEN or GROUP == "forecast") and not (TRACE_OPEN and DUAL_REPEAT and WINDOWS == 4
+        and GROUP in ("forecast", "cadence") and PROBE_US == 30000 and not STREAM_KIB):
+    raise ValueError("invalid forecast comparison")
 if SHARE and not (WAVE and (WINDOWS == 1 or DUAL_RUN) and CONTROL in ("stock", "rapid", "balance", "catchup", "pulse", "bounded", "slope")):
     raise ValueError("invalid shared profile")
 if FACTOR == 7 or DUAL_RUN:
@@ -494,6 +498,7 @@ class ExitServer(socketserver.ThreadingTCPServer):
         self.accepts = []
         self.authenticated = []
         self.unused = []
+        self.heads = []
         if FAST in ("exit", "both"):
             self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_FASTOPEN, 128)
         super().server_activate()
@@ -515,7 +520,7 @@ class Target(socketserver.BaseRequestHandler):
         s = self.request
         # A healthy breaker run checks one silent stream again after 40 s.
         s.settimeout(55 if BREAKER != "off" and (not REPLACE_PEER or CYCLES > 1) else 10)
-        if FIRST_WAVE:
+        if FIRST_WAVE or TRACE_OPEN:
             accepted = time.monotonic_ns()
         if HTTP_EXIT:
             accept_fixture_connect(s)
@@ -528,6 +533,8 @@ class Target(socketserver.BaseRequestHandler):
             assert version == 5 and method in methods
             if FAST != "off":
                 method_at = time.monotonic()
+            if TRACE_OPEN:
+                greeting = time.monotonic_ns()
             s.sendall(bytes([5, method]))
             if PROFILE:
                 if ((JOINT == "peer" and 2 <= (accepted-self.server.origin)/1e9 < 8)
@@ -553,10 +560,14 @@ class Target(socketserver.BaseRequestHandler):
                 assert receive(s, 5) == b"local"
                 if FAST != "off":
                     auth_at = time.monotonic()
+                if TRACE_OPEN:
+                    auth = time.monotonic_ns()
                 s.sendall(bytes([1, 0]))
             assert receive(s, 10) == bytes([5, 1, 0, 1, 192, 0, 2, 1, 1, 187])
             if FAST != "off":
                 connect_at = time.monotonic()
+            if TRACE_OPEN:
+                command = time.monotonic_ns()
             s.sendall(bytes([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]))
             if FIRST_WAVE:
                 connected = time.monotonic_ns()
@@ -613,10 +624,15 @@ class Target(socketserver.BaseRequestHandler):
             time.sleep(0.6)
             s.sendall(request)
         elif op == b"e":
+            prefix = b""
             while True:
                 data = s.recv(1024)
                 if not data:
                     break
+                if TRACE_OPEN and actor == 1 and len(prefix) < 8:
+                    prefix += data[:8-len(prefix)]
+                    if prefix == bytes(8):
+                        self.server.heads.append((accepted, greeting, auth, command, time.monotonic_ns()))
                 s.sendall(data)
 
 
@@ -1012,6 +1028,7 @@ def sustained_peers(ports, target, processes, gate, start_cpu):
     listeners = (target, target.secondary)
     queues = [{}, {}]
     last_stats = {}
+    carried = [0, 0]
     with contextlib.ExitStack() as stack, ThreadPoolExecutor(max_workers=2) as pool:
         sockets = [stack.enter_context(peer_socket(port, i)) for i, port in enumerate(ports)]
         for index in range(WINDOWS):
@@ -1024,12 +1041,31 @@ def sustained_peers(ports, target, processes, gate, start_cpu):
             peers = list(pool.map(actor, range(2)))
             # The initial echo opens one exit per actor only in window zero.
             expected = [74+int(index == 0), 144+int(index == 0)]
+            # Let the final unused prediction expire before closing the ledger.
+            if TRACE_OPEN and index == WINDOWS-1:
+                time.sleep(1.5)
             counts = [len(s.accepts) for s in listeners]
             unused = [len(s.unused) for s in listeners]
+            opening = {}
+            if TRACE_OPEN:
+                # Attribute a socket to the window where it is used or expires.
+                raw = counts
+                carried = [a+c-u-n for a,c,u,n in zip(raw, carried, unused, expected)]
+                if carried not in ([0,0], [0,1]) or (index == WINDOWS-1 and any(carried)):
+                    raise RuntimeError("unsettled forecast")
+                counts = [n+u for n,u in zip(expected, unused)]
+                heads = [[t-target.origin for t in h] for h in target.secondary.heads]
+                target.secondary.heads.clear()
+                if len(heads) != 2:
+                    raise RuntimeError("missing peer head")
+                opening.update(raw_listeners=raw, carried=carried, heads=heads)
             if [p["accepts"] for p in peers] != expected or [a-u for a, u in zip(counts, unused)] != expected:
                 raise RuntimeError("unexpected exit or persistent reconnect")
             out = reserve_metrics(None, start_cpu)
             totals = out["stats"]
+            if TRACE_OPEN:
+                opening["raw_prepared"] = totals["prepared"]
+                totals["prepared"] -= sum(carried)
             out["stats"] = {k: v-last_stats.get(k, 0) for k, v in totals.items()}
             last_stats = totals
             for live in sockets:
@@ -1046,7 +1082,7 @@ def sustained_peers(ports, target, processes, gate, start_cpu):
             print(json.dumps(dict(peers=peers, listeners=counts, unused=unused, outbound=out,
                                   margin=MARGIN, lease_trial=True, cross_window=True,
                                   continuity=[index, WINDOWS+index], cumulative=totals,
-                                  **rx, **(dict(stream_kib=STREAM_KIB) if STREAM_KIB else {}),
+                                  **opening, **rx, **(dict(stream_kib=STREAM_KIB) if STREAM_KIB else {}),
                                   **(dict(first_us=PROBE_US) if DUAL_REPEAT else {}))), flush=True)
             for listener, peer in zip(listeners, target.peers):
                 listener.accepts.clear()

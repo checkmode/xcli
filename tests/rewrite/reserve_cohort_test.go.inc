@@ -3,6 +3,7 @@ package socks
 import (
 	"context"
 	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/transport/internet/stat"
 	"net"
 	"testing"
 	"testing/synctest"
@@ -215,7 +216,7 @@ func TestBurstPrediction(t *testing.T) {
 		return h.admit(&b, time.UnixMilli(ms), 80*time.Millisecond, false, closed)
 	}
 	for _, step := range []struct {
-		ms int64
+		ms   int64
 		want int
 	}{{0, 4}, {2000, 0}, {2062, 0}, {3200, 0}, {5200, 1}, {7200, 0}, {7262, 0}, {9262, 1}} {
 		if got := call(step.ms, false); got != step.want {
@@ -294,5 +295,101 @@ func TestFollowEarlyArrival(t *testing.T) {
 		if step(tc.more[len(tc.more)-1]+4000) != 0 {
 			t.Fatal("reused prediction")
 		}
+	}
+}
+
+func TestForecastIntervals(t *testing.T) {
+	var f burstForecast
+	now := time.Unix(1, 0)
+	step := func(d time.Duration, hit bool) time.Duration {
+		now = now.Add(d)
+		return f.observe(now, 80*time.Millisecond, hit, false)
+	}
+	burst := func() time.Duration {
+		for i := 0; i < 7; i++ {
+			if step(125*time.Millisecond, true) != 0 {
+				t.Fatal("early prediction")
+			}
+		}
+		return step(125*time.Millisecond, true)
+	}
+	step(0, false)
+	if burst() != 0 || step(11*time.Second, false) != 0 || burst() != 0 {
+		t.Fatal("no history")
+	}
+	if step(11*time.Second, false) != 0 || burst() != 10420*time.Millisecond {
+		t.Fatal("missed stable burst")
+	}
+	if step(12*time.Second, false) != 0 || burst() != 0 {
+		t.Fatal("unstable interval")
+	}
+	if step(12*time.Second, false) != 0 || burst() == 0 {
+		t.Fatal("failed relearn")
+	}
+	if f.observe(now, 80*time.Millisecond, true, true) != 0 || f.stable {
+		t.Fatal("ignored failure")
+	}
+}
+
+func TestForecastCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := &groupReserve{lastSetup: 80 * time.Millisecond}
+		g.forecast = burstForecast{last: time.Now(), hits: 8, stable: true, gap: 5 * time.Second}
+		g.mu.Lock()
+		g.scheduleForecast(nil, xnet.Destination{}, "warm", true, false)
+		if g.forecast.timer == nil {
+			t.Fatal("missing timer")
+		}
+		g.scheduleForecast(nil, xnet.Destination{}, "warm", false, true)
+		g.mu.Unlock()
+		time.Sleep(6 * time.Second)
+		if g.forecast.timer != nil || g.slots[0].filling {
+			t.Fatal("late dial")
+		}
+	})
+}
+
+type failedPrediction struct {
+	reserveDialer
+	calls int
+}
+
+func (d *failedPrediction) Dial(context.Context, xnet.Destination) (stat.Connection, error) {
+	d.calls++
+	return nil, context.DeadlineExceeded
+}
+
+func TestForecastOneShotAndBusySlot(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, scenario := range []string{"busy", "failure", "cooldown", "cut"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := &failedPrediction{}
+				g := &groupReserve{lastSetup: 80 * time.Millisecond}
+				g.forecast = burstForecast{last: time.Now(), hits: 8, stable: true, gap: 5 * time.Second}
+				mode := "warm"
+				if scenario == "cut" {
+					mode = "cut"
+				}
+				g.mu.Lock()
+				g.scheduleForecast(d, xnet.Destination{}, mode, true, false)
+				if scenario == "busy" {
+					g.slots[2].filling = true
+				}
+				if scenario == "cooldown" {
+					g.recovery.retry = true
+				}
+				g.mu.Unlock()
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				want := 0
+				if scenario == "failure" {
+					want = 1
+				}
+				if d.calls != want || g.forecast.timer != nil || g.slots[0].filling {
+					t.Fatalf("got %d dials, want %d", d.calls, want)
+				}
+			})
+		})
 	}
 }

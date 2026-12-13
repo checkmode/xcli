@@ -2718,3 +2718,46 @@ leaves the advertised limit alone. The next read tests the
 ordinary threshold, and the normal update path still controls
 publication. The promotion offset must equal the first trigger
 offset. A trace ends at the first advance through 64 MiB.
+
+### Forecasting the first peer open
+
+Build the split-exit overlay with --pacing --meter --cohort --split-exit.
+Use a fresh working directory. The test runs two original clients on
+separate synthetic exits. No receiver overlay is needed.
+
+```sh
+set -eu
+digest=$(shasum -a 256 "$trial" | cut -d' ' -f1)
+for profile in clean weak; do
+    python3 run_edge_remote.py "$host" "dial-hy2-forecast-$profile" \
+        --trial-server "$trial" > "$profile.jsonl"
+    python3 check_forecast.py "$profile" "$profile.jsonl" "$digest" > "$profile.json"
+done
+```
+
+Compare Cadence and Forecast in AB BA AB order. Each session uses
+four 40 s windows with 30 ms first dispatch. Timestamp the peer's
+first fresh request in each phase at handler entry, method selection,
+authentication receipt, CONNECT receipt and receipt of all echo bytes.
+Only relative times are recorded. A negative method offset relative
+to dispatch indicates that the method negotiation started in advance.
+The initial persistent echo can already prepare a spare in both arms.
+
+Forecast learns two consecutive idle gaps within 400 ms after busy
+bursts. The minimum qualifying gap is three seconds, maximum one
+minute. Eight successful checkouts qualify each prior burst and
+eight are needed again before arming. The next arrival cancels or
+reschedules the sole outbound timer. The lead is the last setup
+duration plus half the one-second socket lease. Busy slots, recovery
+and cut mode suppress speculative work. Only a loopback TCP dial and
+SOCKS method selection are allowed. Authentication and CONNECT remain
+on the request path. A failed prediction cannot self-schedule.
+
+An accepted spare can cross a window boundary. Preserve raw listener
+counts and cumulative prepared counts. Account for that spare at
+use or expiry, check the balance independently, and wait 1.5 s after
+the last measured window to reconcile the final unused prediction.
+The last measured process sample precedes this drain. Include the
+first upload in all-window results and separate the later three
+uploads to expose learning cost. Report the entire prefix as well
+as first opens. No real provider should be used for these modes.

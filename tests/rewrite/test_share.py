@@ -268,6 +268,30 @@ class Shared(unittest.TestCase):
             peer["upload_fresh"][0][1] += 100
             stream = row["peers"][0]["events"][1]["streams"][0]
             stream[:] = [0, 1]+[j*22_000_000 for j in range(1,257)]+[5_700_000_000]
+        from check_forecast import compare as forecast, ORDER as policies
+        prediction = deepcopy(follow)
+        for i, row in enumerate(prediction):
+            row["outbound"]["group"] = policies[i//4]
+            row.update(raw_prepared=row["cumulative"]["prepared"], carried=[0,0],
+                       raw_listeners=row["listeners"][:],
+                       heads=[[phase*20*10**9+j*10**6 for j in (80,81,120,160,200)] for phase in range(2)])
+        prediction[5]["carried"][1] = 1
+        prediction[5]["raw_listeners"][1] += 1
+        prediction[5]["raw_prepared"] += 1
+        prediction[6]["raw_listeners"][1] -= 1
+        prediction[6]["heads"][0][:2] = [-500000000,-499000000]
+        r = forecast(prediction, "clean", "a"*64)
+        self.assertTrue(r["complete"])
+        self.assertEqual(r["pairs"][0]["extra_dials"], 0)
+        self.assertTrue(r["runs"][1]["heads"][4]["prepared"])
+        self.assertFalse(forecast(prediction[:6], "clean", "a"*64, True)["complete"])
+        for i, field, invalid in ((5,"raw_prepared",0), (5,"raw_listeners",[1,1]), (7,"carried",[0,1]),
+                                 (6,"heads",[]), (0,"heads",[[10,1,0,0,0]]*2)):
+            old = prediction[i][field]
+            prediction[i][field] = invalid
+            with self.assertRaises(ValueError):
+                forecast(prediction, "clean", "a"*64)
+            prediction[i][field] = old
         result = credit(follow, "clean", "a"*64)
         self.assertTrue(result["complete"])
         self.assertEqual(result["pairs"][1]["first40"]["reference"]["n"], 160)

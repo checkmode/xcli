@@ -27,7 +27,7 @@ def main():
         raise ValueError("invalid queue trace")
     weak = margin in ("base", "trim", "lease", "elastic", "revoke") and timing == "normal"
     group = os.getenv("BENCH_GROUP")
-    dual_history = (os.getenv("BENCH_WINDOWS") in ("4", "45") and margin == "lease" and group in ("join", "cadence", "follow"))
+    dual_history = (os.getenv("BENCH_WINDOWS") in ("4", "45") and margin == "lease" and group in ("join", "cadence", "follow", "forecast"))
     if timing != "off" and (timing not in shifts or (loss != "0%" and not weak) or any(
             os.getenv("BENCH_"+key) != value for key, value in
             dict(STEP="1", WAVE="1", CONTROL="bounded", GROUP=group if dual_history else "recovery", RESERVE="warm",

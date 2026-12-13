@@ -126,6 +126,7 @@ type groupReserve struct {
     pending *pendingFill
     lastSetup time.Duration
     cadence burstHistory
+    forecast burstForecast
 }
 
 var groupMode = os.Getenv("XCLI_RESERVE_GROUP")
@@ -181,7 +182,7 @@ func (g *groupReserve) take(dialer internet.Dialer, dest net.Destination, mode s
         limit = g.budget.observe(time.Now(), conn != nil)
     } else if groupMode == "rebound" {
         limit = g.second.admit(&g.recovery, time.Now(), conn != nil, closed)
-    } else if groupMode == "cadence" || groupMode == "follow" {
+    } else if groupMode == "cadence" || groupMode == "forecast" || groupMode == "follow" {
         limit = g.cadence.admit(&g.recovery, time.Now(), g.lastSetup, conn != nil, closed)
     } else if groupMode == "recovery" || groupMode == "join" || groupMode == "guard" {
         limit = g.recovery.admit(time.Now(), conn != nil, closed)
@@ -197,10 +198,13 @@ func (g *groupReserve) take(dialer internet.Dialer, dest net.Destination, mode s
             }
         }
     }
+    if groupMode == "forecast" {
+        g.scheduleForecast(dialer, dest, mode, conn != nil, closed)
+    }
     if conn == nil { markReserve('M') } else { markReserve('H') }
     if free != nil && active < limit {
         free.filling = true
-        if (groupMode == "join" || groupMode == "cadence" || groupMode == "follow") && g.pending == nil {
+        if (groupMode == "join" || groupMode == "cadence" || groupMode == "forecast" || groupMode == "follow") && g.pending == nil {
             pending := &pendingFill{started: time.Now(), done: make(chan struct{})}
             g.pending = pending
             go func() {
@@ -329,4 +333,67 @@ func (h *burstHistory) admit(b *recoveryBudget, now time.Time, setup time.Durati
     if gap < h.learnedGap-margin || gap > h.learnedGap+margin { return limit }
     h.learnedGap = 0
     return 1
+}
+
+// A burst has to demonstrate repeated successful demand. Learn two
+// similar idle intervals before spending one unauthenticated dial.
+// Cancel on intervening requests. No periodic wakeup or timer retry.
+type burstForecast struct {
+    last time.Time
+    gap time.Duration
+    hits int
+    stable bool
+    timer *time.Timer
+}
+
+func (f *burstForecast) observe(now time.Time, setup time.Duration, hit, failed bool) time.Duration {
+    if f.timer != nil {
+        f.timer.Stop()
+        f.timer = nil
+    }
+    elapsed := now.Sub(f.last)
+    if failed || elapsed < 0 || elapsed > time.Minute {
+        *f = burstForecast{last: now}
+        return 0
+    }
+    f.last = now
+    if elapsed >= time.Second {
+        f.stable = elapsed >= 3*time.Second && f.hits >= 8 &&
+            elapsed >= f.gap-400*time.Millisecond && elapsed <= f.gap+400*time.Millisecond
+        f.gap = elapsed
+        f.hits = 0
+    }
+    if hit && f.hits < 8 { f.hits++ }
+    if !f.stable || !hit || f.hits < 8 || setup <= 0 || setup > 250*time.Millisecond {
+        return 0
+    }
+    // Center the expected arrival inside the ordinary one-second lease.
+    return f.gap-setup-500*time.Millisecond
+}
+
+// Called with group and slot locks held. The timer owns no request
+// context, credentials or application data. Only the synthetic exit
+// is dialed. Recheck all slots and the timer identity before dialing.
+func (g *groupReserve) scheduleForecast(dialer internet.Dialer, dest net.Destination, mode string, hit, closed bool) {
+    delay := g.forecast.observe(time.Now(), g.lastSetup, hit,
+        closed || mode != "warm" || g.recovery.retry || !g.recovery.resume.IsZero())
+    if delay <= 0 { return }
+    var timer *time.Timer
+    timer = time.AfterFunc(delay, func() {
+        g.mu.Lock()
+        defer g.mu.Unlock()
+        if g.forecast.timer != timer { return }
+        g.forecast.timer = nil
+        if g.pending != nil || g.recovery.retry || !g.recovery.resume.IsZero() { return }
+        for i := range g.slots {
+            s := &g.slots[i]
+            s.mu.Lock()
+            defer s.mu.Unlock()
+            if s.filling || s.spare != nil { return }
+        }
+        s := &g.slots[0]
+        s.filling = true
+        go s.fill(dialer, dest, mode)
+    })
+    g.forecast.timer = timer
 }

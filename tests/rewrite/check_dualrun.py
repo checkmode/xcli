@@ -36,10 +36,10 @@ def audit(rows, arm, digest, partial=False, *, repeat_us=None, weak=False, endur
     check(not endurance or (repeat_us == 30000 and arm == "cadence"), "invalid endurance settings")
     count = COUNT if repeat_us is None or endurance else 4
     check((repeat_us is None and not weak) or
-          (repeat_us in (30000, 62500, 95000) and arm in ("join", "cadence", "follow")), "bad repeat")
-    check((arm in ARMS or (arm == "follow" and repeat_us == 30000)) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad identity")
+          (repeat_us in (30000, 62500, 95000) and arm in ("join", "cadence", "follow", "forecast")), "bad repeat")
+    check((arm in ARMS or (arm in ("follow", "forecast") and repeat_us == 30000)) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad identity")
     check(len(rows) == count or (partial and 0 < len(rows) < count), "incomplete sustained trial")
-    history = arm if arm in ("join", "cadence", "follow") else None
+    history = arm if arm in ("join", "cadence", "follow", "forecast") else None
     records = [[], []]
     prev, end, windows = {}, 0, []
     for index, row in enumerate(rows):
