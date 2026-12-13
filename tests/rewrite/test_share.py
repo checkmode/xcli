@@ -120,3 +120,47 @@ class Shared(unittest.TestCase):
             r["changes"] = sample("rapid")["changes"]
         xs = compare(rows, "duet-step", "a"*64)
         self.assertEqual(xs["runs"][0]["recovery"][0]["chunks32_ms"], 639)
+
+    def test_light_peer_separates_idle_and_busy_samples(self):
+        from check_share import SLOPE_ORDER
+        rows = [fixture(c) for c in SLOPE_ORDER]
+        for data in rows:
+            bulk, peer = data["peers"]
+            peer.update(width=0, bytes_per_stream=0, accepts=145, upload_fresh=[p[:] for p in peer["fresh"]])
+            for event in peer["events"]:
+                event["streams"] = []
+            # Half the probes start after the upload.
+            stream = bulk["events"][1]["streams"][0]
+            stream[:] = [0, 1]+[i*17_500_000 for i in range(1,257)]+[4_500_000_000]
+        result = compare(rows, "light", "a"*64)
+        for arm in result["arms"]:
+            self.assertEqual(arm["u"]["idle"]["n"], 108)
+            self.assertEqual(arm["u"]["active"]["n"], 108)
+            self.assertEqual(arm["d"]["active"]["n"], 216)
+            self.assertEqual(arm["d"]["heartbeat"]["n"], 240)
+        for bad in ("slope", "light-weak", "light-step"):
+            with self.assertRaises(ValueError):
+                compare(rows, bad, "a"*64)
+        peer = rows[0]["peers"][1]
+        for key, value in (("actor", 0), ("control", "slope"), ("upload_fresh", []),
+                           ("width", 1), ("accepts", 75), ("throttles", 1)):
+            old = peer[key]
+            peer[key] = value
+            with self.assertRaises(ValueError):
+                compare(rows, "light", "a"*64)
+            peer[key] = old
+        peer["events"][0]["beats"].pop()
+        with self.assertRaises(ValueError):
+            compare(rows, "light", "a"*64)
+
+    def test_slope_comparison_needs_two_bulk_peers(self):
+        from check_share import SLOPE_ORDER
+        rows = [fixture(c) for c in SLOPE_ORDER]
+        self.assertEqual(compare(rows, "slope", "a"*64)["arms"][0]["control"], "bounded")
+        step = [dict(r, changes=sample("rapid")["changes"]) for r in rows]
+        cuts = compare(step, "slope-step", "a"*64)["before_drop"]
+        self.assertEqual([x["seq"] for x in cuts[0]["25"][1]], [47, 48])
+        self.assertTrue(cuts[0]["35"][0][1]["crossed"])
+        for bad in ("light", "slope-step", "duet"):
+            with self.assertRaises(ValueError):
+                compare(rows, bad, "a"*64)

@@ -517,3 +517,28 @@ func TestBoundedFlightDuringRecovery(t *testing.T) {
 		}
 	}
 }
+
+func TestEarlyQueueGrowth(t *testing.T) {
+	const cap = 7500000
+	base := 40*time.Millisecond
+	for _, tc := range []struct {
+		mode string
+		delay, rise time.Duration
+		bytes congestion.ByteCount
+		reduce bool
+	}{
+		{"bounded", 12, 12, 120000, false},
+		{"slope", 12, 12, 120000, true},
+		{"slope", 12, 2, 120000, false},
+		{"slope", 7, 7, 120000, false},
+		{"slope", 12, 12, 1024, false},
+	} {
+		t.Setenv("XCLI_PACING_FIXTURE", tc.mode)
+		d := NewBrutalSender(cap, false).trial
+		if !d.bounded || !d.ledger { t.Fatal("lost bounded base") }
+		now := time.Second
+		d.observe(now, base, base+(tc.delay-tc.rise)*time.Millisecond, cap, []congestion.AckedPacketInfo{{BytesAcked: 1000}})
+		d.observe(now+base, base, base+tc.delay*time.Millisecond, cap, []congestion.AckedPacketInfo{{BytesAcked: tc.bytes}})
+		if (d.rate < cap) != tc.reduce { t.Fatalf("%+v got rate %v", tc, d.rate) }
+	}
+}

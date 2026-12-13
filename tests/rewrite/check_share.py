@@ -4,9 +4,12 @@ import json
 from pathlib import Path
 from statistics import median
 
-from check_flow import check, latency, trial, LONG_VOLUME
+from check_flow import resources, check, latency, trial, LONG_VOLUME
 from check_wave import SECOND, opens, recovery
 
+SLOPE = ("slope", "slope-step", "slope-weak")
+LIGHT = ("light", "light-step", "light-weak")
+SLOPE_ORDER = ("bounded", "slope", "slope", "bounded", "bounded", "slope")
 DUET = ("duet", "duet-step")
 DUET_ORDER = ("rapid", "pulse", "pulse", "rapid", "rapid", "pulse")
 PROFILES = ("share", "share-weak", "share-step", "share-fixed")
@@ -70,14 +73,94 @@ def pair(data, profile, digest, arm):
                    for i, op in enumerate("du")})
 
 
+def light_trial(data, profile, digest, arm):
+    """Measure the interactive peer independently of bulk throughput."""
+    check(len(data["peers"]) == 2, "missing peer")
+    bulk, peer = data["peers"]
+    loss = "0.25%" if profile == "light-weak" else "0%"
+    for i, r in enumerate((bulk, peer)):
+        check(r["actor"] == i and r["control"] == arm and r["digest"] == digest
+              and r.get("compensation", True) is True and "outbound" not in r, "wrong shared sender")
+    result = trial(bulk, loss, "cap", 1, 60, shared=True)
+    bulk_opens = opens(dict(bulk, changes=data["changes"]), profile != "light-step")
+    check(peer["width"] == peer["bytes_per_stream"] == peer["throttles"] == 0
+          and peer["accepts"] == 145 and peer["loss"] == loss and peer["rate"] == 60
+          and peer["layer"] == "hysteria" and peer["cap_mbps"] == 100 and peer["exit_rtt_ms"] == 40
+          and 40*SECOND <= peer["elapsed_ns"] < 41*SECOND and len(peer["events"]) == 2,
+          "wrong interactive profile")
+    resources(peer["resources"], 14, interval=1, names=("client", "core", "peer"))
+    # Both processes observe the same resources and queues. Count them once.
+    out = dict(control=arm, bulk_first=bulk_opens["first_ms"], usage=result["usage"],
+               drops={k: v["drops"] for k, v in result["queues"].items()})
+    for i, (op, key) in enumerate((("d", "fresh"), ("u", "upload_fresh"))):
+        event = peer["events"][i]
+        check(event["op"] == op and event["streams"] == [] and len(event["beats"]) == 80
+              and len(peer[key]) == 72, "unexpected peer traffic")
+        previous = 0
+        beats = []
+        for j, (a, b) in enumerate(event["beats"]):
+            check(type(a) is int and type(b) is int and max(previous, j*250_000_000) <= a < b < 20*SECOND,
+                  "invalid persistent echo")
+            previous = b
+            beats.append(round((b-a)/1e6, 3))
+        chunks = bulk["events"][i]["streams"][0][2:-1]
+        gaps = [(a, b) for a, b in zip(chunks, chunks[1:]) if b-a > 100_000_000]
+        first, scheduled, active, idle, during = [], [], [], [], []
+        for j, (a, b) in enumerate(peer[key]):
+            due = 62_500_000+j*125_000_000
+            check(type(a) is int and type(b) is int and due <= a < due+50_000_000 and a < b < 20*SECOND,
+                  "invalid interactive open")
+            ms = round((b-a)/1e6, 3)
+            first.append(ms)
+            scheduled.append(round((b-due)/1e6, 3))
+            (active if a < chunks[-1] else idle).append(ms)
+            if any(left <= a < right for left, right in gaps):
+                during.append(ms)
+        check(len(active) == 72 if op == "d" else active and idle, "missing overlap")
+        out[op] = dict(mbps=result[op]["mbps"], first=first, scheduled=scheduled, heartbeat=beats,
+                       active=active, idle=idle, during_gap=during, gaps=len(gaps),
+                       first_ms=latency(first), active_ms=latency(active))
+    return out
+
+
+def light_comparison(rows, profile, digest):
+    runs = [light_trial(row, profile, digest, arm) for row, arm in zip(rows, SLOPE_ORDER)]
+    arms, gains = [], []
+    for name in SLOPE_ORDER[:2]:
+        group = [r for r in runs if r["control"] == name]
+        arm = dict(control=name, cpu=median(r["usage"]["total_cpu_s"] for r in group),
+                   peak=max(r["usage"]["sampled_peak_mib"] for r in group),
+                   drops=sum(r["drops"]["40:"] for r in group))
+        for op in "du":
+            arm[op] = dict(mbps=median(r[op]["mbps"] for r in group),
+                           gaps=sum(r[op]["gaps"] for r in group))
+            for key in ("first", "scheduled", "heartbeat", "active", "idle", "during_gap"):
+                times = [t for r in group for t in r[op][key]]
+                arm[op][key] = dict(n=len(times), **latency(times))
+        arms.append(arm)
+    for i in range(0, 6, 2):
+        a, b = sorted(runs[i:i+2], key=lambda r: r["control"] != "bounded")
+        gains.append({op: dict(p95_reduction=round(100*(1-b[op]["first_ms"]["p95"]/a[op]["first_ms"]["p95"]), 2),
+                               throughput_change=round(100*(b[op]["mbps"]/a[op]["mbps"]-1), 2))
+                      for op in "du"})
+    return dict(profile=profile, digest=digest, arms=arms, gain_pct=gains, runs=runs)
+
+
 def compare(rows, profile, digest):
-    check(profile in PROFILES+BALANCE+CATCHUP+DUET and len(rows) == 6, "expected a complete series")
+    check(profile in PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT and len(rows) == 6, "expected a complete series")
     check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad digest")
+    if profile in LIGHT:
+        result = light_comparison(rows, profile, digest)
+        if profile == "light-step":
+            result["before_drop"] = before_drop(rows)
+        return result
     order = BALANCE_ORDER if profile in BALANCE else ORDER
     if profile in CATCHUP:
         order = CATCHUP_ORDER
     if profile in DUET:
         order = DUET_ORDER
+    if profile in SLOPE:
+        order = SLOPE_ORDER
     runs = [pair(row, profile, digest, arm) for row, arm in zip(rows, order)]
     if profile in DUET:
         for run, row in zip(runs, rows):
@@ -111,12 +194,32 @@ def compare(rows, profile, digest):
                               a["d"]["peer_finish_ms"], b["d"]["peer_finish_ms"])],
                           **{op: round(100*(b[op]["total_mbps"]/a[op]["total_mbps"]-1), 2)
                              for op in "du"}))
-    return dict(profile=profile, digest=digest, arms=arms, gain_pct=gains, runs=runs)
+    result = dict(profile=profile, digest=digest, arms=arms, gain_pct=gains, runs=runs)
+    if profile == "slope-step":
+        result["before_drop"] = before_drop(rows)
+    return result
+
+
+def before_drop(rows):
+    """Retain both users' last two starts before each measured capacity cut."""
+    out = []
+    for row in rows:
+        cuts = {}
+        for rate, start, end in row["changes"][::2]:
+            per_peer = []
+            for peer in row["peers"]:
+                samples = [(i+1, a, b) for i, (a, b) in enumerate(peer["fresh"]) if a < start][-2:]
+                check(len(samples) == 2, "missing pre-drop samples")
+                per_peer.append([dict(seq=i, ms=round((b-a)/1e6, 3), crossed=b > end)
+                                 for i, a, b in samples])
+            cuts[str(rate)] = per_peer
+        out.append(cuts)
+    return out
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=PROFILES+BALANCE+CATCHUP+DUET)
+    parser.add_argument("profile", choices=PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT)
     parser.add_argument("path", type=Path)
     parser.add_argument("digest")
     args = parser.parse_args()

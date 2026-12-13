@@ -3,7 +3,8 @@
 // from tiny application-limited ACK bursts or count idle time as delivery.
 type deliveryControl struct {
     flightOnly, rapid, pulse, balance, catchup bool
-    ledger, boost, bounded bool
+    ledger, boost, bounded, slope bool
+    startDelay time.Duration
     bank, sentAt time.Duration
     progress congestion.ByteCount
     bulkAt time.Duration
@@ -43,6 +44,7 @@ func (d *deliveryControl) observe(now, base, smooth time.Duration, ceiling conge
     }
     if d.last == 0 || now < d.last || now-d.last > 3*interval {
         if d.compensate { d.cancel(ceiling) }
+        d.startDelay = smooth-base
         d.start, d.delivered, d.clean = now, 0, false
         if d.ledger { d.bank, d.boost = 0, false }
     }
@@ -59,7 +61,15 @@ func (d *deliveryControl) observe(now, base, smooth time.Duration, ceiling conge
             window = short
         }
     }
+    // React one RTT earlier to a growing queue. A falling or stable
+    // delay, sparse ACKs and all increases still use the full window.
+    if d.slope && elapsed >= interval/2 && d.delivered >= 16*1024 &&
+        smooth-base > max(8*time.Millisecond, base/5) &&
+        smooth-base-d.startDelay >= max(3*time.Millisecond, base/10) {
+        window = interval/2
+    }
     if elapsed < window { return }
+    d.startDelay = smooth-base
     defer func() { d.start, d.delivered = now, 0 }()
     if d.ledger { d.boost = false }
     previous := d.clean

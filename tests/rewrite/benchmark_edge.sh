@@ -49,7 +49,7 @@ run_case() {
         systemd-run --expand-environment=no --quiet --wait --collect --pipe \
             --setenv="XRAY=${XRAY:-/usr/local/lib/xcli/xray}" \
             --setenv="BENCH_PROBE_EVENTS=${probe_events:-0}" --setenv="BENCH_UPLOAD_MIB=${upload_mib:-0}" \
-            --setenv="BENCH_PROBE_US=${probe_us:-62500}" --setenv="BENCH_PATH_PAIR=${path_pair:-0}" --setenv="BENCH_FACTOR=${factor:-0}" --setenv="BENCH_STAGGER=${stagger:-0}" --setenv="BENCH_SHARE=${share:-0}" --setenv="BENCH_RESTORE=${restore:-100}" --setenv="BENCH_WINDOWS=${windows:-1}" --setenv="BENCH_WAVE=${wave:-0}" \
+            --setenv="BENCH_PROBE_US=${probe_us:-62500}" --setenv="BENCH_PATH_PAIR=${path_pair:-0}" --setenv="BENCH_FACTOR=${factor:-0}" --setenv="BENCH_STAGGER=${stagger:-0}" --setenv="BENCH_LIGHT_PEER=${light_peer:-0}" --setenv="BENCH_SHARE=${share:-0}" --setenv="BENCH_RESTORE=${restore:-100}" --setenv="BENCH_WINDOWS=${windows:-1}" --setenv="BENCH_WAVE=${wave:-0}" \
             --setenv="BENCH_COMPENSATION=${compensation:-1}" --setenv="BENCH_CONTROL=${control:-off}" --setenv="BENCH_STEP=${step:-0}" \
             --setenv="BENCH_FLOW_CAP=${flow_cap:-0}" --setenv="BENCH_BRUTAL_MBPS=${flow_rate:-60}" \
             --setenv="BENCH_FLOW=${flow:-0}" --setenv="BENCH_GROUP=${group:-off}" --setenv="BENCH_PATTERN=${pattern:-0}" --setenv="BENCH_DEMAND=${demand:-off}" --setenv="BENCH_METER=${meter:-off}" --setenv="BENCH_PLAIN_PATH=${plain_path:-0}" --setenv="BENCH_RESERVE_BURST=${reserve_burst:-0}" --setenv="BENCH_TRIAL_SERVER=${BENCH_TRIAL_SERVER:-}" \
@@ -232,6 +232,8 @@ case "${1:-baseline}" in
             if [ "$reserve" = warm ]; then group=recovery meter=mapped; fi
             run_case 1 hysteria 0 "$loss" 0
         done ;;
+    dial-hy2-slope|dial-hy2-slope-step|dial-hy2-slope-weak|\
+    dial-hy2-light|dial-hy2-light-step|dial-hy2-light-weak|\
     dial-hy2-duet|dial-hy2-duet-step|\
     dial-hy2-catchup|dial-hy2-catchup-late|dial-hy2-catchup-step|dial-hy2-catchup-weak|\
     dial-hy2-balance-late|dial-hy2-balance|dial-hy2-balance-weak|dial-hy2-balance-step|dial-hy2-balance-fixed|\
@@ -246,6 +248,8 @@ case "${1:-baseline}" in
         esac
         a=stock b=rapid
         case "$1" in
+            dial-hy2-slope*) a=bounded b=slope ;;
+            dial-hy2-light*) a=bounded b=slope light_peer=1 ;;
             dial-hy2-duet*) a=rapid b=pulse ;;
             dial-hy2-balance*) a=rapid b=balance ;;
             dial-hy2-catchup*) a=balance b=catchup ;;

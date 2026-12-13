@@ -18,13 +18,14 @@ def render(raw):
         trial *deliveryControl""").replace("bs.pacer = ", """
     mode := os.Getenv("XCLI_PACING_FIXTURE")
     if os.Getenv("XCLI_PACING_TRACE") == "1" { bs.trace = &sendTrace{} }
-    ledger := mode == "ledger" || mode == "bounded"
+    slope := mode == "slope"
+    ledger := mode == "ledger" || mode == "bounded" || slope
     pulse := mode == "pulse"
     balance := mode == "balance" || mode == "catchup"
     credit := mode == "credit" || mode == "carry"
     if mode == "adaptive" || mode == "flight" || mode == "rapid" || credit || balance || pulse || ledger {
         bs.trial = &deliveryControl{rate: bs.bps, flightOnly: mode == "flight", rapid: mode == "rapid" || credit || balance || pulse || ledger, pulse: pulse,
-            ledger: ledger && !disableLossCompensation, bounded: mode == "bounded",
+            ledger: ledger && !disableLossCompensation, bounded: mode == "bounded" || slope, slope: slope,
             balance: balance, catchup: mode == "catchup",
             compensate: credit && !disableLossCompensation, carry: mode == "carry"}
     }

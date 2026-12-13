@@ -240,7 +240,12 @@ if GROUP == "rebound" and FACTOR != 5:
 if FACTOR == 5 and not (WINDOWS == 3 and CONTROL == "rapid" and RESERVE == "warm"
                         and GROUP in ("recovery", "rebound") and METER == "mapped"):
     raise ValueError("invalid repeated burst arm")
-if CONTROL in ("ledger", "bounded") and FACTOR not in (6, 7):
+LIGHT_PEER = os.getenv("BENCH_LIGHT_PEER", "0") == "1"
+if LIGHT_PEER and not (SHARE and CONTROL in ("bounded", "slope")):
+    raise ValueError("invalid interactive comparison")
+if CONTROL == "slope" and not SHARE:
+    raise ValueError("requires shared queue")
+if CONTROL in ("ledger", "bounded") and FACTOR not in (6, 7) and not (SHARE and CONTROL == "bounded"):
     raise ValueError("invalid ledger trial")
 if FACTOR in (6, 7) and (WINDOWS != (1 if FACTOR == 6 else 45) or RESERVE != "warm"):
     raise ValueError("invalid trace trial")
@@ -254,7 +259,7 @@ if STAGGER and not (SHARE and STAGGER == 2 and CONTROL in ("rapid", "balance", "
     raise ValueError("invalid shared offset")
 if CONTROL in ("balance", "catchup") and not SHARE:
     raise ValueError("balance requires a single shared fixture")
-if SHARE and not (WAVE and WINDOWS == 1 and CONTROL in ("stock", "rapid", "balance", "catchup", "pulse")):
+if SHARE and not (WAVE and WINDOWS == 1 and CONTROL in ("stock", "rapid", "balance", "catchup", "pulse", "bounded", "slope")):
     raise ValueError("invalid shared profile")
 if FACTOR == 7:
     if os.getenv("BENCH_COMPENSATION") != "1" or os.getenv("BENCH_STEP") != "1":
@@ -264,7 +269,7 @@ elif WINDOWS != 1 and not ((WINDOWS == 45 or FACTOR == 5) and WAVE and CONTROL i
     raise ValueError("invalid stability trial")
 if (WAVE and CONTROL == "off") or (not WAVE and CONTROL in ("flight", "rapid", "credit", "carry", "balance", "catchup", "pulse")):
     raise ValueError("invalid wave profile")
-if CONTROL != "off" and (CONTROL not in ("stock", "adaptive", "flight", "rapid", "credit", "carry", "balance", "catchup", "pulse", "ledger", "bounded") or not TRIAL_SERVER
+if CONTROL != "off" and (CONTROL not in ("stock", "adaptive", "flight", "rapid", "credit", "carry", "balance", "catchup", "pulse", "ledger", "bounded", "slope") or not TRIAL_SERVER
         or (not FACTOR and (RESERVE != "off" or ROLLOVER)) or os.getenv("BENCH_FLOW") != "3" or os.getenv("BENCH_FLOW_CAP") != "100"
         or RATE != 60 or os.getenv("BENCH_STEP") not in ("0", "1")):
     raise ValueError("invalid controller profile")
@@ -967,7 +972,8 @@ def shared_flow(ports, target, processes):
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         peers = list(pool.map(actor, range(2)))
-    if len(target.accepts) != sum(len(p["fresh"])+3 for p in peers):
+    expected = [75, 145 if LIGHT_PEER else 75]
+    if len(target.accepts) != sum(expected) or [p["accepts"] for p in peers] != expected:
         raise RuntimeError("unexpected number of shared exit opens")
     print(json.dumps(dict(peers=peers)), flush=True)
 
@@ -981,6 +987,7 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
     start_cpu = time.process_time()
 
     upload_sent = [] if UPLOAD_MIB else None
+    light = LIGHT_PEER and shared[2] == 1
 
     def transfer(op, stream):
         if STAGGER and shared[2] == 1 and op == b"d":
@@ -1025,7 +1032,9 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
         for index, op in enumerate((b"d", b"u")):
             due = origin + index*20_000_000_000
             time.sleep(max(0, (due-time.monotonic_ns())/1e9))
-            jobs = [pool.submit(transfer, op, i) for i in range(PARALLEL)]
+            if light and index:
+                upload_probes = pool.submit(fresh_requests, connect, due)
+            jobs = [] if light else [pool.submit(transfer, op, i) for i in range(PARALLEL)]
             beats = []
             for tick in range(80):
                 scheduled = due + tick*250_000_000
@@ -1041,11 +1050,13 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
             events.append(dict(op=op.decode(), beats=beats,
                                streams=[[t-due for t in job.result()] for job in jobs]))
         time.sleep(max(0, (origin+40_000_000_000-time.monotonic_ns())/1e9))
-    if sorted(i for i, _ in target.phases) != list(range(PARALLEL)):
+    if sorted(i for i, _ in target.phases) != ([] if light else list(range(PARALLEL))):
         raise RuntimeError("incomplete uploads")
     extra = {}
     if WAVE:
         extra.update(fresh=probes.result(), accepts=len(target.accepts))
+        if light:
+            extra.update(upload_fresh=upload_probes.result())
     if CONTROL != "off":
         if os.environ["BENCH_COMPENSATION"] == "0":
             extra.update(compensation=False)
@@ -1088,6 +1099,8 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
                           elapsed_ns=time.monotonic_ns()-origin, events=events, resources=records,
                           packets=udp_packets()-packet_start, throttles=throttles()-before)
     if shared:
+        if light:
+            result.update(width=0, bytes_per_stream=0)
         return dict(result, actor=shared[2])
     print(json.dumps(result), flush=True)
 

@@ -2089,3 +2089,48 @@ delivery. At the midpoint of each exit gap over 100 ms the checker
 counts completed chunks at all four locations and records their
 enclosing intervals. Only a complete enter, drained and leave
 sequence can match a midpoint to a client ProbeRTT interval.
+
+### Rising queue delay with two users
+
+Use the Xray 1b1647c checkout and Go 1.27.5 described above.
+From tests/rewrite, set LAB_HOST to the isolated Linux lab host
+and XRAY_SOURCE to the source checkout. Run each series into a
+fresh directory. The same test core serves both arms.
+
+```sh
+set -eu
+OUT=$(mktemp -d)
+GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH) CGO_ENABLED=1 \
+    python3 build_reserve.py "$XRAY_SOURCE" --race --pacing --meter --cohort
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+    python3 build_reserve.py "$XRAY_SOURCE" "$OUT/trial" --pacing --meter --cohort
+sha=$(shasum -a 256 "$OUT/trial" | cut -d ' ' -f1)
+for mode in slope slope-step slope-weak light light-step light-weak; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-$mode" --trial-server "$OUT/trial" > "$OUT/$mode.jsonl"
+    python3 check_share.py "$mode" "$OUT/$mode.jsonl" "$sha" > "$OUT/$mode.json"
+done
+```
+
+Each profile uses Bounded/Slope, Slope/Bounded and Bounded/Slope
+in that order. Slope checks a growing smoothed RTT after half a
+sampling interval, with a minimum of 16 KiB acknowledged. It uses
+the same reduction formula as Bounded. No communication between
+senders is needed. Both use ordinary SOCKS exits without preparation.
+
+Two original Xray clients use distinct synthetic users. A bulk
+client downloads 64 MiB, then uploads 64 MiB at second 20 and
+makes 72 fresh requests at 125 ms intervals during download.
+In slope profiles both clients carry this load. In light profiles
+the second client makes only 72 fresh requests in each phase.
+Both clients keep one persistent echo with four probes per second.
+Each new open includes authentication and CONNECT on a fixed route.
+The fixture checks the user at the exit and rejects a route mismatch.
+
+The interactive client starts probes over nine seconds of each
+phase. For upload inspect both active and idle buckets, split by
+the time of the last verified bulk chunk. A gap means two verified
+chunk completions more than 100 ms apart. The during_gap bucket
+uses request start times. No client BBR event tracing is enabled.
+The two step profiles retain the last two requests per client
+before each measured capacity reduction. Inspect P99, per-user
+P95, goodput and fairness when assessing the candidate.
