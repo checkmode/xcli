@@ -202,14 +202,19 @@ CONTROL = os.getenv("BENCH_CONTROL", "off")
 WAVE = os.getenv("BENCH_WAVE") == "1"
 WINDOWS = int(os.getenv("BENCH_WINDOWS", "1"))
 SHARE = os.getenv("BENCH_SHARE") == "1"
-if SHARE and not (WAVE and WINDOWS == 1 and CONTROL in ("stock", "rapid")):
+STAGGER = int(os.getenv("BENCH_STAGGER", "0"))
+if STAGGER and not (SHARE and STAGGER == 2 and CONTROL in ("rapid", "balance")):
+    raise ValueError("invalid shared offset")
+if CONTROL == "balance" and not SHARE:
+    raise ValueError("balance requires a single shared fixture")
+if SHARE and not (WAVE and WINDOWS == 1 and CONTROL in ("stock", "rapid", "balance")):
     raise ValueError("invalid shared profile")
 if WINDOWS != 1 and not (WINDOWS == 45 and WAVE and CONTROL in ("stock", "rapid")
                           and os.getenv("BENCH_COMPENSATION") == "0" and os.getenv("BENCH_STEP") == "1"):
     raise ValueError("invalid stability trial")
-if (WAVE and CONTROL == "off") or (not WAVE and CONTROL in ("flight", "rapid", "credit", "carry")):
+if (WAVE and CONTROL == "off") or (not WAVE and CONTROL in ("flight", "rapid", "credit", "carry", "balance")):
     raise ValueError("invalid wave profile")
-if CONTROL != "off" and (CONTROL not in ("stock", "adaptive", "flight", "rapid", "credit", "carry") or not TRIAL_SERVER
+if CONTROL != "off" and (CONTROL not in ("stock", "adaptive", "flight", "rapid", "credit", "carry", "balance") or not TRIAL_SERVER
         or RESERVE != "off" or os.getenv("BENCH_FLOW") != "3" or os.getenv("BENCH_FLOW_CAP") != "100"
         or RATE != 60 or ROLLOVER or os.getenv("BENCH_STEP") not in ("0", "1")):
     raise ValueError("invalid controller profile")
@@ -913,6 +918,8 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
     start_cpu = time.process_time()
 
     def transfer(op, stream):
+        if STAGGER and shared[2] == 1 and op == b"d":
+            time.sleep(max(0, (origin+STAGGER*10**9-time.monotonic_ns())/1e9))
         steps = [time.monotonic_ns()] if CHAIN else []
         if CHAIN:
             for n in range(2):

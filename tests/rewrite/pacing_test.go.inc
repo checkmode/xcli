@@ -249,3 +249,56 @@ func TestCarryThinInterval(t *testing.T) {
 		}
 	}
 }
+
+func TestPairBudget(t *testing.T) {
+	var p pairBudget
+	a, b, c := new(deliveryControl), new(deliveryControl), new(deliveryControl)
+	if p.mix(a, 100, 10, 60, 40) != 40 || p.mix(b, 101, 10, 60, 60) != 50 ||
+		p.mix(c, 102, 10, 60, 30) != 30 || p.mix(a, 103, 10, 60, 20) != 40 ||
+		p.mix(b, 104, 10, 80, 80) != 80 || p.mix(a, 105, 10, 60, 25) != 25 ||
+		p.mix(b, 106, 10, 60, 55) != 40 || p.mix(a, 127, 10, 60, 60) != 60 ||
+		p.mix(c, 128, 10, 60, 30) != 45 {
+		t.Fatal("unexpected sharing, stale sample or invalid pair")
+	}
+	t.Setenv("XCLI_PACING_FIXTURE", "balance")
+	done := make(chan bool, 2)
+	for range 2 {
+		s := NewBrutalSender(7500000, true)
+		if !s.trial.balance || !s.trial.rapid || s.trial.compensate {
+			t.Fatal("wrong mode")
+		}
+		go func() {
+			for i := range 1000 {
+				p.mix(s.trial, time.Duration(i+200), 10, 60, 30)
+			}
+			done <- true
+		}()
+	}
+	<-done
+	<-done
+}
+
+func TestPairUsesLoadedSamples(t *testing.T) {
+	t.Setenv("XCLI_PACING_FIXTURE", "balance")
+	const cap = 7500000
+	const base = 40 * time.Millisecond
+	a := NewBrutalSender(cap, true).trial
+	b := NewBrutalSender(cap, true).trial
+	step := func(d *deliveryControl, ms int, delay time.Duration, size congestion.ByteCount) {
+		d.observe(time.Duration(ms)*time.Millisecond, base, base+delay, cap,
+			[]congestion.AckedPacketInfo{{BytesAcked: size}})
+	}
+	step(a, 1000, 0, 100)
+	step(b, 1001, 0, 100)
+	step(a, 1080, base, 160000)
+	step(b, 1081, 0, 600000)
+	if a.rate != cap*55/100 || b.rate != (cap+cap*55/100)/2 {
+		t.Fatalf("missing exchange %d %d", a.rate, b.rate)
+	}
+	step(a, 1160, 0, 100)
+	step(a, 1240, 0, 100)
+	step(b, 1241, 0, 1200000)
+	if b.rate != (cap+cap*55/100)/2*5/4 {
+		t.Fatal("thin traffic renewed a stale offer", b.rate)
+	}
+}

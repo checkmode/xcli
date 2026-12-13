@@ -57,3 +57,38 @@ class Shared(unittest.TestCase):
         data["peers"][0]["queues"]["40:"]["bytes"] //= 2
         with self.assertRaises(ValueError):
             pair(data, "share", "a"*64, "stock")
+
+    def test_stagger_applies_to_second_download_only(self):
+        from check_share import BALANCE_ORDER
+        rows = [fixture(c) for c in BALANCE_ORDER]
+        with self.assertRaises(ValueError):
+            compare(rows, "balance-late", "a"*64)
+        for data in rows:
+            stream = data["peers"][1]["events"][0]["streams"][0]
+            stream[:] = [t+2*10**9 for t in stream]
+        x = compare(rows, "balance-late", "a"*64)
+        self.assertEqual([a["control"] for a in x["arms"]], ["rapid", "balance"])
+        self.assertEqual(x["arms"][0]["d"]["tail_chunks"], 50)
+        self.assertEqual(x["arms"][0]["d"]["finish_gap_ms"], 2000)
+        self.assertEqual(len(x["runs"][0]["d"]["chunks"]), 7)
+        self.assertEqual(len(x["runs"][0]["u"]["chunks"]), 9)
+        for mode in ("balance", "share", "balance-step", "balance-fixed"):
+            with self.assertRaises(ValueError):
+                compare(rows, mode, "a"*64)
+        rows[-1]["peers"][1]["events"][1]["streams"][0][0] += 2*10**9
+        with self.assertRaises(ValueError):
+            compare(rows, "balance-late", "a"*64)
+
+    def test_alternation_and_profiles(self):
+        from check_share import BALANCE_ORDER
+        rows = [fixture(c) for c in BALANCE_ORDER]
+        for data in rows:
+            if data["peers"][0]["control"] == "rapid":
+                for peer in data["peers"]:
+                    for sample in peer["fresh"]:
+                        sample[1] += 250_000_000
+        x = compare(rows, "balance", "a"*64)
+        self.assertEqual([p["p95_reduction"] for p in x["gain_pct"]], [50]*3)
+        for mode in ("share", "balance-weak", "balance-fixed", "balance-step"):
+            with self.assertRaises(ValueError):
+                compare(rows, mode, "a"*64)

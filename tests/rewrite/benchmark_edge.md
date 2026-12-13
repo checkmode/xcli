@@ -1552,3 +1552,32 @@ for m in share share-weak share-step share-fixed; do
     python3 check_share.py "$m" "$OUT/$m.jsonl" "$sha" > "$OUT/$m.json"
 done
 ```
+
+### Sharing rate proposals between two senders
+
+Balance compares Rapid with a lab-only coordinator. Both clients are
+unchanged. Two senders behind the known shared bottleneck publish
+their own Rapid proposals under a lock once per qualifying sample,
+never once per packet. A sender uses the midpoint only if the other
+sample is recent (at most two observation intervals), has the same
+ceiling and is not from the future. Tiny ACK samples do not renew an
+offer. The coordinator has exactly two slots for the lifetime of this
+isolated process. It must never be enabled for unrelated routes.
+
+Use the build and hash procedure in the previous section. Repeat
+the same loop with this list of modes.
+
+```sh
+for m in balance balance-weak balance-step balance-fixed balance-late; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-$m" --trial-server "$OUT/pacing" > "$OUT/$m.jsonl"
+    python3 check_share.py "$m" "$OUT/$m.jsonl" "$sha" > "$OUT/$m.json"
+done
+```
+
+Fixed is a repeatability control as neither algorithm boosts above
+the ceiling. Late delays only the second user's bulk download by two
+seconds. Both clients start their probes together. Report rates from
+the common phase origin, including that delay. Count full shared
+seconds from t=3 s for late downloads. Count payload chunks completed
+strictly after the earlier final payload chunk as tail chunks. The
+completion gap includes the final application acknowledgement on upload.

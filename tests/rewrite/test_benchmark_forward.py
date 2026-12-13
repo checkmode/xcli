@@ -279,6 +279,8 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-joint-cut", "dial-hy2-joint-pairs", "dial-hy2-joint-quads",
                 "dial-hy2-joint-boundary", "dial-hy2-joint-feedback",
                 "dial-hy2-fixed", "dial-hy2-fixed-weak",
+                "dial-hy2-balance", "dial-hy2-balance-step", "dial-hy2-balance-weak",
+                "dial-hy2-balance-fixed", "dial-hy2-balance-late",
                 "dial-hy2-share", "dial-hy2-share-step", "dial-hy2-share-weak", "dial-hy2-share-fixed",
                 "dial-hy2-wave-soak-rapid", "dial-hy2-wave-soak-stock",
                 "dial-hy2-wave-carry", "dial-hy2-wave-carry-pair", "dial-hy2-wave-carry-direct",
@@ -316,9 +318,11 @@ class EdgeModes(unittest.TestCase):
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
-                    if mode.startswith("dial-hy2-share"):
-                        self.assertEqual([r["CONTROL"] for r in rows], "stock rapid rapid stock stock rapid".split())
+                    if mode.startswith(("dial-hy2-share", "dial-hy2-balance")):
+                        a, b = ("rapid", "balance") if "balance" in mode else ("stock", "rapid")
+                        self.assertEqual([r["CONTROL"] for r in rows], [a, b, b, a, a, b])
                         for r in rows:
+                            self.assertEqual(r["STAGGER"], "2" if mode.endswith("late") else "0")
                             self.assertEqual((r["SHARE"], r["WAVE"], r["FLOW"], r["WINDOWS"]), ("1", "1", "3", "1"))
                             self.assertEqual(r["STEP"], "1" if mode.endswith("step") else "0")
                             self.assertEqual(r["COMPENSATION"], "0" if mode.endswith("fixed") else "1")

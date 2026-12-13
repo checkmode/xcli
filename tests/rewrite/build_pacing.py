@@ -13,12 +13,13 @@ SHA = "b60f1ccf6ceabb5fbd370b7ea8c016105226a3c8a5e7f9ae7f41dcd12bdccbc4"
 def render(raw):
     if hashlib.sha256(raw).hexdigest() != SHA:
         raise ValueError("requires Xray 1b1647c brutal.go")
-    text = raw.decode().replace("type BrutalSender struct {", """type BrutalSender struct {
+    text = raw.decode().replace('import (', 'import (\n "sync"').replace("type BrutalSender struct {", """type BrutalSender struct {
         trial *deliveryControl""").replace("bs.pacer = ", """
     mode := os.Getenv("XCLI_PACING_FIXTURE")
+    balance := mode == "balance"
     credit := mode == "credit" || mode == "carry"
-    if mode == "adaptive" || mode == "flight" || mode == "rapid" || credit {
-        bs.trial = &deliveryControl{rate: bs.bps, flightOnly: mode == "flight", rapid: mode == "rapid" || credit,
+    if mode == "adaptive" || mode == "flight" || mode == "rapid" || credit || balance {
+        bs.trial = &deliveryControl{rate: bs.bps, flightOnly: mode == "flight", rapid: mode == "rapid" || credit || balance, balance: balance,
             compensate: credit && !disableLossCompensation, carry: mode == "carry"}
     }
     bs.pacer = """).replace("return congestion.ByteCount(float64(bs.bps)", """

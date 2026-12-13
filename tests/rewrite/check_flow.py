@@ -15,7 +15,7 @@ CC_ORDER = (60, 0, 0, 60, 60, 0)
 TICK = 250_000_000
 
 
-def event(record, width, op, chain=False, sustained=False):
+def event(record, width, op, chain=False, sustained=False, *, offset=0):
     volume = LONG_VOLUME if sustained else VOLUME
     size = 256//width + 3 if sustained else (10 if chain else 7)
     streams = record["streams"]
@@ -24,7 +24,7 @@ def event(record, width, op, chain=False, sustained=False):
           "incomplete phase")
     for times in streams:
         check(len(times) == size and all(type(t) is int for t in times)
-              and 0 <= times[0] < 100_000_000 and times[-1] < 20_000_000_000
+              and offset <= times[0] < offset+100_000_000 and times[-1] < 20_000_000_000
               and all(b > a for a, b in zip(times, times[1:])), "bad payload milestones")
     extra = {}
     if chain:
@@ -100,7 +100,7 @@ def summarize(group):
     return summary
 
 
-def trial(row, loss, mode, width, rate, exit_rtt=40, digest=None, arm=None, *, shared=False):
+def trial(row, loss, mode, width, rate, exit_rtt=40, digest=None, arm=None, *, shared=False, download_offset=0):
     chain = digest is not None
     sustained = mode != "short"
     volume = LONG_VOLUME if sustained else VOLUME
@@ -126,7 +126,8 @@ def trial(row, loss, mode, width, rate, exit_rtt=40, digest=None, arm=None, *, s
     else:
         check("cap_mbps" not in row and "queues" not in row, "unexpected access cap")
     return dict(**extra, width=width, usage=usage, packets=row["packets"],
-                **{op: event(r, width, op, chain, sustained) for op, r in zip("du", row["events"])})
+                **{op: event(r, width, op, chain, sustained, offset=download_offset if op == "d" else 0)
+                   for op, r in zip("du", row["events"])})
 
 
 def compare(rows, loss, digest=None, exit_rtt=40, mode="short", *, controller=False, baseline="stock"):

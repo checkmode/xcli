@@ -2,7 +2,7 @@
 // Per connection, only enabled in the isolated trial. Do not infer capacity
 // from tiny application-limited ACK bursts or count idle time as delivery.
 type deliveryControl struct {
-    flightOnly, rapid bool
+    flightOnly, rapid, balance bool
     clean, compensate, carry, stalled bool
     allowance, until, idleAt time.Duration
     rate, delivered congestion.ByteCount
@@ -72,6 +72,11 @@ func (d *deliveryControl) observe(now, base, smooth time.Duration, ceiling conge
             d.cancel(ceiling)
         }
     }
+    if d.balance {
+        defer func() {
+            d.rate = labPair.mix(d, now, interval, ceiling, d.rate)
+        }()
+    }
     switch {
     case delay > max(8*time.Millisecond, base/5):
         // Drain the backlog but limit damage from a single delayed ACK batch.
@@ -87,4 +92,39 @@ func (d *deliveryControl) observe(now, base, smooth time.Duration, ceiling conge
             d.until, d.allowance = now+d.allowance, 0
         }
     }
+}
+
+// Exactly one known bottleneck per disposable fixture process. Exchange
+// rate proposals only at sample boundaries. No cross-sender field reads.
+type proposal struct {
+    sender *deliveryControl
+    at time.Duration
+    ceiling, rate congestion.ByteCount
+}
+
+type pairBudget struct {
+    mu sync.Mutex
+    slots [2]proposal
+}
+
+var labPair pairBudget
+
+func (p *pairBudget) mix(sender *deliveryControl, now, interval time.Duration, ceiling, rate congestion.ByteCount) congestion.ByteCount {
+    p.mu.Lock()
+    defer p.mu.Unlock()
+    index := -1
+    for i, v := range p.slots {
+        if v.sender == sender {
+            index = i
+            break
+        }
+        if v.sender == nil || now-v.at > 2*interval { index = i }
+    }
+    if index < 0 { return rate }
+    p.slots[index] = proposal{sender, now, ceiling, rate}
+    other := p.slots[1-index]
+    if other.sender == nil || other.ceiling != ceiling || now < other.at || now-other.at > 2*interval {
+        return rate
+    }
+    return rate + (other.rate-rate)/2
 }
