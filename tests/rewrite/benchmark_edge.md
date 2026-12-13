@@ -2965,3 +2965,37 @@ change times. Decisions use wall clock samples converted to the runner's
 monotonic timeline with an endpoint drift check. The next two decisions
 must arrive within 250 ms. Delay is smoothed RTT minus minimum RTT.
 It includes effects outside the simulated access queue.
+
+### Reversible one-RTT probe
+
+Use the same dedicated Linux host, pristine Xray module and toolchain
+as the feedback series. The overlay is only included with --probe.
+
+```sh
+set -eu
+python3 -B tests/rewrite/build_grid.py --probe "$src"
+python3 -B tests/rewrite/build_grid.py --probe "$src" ./pulse-trial
+digest=$(sha256sum ./pulse-trial | cut -d' ' -f1)
+for profile in step weak steady; do
+    python3 -B tests/rewrite/run_edge_remote.py "$lab" "dial-hy2-rttprobe-$profile" \
+        --trial-server ./pulse-trial > "$profile.jsonl"
+    python3 -B tests/rewrite/check_rttprobe.py "$profile" "$profile.jsonl" "$digest"
+done
+```
+
+The baseline uses Bounded with the same sender meter and decision log.
+After a clean sample below two thirds of nominal, the treatment raises
+the pacing target for one minimum RTT. It preserves the flight limit.
+The planned excess is bounded by 12.5% of one RTT of traffic at the
+current rate, four milliseconds at that rate, and 16 KiB. The first
+send callback at or after the deadline restores the prior target. The
+next complete observation can allow a larger increase if two minimum
+RTTs elapsed, delivery reached 102% of the unprobed rate and delay
+stayed below the greater of 2 ms and one twenty-fourth of minimum RTT.
+
+The checker reconstructs the rate transitions, start and stop pairs,
+confirmation decisions and planned budgets. Observed excess is the
+QUIC sender's callback bytes through the stopping packet minus the
+pre-probe rate multiplied by elapsed time. This estimate includes
+scheduling bursts, retransmissions and the final packet. It can be
+negative and does not isolate additional bytes caused by the change.

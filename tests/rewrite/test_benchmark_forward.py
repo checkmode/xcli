@@ -322,6 +322,7 @@ class EdgeModes(unittest.TestCase):
                 *(f"dial-hy2-split-{suffix}" for suffix in ("steady", "step", "weak", "cut", "bulk")),
                 *(f"dial-hy2-{kind}{suffix}" for kind in ("slope", "light") for suffix in ("", "-weak", "-step")),
                 "dial-hy2-share", "dial-hy2-share-step", "dial-hy2-share-weak", "dial-hy2-share-fixed",
+                *(f"dial-hy2-rttprobe-{kind}" for kind in ("step", "weak", "steady")),
                 *(f"dial-hy2-feedback-{kind}" for kind in ("step", "weak", "steady")),
                 *(f"dial-hy2-grid-{kind}" for kind in ("step", "weak", "steady")),
                 *(f"dial-hy2-ceiling-{kind}" for kind in ("step", "weak", "steady")),
@@ -582,12 +583,14 @@ class EdgeModes(unittest.TestCase):
                             self.assertEqual(r["LOSS"], "0.25%" if mode.endswith("weak") else "0%")
                         continue
                     self.assertTrue(all(r["SHARE"] == "0" for r in rows))
-                    if mode.startswith(("dial-hy2-core-", "dial-hy2-ceiling-", "dial-hy2-grid-", "dial-hy2-feedback-")):
+                    if mode.startswith(("dial-hy2-core-", "dial-hy2-ceiling-", "dial-hy2-grid-", "dial-hy2-feedback-", "dial-hy2-rttprobe-")):
+                        from check_rttprobe import ORDER as pulse_order
                         from check_feedback import ORDER as feedback_order
                         from check_grid import ORDER as grid_order
                         kind = mode.split("-")[-1]
                         soak = kind in ("stock", "bounded")
                         self.assertEqual([r["CONTROL"] for r in rows],
+                                         list(pulse_order) if "rttprobe" in mode else
                                          list(feedback_order) if "feedback" in mode else
                                          list(grid_order) if "grid" in mode else
                                          "bounded ceiling ceiling bounded bounded ceiling".split()

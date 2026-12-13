@@ -218,3 +218,34 @@ class RecoveryDecisions(unittest.TestCase):
                 decisions[2][3] = probe*94//100
                 with self.assertRaises(ValueError):
                     replay(decisions,mode)
+
+
+class PulseReplay(unittest.TestCase):
+    def test_probe(self):
+        from check_rttprobe import replay, RATE, MS, MODES
+        from benchmark_forward import PROBE_MODES
+        self.assertEqual(MODES,PROBE_MODES)
+        a = RATE*55//100
+        b = a+a//16
+        extra = 409600
+        c = b+(RATE-b)//2
+        points = [[400*MS,40*MS,10*MS,3000000,RATE,a,0,0,0,0,0,0,0],
+                  [480*MS,40*MS,0,a,a,b,extra,0,0,0,0,0,0],
+                  [560*MS,40*MS,0,b*105//100,b,c,0,40*MS,extra,200000,41*MS,80*MS,1]]
+        points.extend([i*80*MS,40*MS,5*MS,c,c,c,0,0,0,0,0,0,0] for i in range(8,110))
+        p, = replay(points,"rttprobe",[])
+        self.assertEqual(p["budget"],16384)
+        self.assertEqual(p["stop_ms"],41)
+        q, = replay(points,"rttprobe",[[35,100*MS,101*MS],[100,500*MS,501*MS]])
+        self.assertTrue(q["crossing"])
+        self.assertFalse(q["during"] or q["after"])
+        q, = replay(points,"rttprobe",[[35,100*MS,101*MS],[100,600*MS,601*MS]])
+        self.assertTrue(q["during"])
+        self.assertFalse(q["crossing"])
+        for column,value in ((2,4*MS),(3,b),(7,0),(8,extra+1),(9,0),(10,38*MS),(11,40*MS),(12,0)):
+            bad = [v[:] for v in points]
+            bad[2][column] = value
+            with self.assertRaises(ValueError):
+                replay(bad,"rttprobe",[])
+        with self.assertRaises(ValueError):
+            replay(points,"rttbase",[])

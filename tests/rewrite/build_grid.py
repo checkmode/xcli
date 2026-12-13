@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]/"rewrite/core"))
 import build
 
 
-def experiment(source, output, *, feedback=False):
+def experiment(source, output, *, feedback=False, probe=False):
     root = build.ROOT
     s = (root/"bounded.go.inc").read_text()
     change = build.replace
@@ -77,6 +77,28 @@ func TestGrid(t *testing.T) {
     }
 }
 """
+    if probe:
+        if feedback:
+            raise ValueError("choose one overlay")
+        s = change(s, "meter *sendMeter", "meter *sendMeter\n    probing bool\n    pulse ratePulse")
+        s = change(s, 'grid := mode=="grid00"', 'grid := mode=="rttbase" || mode=="rttprobe" || mode=="grid00"')
+        s = change(s, "b.bounded.fast = mode[5]=='1'", """b.bounded.fast = mode[5]=='1'
+            b.bounded.probing = mode=="rttprobe" """)
+        s = change(s, "{fast:d.fast,", "{probing:d.probing, fast:d.fast,")
+        s = change(s, "if d.boost {", "if d.pulse.extra>0 && d.pulse.stopped==0 {return d.rate+d.pulse.extra}; if d.boost {")
+        s = change(s, "if d.capped { return }", "d.pulse.account(now,size); if d.capped { return }")
+        s = change(s, "if total < 16*1024 { return }", "if total < 16*1024 { d.pulse=ratePulse{}; return }")
+        s = change(s, "delay := smooth-base", """delay := smooth-base
+    before,p:=d.rate,d.pulse
+    accepted:=d.measurePulse(now,base,delay,delivered,limit)""")
+        s = change(s, "d.rate = min(limit, d.rate+step)", """if accepted { step=max(step,(limit-d.rate)/2) }
+        d.rate = min(limit, d.rate+step)
+        if d.clean && p.extra==0 { d.beginPulse(now,base,limit) }""")
+        s = change(s, "d.bank >= interval/4\n    }", """d.bank >= interval/4
+    }
+    d.logPulse(now,base,delay,delivered,before,p,accepted)""")
+        s += Path(__file__).with_name("rttprobe.go.inc").read_text()
+        tests += Path(__file__).with_name("rttprobe_test.go.inc").read_text()
     if feedback:
         s = change(s, "meter *sendMeter", "meter *sendMeter\n    feedback bool\n    blocked congestion.ByteCount")
         s = change(s, 'grid := mode=="grid00"', 'grid := mode=="fbbase" || mode=="fbfast" || mode=="fback" || mode=="grid00"')
@@ -111,5 +133,6 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("output", nargs="?", type=Path)
     parser.add_argument("--feedback", action="store_true")
+    parser.add_argument("--probe", action="store_true")
     args = parser.parse_args()
-    experiment(args.source, args.output, feedback=args.feedback)
+    experiment(args.source, args.output, feedback=args.feedback, probe=args.probe)

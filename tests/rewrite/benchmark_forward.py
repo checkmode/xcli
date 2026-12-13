@@ -274,7 +274,9 @@ if CONTROL == "slope" and not SHARE:
     raise ValueError("requires shared queue")
 CORE_BUILD = os.getenv("BENCH_CORE_BUILD") == "1"
 RECOVERY_MODES = ("fbbase", "fbfast", "fback")
-GRID = (*RECOVERY_MODES, "grid00", "grid01", "grid10", "grid11")
+PROBE_MODES = ("rttbase", "rttprobe")
+DECISION_MODES = RECOVERY_MODES + PROBE_MODES
+GRID = (*DECISION_MODES, "grid00", "grid01", "grid10", "grid11")
 if CONTROL in ("ceiling", *GRID) and (not CORE_BUILD or WINDOWS != 1):
     raise ValueError("requires standalone short trial")
 if CORE_BUILD and not (CONTROL in ("stock", "bounded", "ceiling", *GRID) and WAVE and WINDOWS in (1, 45)
@@ -1229,7 +1231,7 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
             return [*steps, start, *points, time.monotonic_ns()]
 
     events = []
-    if FACTOR == 6 or CONTROL in RECOVERY_MODES:
+    if FACTOR == 6 or CONTROL in DECISION_MODES:
         clock_offset = time.time_ns()-time.monotonic_ns()
     session = connect() if persistent is None else contextlib.nullcontext(persistent)
     with session as live, ThreadPoolExecutor(max_workers=4) as pool:
@@ -1289,7 +1291,7 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
                 if len(meter) != 150:
                     raise RuntimeError("incomplete sender samples")
                 extra.update(meter=meter)
-                if CONTROL in RECOVERY_MODES:
+                if CONTROL in DECISION_MODES:
                     drift = time.time_ns()-time.monotonic_ns()-clock_offset
                     decisions = [list(map(int, line.split()))
                                  for line in Path("decisions.trace").read_text().splitlines()]
