@@ -214,6 +214,15 @@ WINDOWS = int(os.getenv("BENCH_WINDOWS", "1"))
 SHARE = os.getenv("BENCH_SHARE") == "1"
 FACTOR = int(os.getenv("BENCH_FACTOR", "0"))
 PROBE_US = int(os.getenv("BENCH_PROBE_US", "62500"))
+UPLOAD_MIB = int(os.getenv("BENCH_UPLOAD_MIB", "0"))
+PROBE_EVENTS = os.getenv("BENCH_PROBE_EVENTS", "0") == "1"
+if PROBE_EVENTS and not UPLOAD_MIB:
+    raise ValueError("BBR probe events require an upload comparison")
+if UPLOAD_MIB and not (UPLOAD_MIB in (2, 8) and FACTOR == 6 and CONTROL == "bounded"
+                       and GROUP == "recovery" and PROBE_US == 62500
+                       and os.getenv("BENCH_EXIT_DELAY") == os.getenv("BENCH_ACCESS_DELAY") == "20"
+                       and os.getenv("BENCH_RESTORE") == "100" and os.getenv("BENCH_COMPENSATION") == "1"):
+    raise ValueError("invalid upload timing profile")
 ARRIVAL = FACTOR == 6 and CONTROL == "bounded" and GROUP in ("recovery", "join")
 if PROBE_US != 62500 and not (ARRIVAL and PROBE_US in (30000, 95000)):
     raise ValueError("unsupported first probe offset")
@@ -853,11 +862,13 @@ FLOW_CHUNK = 256 * 1024
 FLOW_TOTAL = 64 * 1024**2
 
 
-def send_flow(sock, block):
+def send_flow(sock, block, stamps=None):
     if not LONG_FLOW:
         return sock.sendall(block)
     for i in range(FLOW_TOTAL // PARALLEL // FLOW_CHUNK):
         sock.sendall(block[:1] + bytes([i]) + block[2:FLOW_CHUNK])
+        if stamps is not None:
+            stamps.append(time.monotonic_ns())
 
 
 def read_flow(sock, block):
@@ -969,6 +980,8 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
     packet_start = udp_packets()
     start_cpu = time.process_time()
 
+    upload_sent = [] if UPLOAD_MIB else None
+
     def transfer(op, stream):
         if STAGGER and shared[2] == 1 and op == b"d":
             time.sleep(max(0, (origin+STAGGER*10**9-time.monotonic_ns())/1e9))
@@ -987,7 +1000,7 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
             if op == b"d":
                 points = read_flow(sock, target.blocks[stream])
             else:
-                send_flow(sock, target.blocks[stream])
+                send_flow(sock, target.blocks[stream], upload_sent)
                 if receive(sock, 1) != b"K":
                     raise RuntimeError("upload not acknowledged")
                 points = dict(target.phases)[stream]
@@ -1058,6 +1071,15 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
         for point in trace:
             point[0] -= clock_offset+origin
         extra.update(trace=trace, clock_drift_ns=drift, first_probe_us=PROBE_US)
+        if UPLOAD_MIB:
+            due = origin + 20_000_000_000
+            extra["upload"] = dict(window_mib=UPLOAD_MIB, app=[t-due for t in upload_sent])
+            if PROBE_EVENTS:
+                phases = [line.split() for line in Path("probe.trace").read_text().splitlines()]
+                extra["upload"]["phases"] = [[name, int(t)-clock_offset-due] for name, t in phases]
+            for key in ("ingress", "egress"):
+                stamps = json.loads(Path(key+".trace").read_text())
+                extra["upload"][key] = [t-clock_offset-due for t in stamps]
     if FACTOR:
         extra.update(block=FACTOR, authenticated=len(target.authenticated))
     stream_size = FLOW_TOTAL//PARALLEL if LONG_FLOW else len(BLOCKS)
@@ -2360,6 +2382,8 @@ def run():
             )
             if CONTROL != "off" and os.environ["BENCH_COMPENSATION"] == "0":
                 params["brutalDisableLossCompensation"] = True
+            if UPLOAD_MIB:
+                params.update(initStreamReceiveWindow=UPLOAD_MIB << 20, maxStreamReceiveWindow=UPLOAD_MIB << 20)
             hy_in = dict(
                 listen=HOST, port=hy_port, protocol="hysteria",
                 settings=dict(
@@ -2466,6 +2490,8 @@ def run():
                 raise RuntimeError("requires a private namespace and verified trial server")
             server_env = dict(env, XCLI_PACING_TRACE="1" if FACTOR == 6 else "0", XCLI_PACING_FIXTURE=CONTROL, XCLI_RESERVE_FIXTURE=RESERVE, XCLI_RESERVE_METER=METER,
                               XCLI_RESERVE_DEMAND=DEMAND, XCLI_RESERVE_GROUP=GROUP)
+        if UPLOAD_MIB:
+            server_env.update(XCLI_UPLOAD_TRACE="1")
         if PATH_PAIR:
             server_env.update(XCLI_PACING_FIXTURE=PATH_SENDER if RESERVE == "warm" else "stock",
                               XCLI_RESERVE_GROUP="recovery" if RESERVE == "warm" else "off",
@@ -2486,6 +2512,10 @@ def run():
                           "run", "-c", "client.json"]
                 )
                 client_env = env
+                if PROBE_EVENTS:
+                    check_fixture_child(server_proc)
+                    command[0] = TRIAL_SERVER
+                    client_env = dict(env, XCLI_UPLOAD_TRACE="client")
                 if NATIVE:
                     import hashlib
                     check_fixture_child(server_proc)

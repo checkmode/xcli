@@ -2041,3 +2041,51 @@ three pairs without rounding and records latency from scheduled
 arrival to first byte. In the paths section p95_reduction_pct uses
 the existing convention of positive reductions. Inspect CPU,
 memory, transfer rates and all paths before drawing conclusions.
+
+### Upload progress and client ProbeRTT
+
+Run from tests/rewrite with the pinned Xray 1b1647c checkout, Go
+1.27.5 and an isolated Linux lab host. UPLOAD_MIB selects the initial
+and maximum Hysteria2 server stream receive window. The ordinary
+client runs in the upload series. The probes series runs the same
+temporary build as both client and server to observe the client's
+BBR state. Only the server enables upload byte counters. Only the
+instrumented client writes BBR phase events. Never mix client types
+within a comparison.
+
+```sh
+set -eu
+OUT=$(mktemp -d)
+for kind in upload probes; do
+    set -- --pacing --meter --cohort --upload
+    if [ "$kind" = probes ]; then set -- "$@" --probe-events; fi
+    GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH) CGO_ENABLED=1 \
+        python3 build_reserve.py "$XRAY_SOURCE" --race "$@"
+    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+        python3 build_reserve.py "$XRAY_SOURCE" "$OUT/$kind" "$@"
+    sha=$(shasum -a 256 "$OUT/$kind" | cut -d ' ' -f1)
+    for shape in step steady weak; do
+        mode="$kind-$shape"
+        python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-$mode" --trial-server "$OUT/$kind" > "$OUT/$mode.jsonl"
+        python3 check_upload.py "$mode" "$OUT/$mode.jsonl" "$sha" > "$OUT/$mode.json"
+    done
+done
+```
+
+Use the same 40 s, 64 MiB per direction workload as direct sender
+replication. Hold Bounded and recovery admission fixed. Use 8/2,
+2/8 and 8/2 MiB in that order. Each trial uses a new client and
+server. No production client changes are required. Remove the
+temporary binary or omit the two build flags to return to the
+previous experiment.
+
+Each series timestamps 256 KiB boundaries at local sendall return,
+server QUIC read, SOCKS writer return and verified exit receive.
+The server clocks are converted to the runner's monotonic epoch.
+The verifier requires absolute drift below 5 ms over the window.
+Protocol headers and batched I/O can shift boundaries slightly.
+A send completion shows local acceptance. It cannot establish wire
+delivery. At the midpoint of each exit gap over 100 ms the checker
+counts completed chunks at all four locations and records their
+enclosing intervals. Only a complete enter, drained and leave
+sequence can match a midpoint to a client ProbeRTT interval.

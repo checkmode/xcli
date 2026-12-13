@@ -178,3 +178,51 @@ class Stage(unittest.TestCase):
         self.assertFalse(report["d_increased_50"])
         with self.assertRaises(ValueError):
             repeated_gain(rows[:4])
+
+
+class Upload(unittest.TestCase):
+    @staticmethod
+    def rows():
+        from check_upload import ORDER
+        rows = samples()[:6]
+        for i, (row, window) in enumerate(zip(rows, ORDER)):
+            row.update(control="bounded", access_rtt_ms=40)
+            for event in row["events"]:
+                event["beats"] = [[a, a+81_000_000] for a, _ in event["beats"]]
+            times = row["events"][1]["streams"][0]
+            for j in range(34, 258):
+                times[j] += 200_000_000
+            row["upload"] = dict(window_mib=window, **{
+                key: [t-delay*10**6 for t in times[2:-1]]
+                for key, delay in (("app", 35), ("ingress", 25), ("egress", 20))})
+        return rows
+
+    def test_correlate_without_relabeling_client(self):
+        from check_upload import compare
+        rows = self.rows()
+        result = compare(rows, "upload-step", "a"*64)
+        self.assertEqual(result["arms"]["8"]["ingress_also_paused"], 3)
+        for row in rows:
+            row["upload"]["phases"] = [["ready", -21*10**9], ["enter", 1270*10**6],
+                                       ["drained", 1310*10**6], ["leave", 1510*10**6]]
+        with self.assertRaises(ValueError):
+            compare(rows, "upload-step", "a"*64)
+        result = compare(rows, "probes-step", "a"*64)
+        gap, = result["runs"][0]["progress"]["gaps"]
+        self.assertTrue(gap["inside_probe"])
+        self.assertEqual(gap["after_chunk"], 32)
+        rows[0]["upload"]["phases"].pop()
+        result = compare(rows, "probes-step", "a"*64)
+        self.assertFalse(result["runs"][0]["progress"]["gaps"][0]["inside_probe"])
+
+    def test_invalid_upload_data(self):
+        from check_upload import compare, probe_intervals
+        for key, value in (("window_mib", 2), ("ingress", []), ("egress", [1]*256),
+                           ("app", [6*10**9]*256)):
+            rows = self.rows()
+            rows[0]["upload"][key] = value
+            with self.assertRaises(ValueError):
+                compare(rows, "upload-step", "a"*64)
+        for events in ([], [["ready", 1]], [["ready", -21*10**9], ["leave", 123]]):
+            with self.assertRaises(ValueError):
+                probe_intervals(events)

@@ -283,6 +283,8 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-fixed", "dial-hy2-fixed-weak",
                 *(f"dial-hy2-arrival-{case}" for case in ("20-30000", "20-62500", "40-30000", "40-62500", "40-95000")),
                 *(f"dial-hy2-join-{rtt}" for rtt in (20, 40, 60)),
+                *(f"dial-hy2-probes-{case}" for case in ("step", "weak", "steady")),
+                *(f"dial-hy2-upload-{case}" for case in ("step", "weak", "steady")),
                 *(f"dial-hy2-paired-{case}" for case in ("step", "weak", "steady")),
                 *(f"dial-hy2-bounded-{case}" for case in ("step", "weak", "narrow", "steady", "rtt20", "rtt60")),
                 *(f"dial-hy2-ledger-{case}" for case in ("step", "steady", "weak", "fixed", "narrow")),
@@ -344,6 +346,15 @@ class EdgeModes(unittest.TestCase):
                             else:
                                 self.assertEqual(int(r["ACCESS_DELAY"])*2, int(mode.split("-")[-1]))
                         continue
+                    if mode.startswith(("dial-hy2-upload-", "dial-hy2-probes-")):
+                        self.assertTrue(all(r["PROBE_EVENTS"] == str(int("probes" in mode)) for r in rows))
+                        self.assertEqual([r["UPLOAD_MIB"] for r in rows], "8 2 2 8 8 2".split())
+                        for r in rows:
+                            self.assertEqual((r["CONTROL"], r["FACTOR"], r["GROUP"]), ("bounded", "6", "recovery"))
+                            self.assertEqual(r["STEP"], "0" if mode.endswith("steady") else "1")
+                            self.assertEqual(r["LOSS"], "0.25%" if mode.endswith("weak") else "0%")
+                        continue
+                    self.assertTrue(all(r["UPLOAD_MIB"] == "0" for r in rows))
                     if mode.startswith(("dial-hy2-ledger-", "dial-hy2-bounded-", "dial-hy2-paired-")):
                         from check_ledger import ORDERS, rotations
                         orders = rotations(("rapid", "ledger", "bounded")) if "bounded" in mode else ORDERS

@@ -48,6 +48,7 @@ run_case() {
         streams=$1 layer=$2 mux=$3 loss=$4 soak=$5
         systemd-run --expand-environment=no --quiet --wait --collect --pipe \
             --setenv="XRAY=${XRAY:-/usr/local/lib/xcli/xray}" \
+            --setenv="BENCH_PROBE_EVENTS=${probe_events:-0}" --setenv="BENCH_UPLOAD_MIB=${upload_mib:-0}" \
             --setenv="BENCH_PROBE_US=${probe_us:-62500}" --setenv="BENCH_PATH_PAIR=${path_pair:-0}" --setenv="BENCH_FACTOR=${factor:-0}" --setenv="BENCH_STAGGER=${stagger:-0}" --setenv="BENCH_SHARE=${share:-0}" --setenv="BENCH_RESTORE=${restore:-100}" --setenv="BENCH_WINDOWS=${windows:-1}" --setenv="BENCH_WAVE=${wave:-0}" \
             --setenv="BENCH_COMPENSATION=${compensation:-1}" --setenv="BENCH_CONTROL=${control:-off}" --setenv="BENCH_STEP=${step:-0}" \
             --setenv="BENCH_FLOW_CAP=${flow_cap:-0}" --setenv="BENCH_BRUTAL_MBPS=${flow_rate:-60}" \
@@ -159,6 +160,19 @@ case "${1:-baseline}" in
         control=${1##*-} reserve=warm group=recovery meter=mapped
         case "$control" in join|cadence) group=$control control=bounded ;; esac
         run_case 1 hysteria 0 0% 0 ;;
+    dial-hy2-probes-step|dial-hy2-probes-steady|dial-hy2-probes-weak|\
+    dial-hy2-upload-step|dial-hy2-upload-steady|dial-hy2-upload-weak)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        flow=3 flow_cap=100 exit_edge=1 exit_delay=20 step=1 wave=1 loss=0%
+        plain_path=1 rollover=4 factor=6 reserve=warm meter=mapped group=recovery control=bounded
+        case "$1" in
+            *-weak) loss=0.25% ;;
+            *-steady) step=0 ;;
+        esac
+        case "$1" in dial-hy2-probes-*) probe_events=1 ;; esac
+        for upload_mib in 8 2 2 8 8 2; do
+            run_case 1 hysteria 0 "$loss" 0
+        done ;;
     dial-hy2-paired-step|dial-hy2-paired-weak|dial-hy2-paired-steady|\
     dial-hy2-bounded-rtt20|dial-hy2-bounded-rtt60|dial-hy2-bounded-step|dial-hy2-bounded-weak|dial-hy2-bounded-narrow|dial-hy2-bounded-steady|\
     dial-hy2-ledger-step|dial-hy2-ledger-weak|dial-hy2-ledger-steady|dial-hy2-ledger-narrow|dial-hy2-ledger-fixed)

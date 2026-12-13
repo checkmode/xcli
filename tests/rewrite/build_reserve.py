@@ -88,7 +88,68 @@ func ClientHandshake(request *protocol.RequestHeader, reader io.Reader, writer i
     return text + reserve
 
 
-def build(source, destination, *, race=False, window=False, ttl=1, meter=False, demand=False, predict=False, cohort=False, pacing=False):
+def upload_overlay(source, temp, files):
+    trace = Path(__file__).with_name("upload_trace.go.inc").read_text()
+    ingress = source / "transport/internet/hysteria/conn.go"
+    raw = ingress.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != "d14c8699bc3c749ee0d186faebc0c8ae1fe56813854bfefc2c4d777fb6258c72":
+        raise ValueError("requires unmodified Xray 1b1647c Hysteria connection")
+    replacement = temp / "conn.go"
+    text = raw.decode().replace('"context"', '"context"\n "os"\n "encoding/json"', 1)
+    text = text.replace("type interConn struct {", "type interConn struct {\n upload uploadTrace", 1)
+    text = text.replace("return c.stream.Read(b)", 'n, err := c.stream.Read(b)\n c.upload.add(n, "ingress.trace")\n return n, err', 1)
+    replacement.write_text(text + trace)
+    files[str(ingress)] = str(replacement)
+    socks = Path(files[str(source / "proxy/socks/client.go")])
+    text = socks.read_text().replace('"context"', '"context"\n "encoding/json"', 1)
+    anchor = "buf.Copy(link.Reader, buf.NewWriter(conn),"
+    if text.count(anchor) != 1:
+        raise ValueError("missing SOCKS upload path")
+    socks.write_text(text.replace(anchor, "buf.Copy(link.Reader, &uploadWriter{Writer: buf.NewWriter(conn)},") + trace + """
+type uploadWriter struct {
+    buf.Writer
+    trace uploadTrace
+}
+
+func (w *uploadWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
+    n := mb.Len()
+    err := w.Writer.WriteMultiBuffer(mb)
+    if err == nil { w.trace.add(int(n), "egress.trace") }
+    return err
+}
+""")
+    subprocess.run(["gofmt", "-w", str(replacement), str(socks)], check=True)
+
+
+def probe_overlay(source, temp, files):
+    original = source / "transport/internet/hysteria/congestion/bbr/bbr_sender.go"
+    raw = original.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != "2d4bf68f3479382dd22f5de133cc36235cbe4fe07be8f9057d4f6c9e6837d170":
+        raise ValueError("requires unmodified Xray 1b1647c BBR sender")
+    text = raw.decode()
+    for anchor, name in (("b.mode = bbrModeProbeRtt", "enter"),
+                         ("b.exitProbeRttAt = now.Add(probeRttTime)", "drained"),
+                         ("if now.Sub(b.exitProbeRttAt) >= 0 && b.probeRttRoundPassed {", "leave")):
+        if text.count(anchor) != 1:
+            raise ValueError("ambiguous ProbeRTT marker")
+        text = text.replace(anchor, anchor+'\n markProbe("'+name+'")')
+    replacement = temp / "bbr_sender.go"
+    replacement.write_text(text + """
+func init() { markProbe("ready") }
+func markProbe(phase string) {
+    stamp := time.Now().UnixNano()
+    if os.Getenv("XCLI_UPLOAD_TRACE") != "client" { return }
+    f, err := os.OpenFile("probe.trace", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+    if err != nil { panic(err) }
+    if _, err := fmt.Fprintln(f, phase, stamp); err != nil { panic(err) }
+    if err := f.Close(); err != nil { panic(err) }
+}
+""")
+    subprocess.run(["gofmt", "-w", str(replacement)], check=True)
+    files[str(original)] = str(replacement)
+
+
+def build(source, destination, *, race=False, window=False, ttl=1, meter=False, demand=False, predict=False, cohort=False, pacing=False, upload=False, probe_events=False):
     source = source.resolve(strict=True)
     with tempfile.TemporaryDirectory() as folder:
         temp = Path(folder)
@@ -104,7 +165,19 @@ def build(source, destination, *, race=False, window=False, ttl=1, meter=False, 
             replacement.write_text(render(name, original.read_bytes(), window=window, ttl=ttl, meter=meter, demand=demand, predict=predict, cohort=cohort))
             subprocess.run(["gofmt", "-w", str(replacement)], check=True)
             files[str(original)] = str(replacement)
+        if probe_events:
+            if not upload:
+                raise ValueError("client events require upload instrumentation")
+            probe_overlay(source, temp, files)
+            packages.append("./transport/internet/hysteria/congestion/bbr")
+        if upload:
+            if not (cohort and pacing):
+                raise ValueError("upload instrumentation requires the combined trial")
+            upload_overlay(source, temp, files)
         if race:
+            if upload:
+                files[str(source / "proxy/socks/upload_trace_test.go")] = str(
+                    Path(__file__).resolve().with_name("upload_trace_test.go.inc"))
             if cohort:
                 files[str(source / "proxy/socks/reserve_cohort_test.go")] = str(
                     Path(__file__).resolve().with_name("reserve_cohort_test.go.inc"))
@@ -148,8 +221,10 @@ if __name__ == "__main__":
     parser.add_argument("--cohort", action="store_true", help="group near-simultaneous arrivals in the exit fixture")
     parser.add_argument("--meter", action="store_true", help="enable optional shared counter instrumentation")
     parser.add_argument("--pacing", action="store_true", help="include the isolated Hysteria2 sender overlay")
+    parser.add_argument("--probe-events", action="store_true", help="trace client BBR phase boundaries")
+    parser.add_argument("--upload", action="store_true", help="timestamp synthetic ingress and exit writes")
     parser.add_argument("--race", action="store_true")
     args = parser.parse_args()
     if args.race == bool(args.destination):
         parser.error("choose either --race or a destination")
-    build(args.source, args.destination, race=args.race, window=args.window, ttl=args.ttl, meter=args.meter, demand=args.demand, predict=args.predict, cohort=args.cohort, pacing=args.pacing)
+    build(args.source, args.destination, race=args.race, window=args.window, ttl=args.ttl, meter=args.meter, demand=args.demand, predict=args.predict, cohort=args.cohort, pacing=args.pacing, upload=args.upload, probe_events=args.probe_events)
