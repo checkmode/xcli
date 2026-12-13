@@ -272,7 +272,12 @@ if LIGHT_PEER and not (SHARE and CONTROL in ("bounded", "slope")):
     raise ValueError("invalid interactive comparison")
 if CONTROL == "slope" and not SHARE:
     raise ValueError("requires shared queue")
-if CONTROL in ("ledger", "bounded") and FACTOR not in (6, 7) and not (SHARE and CONTROL == "bounded"):
+CORE_BUILD = os.getenv("BENCH_CORE_BUILD") == "1"
+if CORE_BUILD and not (CONTROL in ("stock", "bounded") and WAVE and WINDOWS in (1, 45)
+        and not SHARE and not FACTOR and not PLAIN_PATH and RESERVE == "off"
+        and os.getenv("BENCH_COMPENSATION") == "1" and os.getenv("BENCH_EXIT_DELAY") == "20"):
+    raise ValueError("invalid standalone core trial")
+if not CORE_BUILD and CONTROL in ("ledger", "bounded") and FACTOR not in (6, 7) and not (SHARE and CONTROL == "bounded"):
     raise ValueError("invalid ledger trial")
 if FACTOR in (6, 7) and (WINDOWS != (1 if FACTOR == 6 else 45) or RESERVE != "warm"):
     raise ValueError("invalid trace trial")
@@ -314,7 +319,7 @@ if (TRACE_OPEN or GROUP == "forecast") and not (TRACE_OPEN and DUAL_REPEAT and D
     raise ValueError("invalid forecast comparison")
 if SHARE and not (WAVE and (WINDOWS == 1 or DUAL_RUN) and CONTROL in ("stock", "rapid", "balance", "catchup", "pulse", "bounded", "slope")):
     raise ValueError("invalid shared profile")
-if FACTOR == 7 or DUAL_RUN:
+if FACTOR == 7 or DUAL_RUN or (CORE_BUILD and WINDOWS == 45):
     if os.getenv("BENCH_COMPENSATION") != "1" or os.getenv("BENCH_STEP") != "1":
         raise ValueError("invalid compensated stability trial")
 elif WINDOWS != 1 and not ((WINDOWS == 45 or FACTOR == 5) and WAVE and CONTROL in ("stock", "rapid")
@@ -1266,8 +1271,10 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
     if CONTROL != "off":
         if os.environ["BENCH_COMPENSATION"] == "0":
             extra.update(compensation=False)
-        elif FACTOR == 7:
+        elif FACTOR == 7 or CORE_BUILD:
             extra.update(compensation=True)
+        if CORE_BUILD:
+            extra.update(core_build=True)
         extra.update(control=CONTROL, digest=os.environ["BENCH_NATIVE_DIGEST"])
     if FLOW_CAP:
         queues = json.loads(subprocess.check_output(["tc", "-s", "-j", "qdisc", "show", "dev", "lo"]))
@@ -2716,6 +2723,11 @@ def run():
             server_env = dict(env, XCLI_FLIGHT_LIMIT=MARGIN, XCLI_FLIGHT_TRACE="1" if FLIGHT_TRACE else "0",
                               XCLI_CUT_ALL="1" if ALL_CUT else "0", XCLI_PACING_TRACE="1" if FACTOR == 6 else "0", XCLI_PACING_FIXTURE=CONTROL, XCLI_RESERVE_FIXTURE=RESERVE, XCLI_RESERVE_METER=METER,
                               XCLI_RESERVE_DEMAND=DEMAND, XCLI_RESERVE_GROUP=GROUP)
+        if CORE_BUILD:
+            server_env = env.copy()
+            server_env.pop("XCLI_HY2_PACING", None)
+            if CONTROL == "bounded":
+                server_env["XCLI_HY2_PACING"] = "bounded"
         if RX_MODE != "off":
             server_env.update(XCLI_CREDIT_RX=RX_MODE, XCLI_RX_DETAIL="1" if RX_DETAIL else "0")
         if UPLOAD_MIB:

@@ -1,0 +1,25 @@
+# XCLI Hysteria2 服务端候选内核
+
+仅用于隔离评估。默认沿用上游发送策略。客户端、订阅、用户权限、出口和 DNS 配置均保持原样。包内不含服务配置、安装器、实验用出口预连接或 QUIC 接收窗口改动。
+
+## 构建与复核
+
+在本目录或解压目录运行，使用 Go 1.27.5、Python 3.10 以上和本机竞态检测所需的 C 编译器。先核对 go 和 gofmt 来自同一个工具链。输出路径必须尚不存在。
+
+```sh
+set -eu
+export GOTOOLCHAIN=local GOWORK=off
+module=github.com/xtls/xray-core@v1.260327.1-0.20261021115930-1b1647cd9ddf
+src=$(go mod download -json "$module" | python3 -c 'import json,sys; print(json.load(sys.stdin)["Dir"])')
+python3 -B build.py "$src"
+python3 -B build.py "$src" ./xray-rebuilt
+python3 -B package.py "$src" ./candidate.zip
+```
+
+构建器校验完整模块目录指纹，使用临时 Go overlay，保留原模块。解压后可运行 `sha256sum -c SHA256SUMS` 和 `cmp xray xray-rebuilt`。本次 Linux amd64 测试件 SHA-256 为 `41ecca6fdd70db65109749027c8005cc7664a94cfd559e74dddced98b8620777`。overlay 目录保留修改后的源码和测试，许可证见 LICENSE。
+
+## 启用范围与回退
+
+仅对隔离测试进程设置 `XCLI_HY2_PACING=bounded`。只有 Hysteria 入站 force-brutal、开启丢包补偿且速率在支持范围内的连接使用新逻辑。其他值、未设置、协商模式、客户端发包均沿用原策略。每条连接分别估计交付速率，以 80 ms 和两倍最小 RTT 的较大值作为观测间隔。排队增长时降低速率，在途数据按最小 RTT 限制。恢复时可短暂使用积累的发送额度，瞬时目标最高为配置速率的 125%，不适合要求瞬时硬限速的场景。
+
+隔离环境回退时移除变量后重新启动测试进程，或换回预留的上游二进制。已建立的连接不会动态切换。未验证公网效果、长期公平性或生产升级流程。

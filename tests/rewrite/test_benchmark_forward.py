@@ -322,6 +322,7 @@ class EdgeModes(unittest.TestCase):
                 *(f"dial-hy2-split-{suffix}" for suffix in ("steady", "step", "weak", "cut", "bulk")),
                 *(f"dial-hy2-{kind}{suffix}" for kind in ("slope", "light") for suffix in ("", "-weak", "-step")),
                 "dial-hy2-share", "dial-hy2-share-step", "dial-hy2-share-weak", "dial-hy2-share-fixed",
+                *(f"dial-hy2-core-{kind}" for kind in ("stock", "bounded", "step", "steady", "weak")),
                 "dial-hy2-wave-soak-rapid", "dial-hy2-wave-soak-stock",
                 "dial-hy2-wave-carry", "dial-hy2-wave-carry-pair", "dial-hy2-wave-carry-direct",
                 "dial-hy2-wave-carry-weak", "dial-hy2-wave-carry-narrow",
@@ -578,6 +579,18 @@ class EdgeModes(unittest.TestCase):
                             self.assertEqual(r["LOSS"], "0.25%" if mode.endswith("weak") else "0%")
                         continue
                     self.assertTrue(all(r["SHARE"] == "0" for r in rows))
+                    if mode.startswith("dial-hy2-core-"):
+                        kind = mode.split("-")[-1]
+                        soak = kind in ("stock", "bounded")
+                        self.assertEqual([r["CONTROL"] for r in rows],
+                                         [kind] if soak else "stock bounded bounded stock stock bounded".split())
+                        for r in rows:
+                            self.assertEqual((r["CORE_BUILD"], r["COMPENSATION"], r["RESERVE"]), ("1", "1", "off"))
+                            self.assertEqual(r["WINDOWS"], "45" if soak else "1")
+                            self.assertEqual(r["STEP"], "0" if kind == "steady" else "1")
+                            self.assertEqual(r["LOSS"], "0.25%" if kind == "weak" else "0%")
+                        continue
+                    self.assertTrue(all(r["CORE_BUILD"] == "0" for r in rows))
                     if mode.startswith("dial-hy2-wave-soak-"):
                         r, = rows
                         self.assertEqual(r["CONTROL"], mode.split("-")[-1])

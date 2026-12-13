@@ -17,6 +17,21 @@ def sample(control):
 
 
 class Wave(unittest.TestCase):
+    def test_standalone(self):
+        from check_wave import standalone
+        rows = [dict(sample(c), core_build=True, compensation=True)
+                for c in "stock bounded bounded stock stock bounded".split()]
+        for i, r in enumerate(rows):
+            r["fresh"][0][1] += i
+        report = standalone(rows, "step", "a"*64)
+        self.assertEqual(len(report["gain_pct"]), 3)
+        for key, bad in (("core_build", False), ("compensation", False), ("control", "stock"),
+                         ("fresh", rows[0]["fresh"]), ("digest", "b"*64)):
+            with self.assertRaises(ValueError):
+                standalone([rows[0], dict(rows[1], **{key: bad})]+rows[2:], "step", "a"*64)
+        with self.assertRaises(ValueError):
+            standalone(rows, "weak", "a"*64)
+
     def test_independent_opens(self):
         rows = [sample(c) for c in "stock rapid rapid stock stock rapid".split()]
         for r in rows:

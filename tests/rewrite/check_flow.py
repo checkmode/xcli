@@ -149,7 +149,7 @@ def compare(rows, loss, digest=None, exit_rtt=40, mode="short", *, controller=Fa
         order = (60, 85, 85, 60, 60, 85)
     if controller:
         candidate = "adaptive" if controller is True else controller
-        check(candidate in ("adaptive", "flight", "rapid", "credit", "carry", "pulse"), "unknown controller")
+        check(candidate in ("adaptive", "flight", "rapid", "credit", "carry", "pulse", "bounded"), "unknown controller")
         order = (baseline, candidate, candidate, baseline, baseline, candidate)
     for row, arm in zip(rows, order):
         width = 1 if chain or cc else arm

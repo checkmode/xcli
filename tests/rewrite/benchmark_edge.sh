@@ -51,7 +51,7 @@ run_case() {
             --setenv="BENCH_IDLE_SHIFT=${idle_shift:-0}" --setenv="BENCH_TRACE_OPEN=${trace_open:-0}" --setenv="BENCH_RX_DETAIL=${rx_detail:-0}" --setenv="BENCH_RX_MODE=${rx_mode:-off}" --setenv="BENCH_STREAM_KIB=${stream_kib:-0}" --setenv="BENCH_LEASE=${lease:-0}" --setenv="BENCH_FLIGHT_LIMIT=${margin:-off}" --setenv="BENCH_FLIGHT_TRACE=${flight_trace:-0}" --setenv="BENCH_DROP_TEST=${drop_test:-off}" --setenv="BENCH_ALL_CUT=${all_cut:-0}" --setenv="BENCH_PROBE_EVENTS=${probe_events:-0}" --setenv="BENCH_UPLOAD_MIB=${upload_mib:-0}" \
             --setenv="BENCH_PROBE_US=${probe_us:-62500}" --setenv="BENCH_PATH_PAIR=${path_pair:-0}" --setenv="BENCH_FACTOR=${factor:-0}" --setenv="BENCH_STAGGER=${stagger:-0}" --setenv="BENCH_SPLIT_EXIT=${split_exit:-0}" --setenv="BENCH_LIGHT_PEER=${light_peer:-0}" --setenv="BENCH_SHARE=${share:-0}" --setenv="BENCH_RESTORE=${restore:-100}" --setenv="BENCH_WINDOWS=${windows:-1}" --setenv="BENCH_WAVE=${wave:-0}" \
             --setenv="BENCH_COMPENSATION=${compensation:-1}" --setenv="BENCH_CONTROL=${control:-off}" --setenv="BENCH_STEP=${step:-0}" \
-            --setenv="BENCH_FLOW_CAP=${flow_cap:-0}" --setenv="BENCH_BRUTAL_MBPS=${flow_rate:-60}" \
+            --setenv="BENCH_CORE_BUILD=${core_build:-0}" --setenv="BENCH_FLOW_CAP=${flow_cap:-0}" --setenv="BENCH_BRUTAL_MBPS=${flow_rate:-60}" \
             --setenv="BENCH_FLOW=${flow:-0}" --setenv="BENCH_GROUP=${group:-off}" --setenv="BENCH_PATTERN=${pattern:-0}" --setenv="BENCH_DEMAND=${demand:-off}" --setenv="BENCH_METER=${meter:-off}" --setenv="BENCH_PLAIN_PATH=${plain_path:-0}" --setenv="BENCH_RESERVE_BURST=${reserve_burst:-0}" --setenv="BENCH_TRIAL_SERVER=${BENCH_TRIAL_SERVER:-}" \
             --setenv="BENCH_NATIVE_CLIENT=${BENCH_NATIVE_CLIENT:-}" --setenv="BENCH_NATIVE_DIGEST=${BENCH_NATIVE_DIGEST:-}" \
             --setenv="BENCH_AGED=$aged" --setenv="BENCH_CROSSLOAD=$crossload" --setenv="BENCH_NATIVE=$native" --setenv="BENCH_REQUESTS=$requests" \
@@ -443,6 +443,18 @@ case "${1:-baseline}" in
             dial-hy2-catchup*) a=balance b=catchup ;;
         esac
         for control in "$a" "$b" "$b" "$a" "$a" "$b"; do
+            run_case 1 hysteria 0 "$loss" 0
+        done ;;
+    dial-hy2-core-step|dial-hy2-core-weak|dial-hy2-core-steady|dial-hy2-core-stock|dial-hy2-core-bounded)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        core_build=1 flow=3 flow_cap=100 exit_edge=1 exit_delay=20 loss=0% step=1 wave=1 compensation=1
+        order="stock bounded bounded stock stock bounded"
+        case "$1" in
+            *-weak) loss=0.25% ;;
+            *-steady) step=0 ;;
+            *-stock|*-bounded) windows=45 order=${1##*-} ;;
+        esac
+        for control in $order; do
             run_case 1 hysteria 0 "$loss" 0
         done ;;
     dial-hy2-wave-soak-stock|dial-hy2-wave-soak-rapid)

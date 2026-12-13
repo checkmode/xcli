@@ -7,7 +7,8 @@ from statistics import median
 from check_flow import compare, check, latency, trial, resources, summarize
 
 PULSE = ("pulse", "pulse-weak", "pulse-narrow", "pulse-steady")
-MODES = PULSE + ("adaptive", "flight", "rapid", "rapid-weak", "rapid-steady", "rapid-fixed",
+CORE = ("bounded", "bounded-weak", "bounded-steady")
+MODES = PULSE + CORE + ("adaptive", "flight", "rapid", "rapid-weak", "rapid-steady", "rapid-fixed",
          "credit", "credit-weak", "credit-steady", "credit-fixed", "credit-narrow", "credit-pair",
          "carry", "carry-pair", "carry-direct", "carry-weak", "carry-narrow")
 SECOND = 10**9
@@ -95,9 +96,20 @@ def stability(rows, mode, digest, partial=False, *, compensated=False):
                             for r in results])
 
 
+def standalone(rows, profile, digest, partial=False):
+    check(profile in ("step", "steady", "weak", "stock", "bounded"), "invalid standalone profile")
+    check(rows and all(row.get("core_build") is True and row.get("compensation") is True
+                       and "outbound" not in row for row in rows), "expected standalone core")
+    check(len({tuple(map(tuple, r["fresh"])) for r in rows}) == len(rows), "repeated request series")
+    if profile in ("stock", "bounded"):
+        return stability(rows, "soak-"+profile, digest, partial, compensated=True)
+    return audit(rows, "bounded" if profile == "step" else "bounded-"+profile, digest)
+
+
 def audit(rows, mode, digest):
     if mode in ("soak-stock", "soak-rapid"):
         return stability(rows, mode, digest)
+    check(all(row.get("core_build", False) is (mode in CORE) for row in rows), "wrong core mode")
     check(mode in MODES and all("window" not in r for r in rows), "wrong wave mode")
     check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)
           and all(r["digest"] == digest for r in rows), "wrong trial executable")
@@ -134,9 +146,14 @@ def audit(rows, mode, digest):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=MODES+("soak-stock", "soak-rapid"))
+    parser.add_argument("mode", choices=MODES+("soak-stock", "soak-rapid", "core-stock", "core-bounded",
+                                              "core-step", "core-weak", "core-steady"))
     parser.add_argument("path", type=Path)
     parser.add_argument("digest")
     args = parser.parse_args()
-    print(json.dumps(audit([json.loads(line) for line in args.path.read_text().splitlines()],
-                           args.mode, args.digest), indent=2))
+    rows = [json.loads(line) for line in args.path.read_text().splitlines()]
+    if args.mode.startswith("core-"):
+        report = standalone(rows, args.mode[5:], args.digest)
+    else:
+        report = audit(rows, args.mode, args.digest)
+    print(json.dumps(report, indent=2))
