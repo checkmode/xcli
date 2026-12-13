@@ -436,3 +436,52 @@ fn early_data_is_opt_in_and_scoped_to_fixed_websockets() {
         }
     }
 }
+
+#[test]
+fn early_data_canary_uses_internal_id_and_preserves_access_and_rollback() {
+    let policy = factory_spec("independent").unwrap();
+    let mut input = settings();
+    let selected = user();
+    let mut other = user();
+    other.id = "b".repeat(32);
+    for restricted in [false, true] {
+        let render = |s: &Value, u: &User| {
+            xcli_panel_clash::build_with_access(s, u, &[], true, &policy, restricted).unwrap()
+        };
+        let original = render(&input, &selected);
+        let unaffected = render(&input, &other);
+        input["clash_fixed_ws_early_data_users"] = json!([selected.id]);
+        assert_eq!(render(&input, &other), unaffected);
+        let mut expected = original.clone();
+        let opts = &mut expected["proxies"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|p| p["ws-opts"]["path"] == "/connect/test/residential-41")
+            .unwrap()["ws-opts"];
+        opts["max-early-data"] = json!(2048);
+        opts["early-data-header-name"] = json!("Sec-WebSocket-Protocol");
+        assert_eq!(render(&input, &selected), expected);
+        input["clash_fixed_ws_early_data_users"] = json!([]);
+        assert_eq!(render(&input, &selected), original);
+        input.as_object_mut().unwrap().remove("clash_fixed_ws_early_data_users");
+        assert_eq!(render(&input, &selected), original);
+    }
+}
+
+#[test]
+fn early_data_rejects_ambiguous_or_malformed_scope_before_rendering() {
+    use xcli_panel_clash::fixed_ws_early_data;
+    let id = user().id;
+    for bad in [
+        json!(null), json!(true), json!(id), json!([id, id]), json!([id, 3]),
+        json!(["*"]), json!([user().uuid]), json!(["A".repeat(32)]),
+        json!((0..1001).map(|n| format!("{n:032x}")).collect::<Vec<_>>()),
+    ] {
+        assert!(fixed_ws_early_data(&json!({"clash_fixed_ws_early_data_users":bad}), &id).is_err());
+    }
+    for global in [false, true] {
+        let mixed = json!({"clash_fixed_ws_early_data":global,"clash_fixed_ws_early_data_users":[id]});
+        assert!(fixed_ws_early_data(&mixed, &id).is_err());
+    }
+}

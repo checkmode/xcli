@@ -113,6 +113,20 @@ leg of fixed VLESS exits. The Hysteria2 preference, destination, node
 names and user permissions stay unchanged. No changes are needed to the
 Shadowrocket or generic subscription.
 
+For a limited rollout, omit the global key entirely and set
+`clash_fixed_ws_early_data_users` to an array of internal panel user IDs
+(up to 1,000 distinct 32-character lowercase hexadecimal strings). Do not
+use usernames, node UUIDs or subscription tokens. An empty list enables
+nobody. The panel rejects mixed global and scoped settings, even when the
+global flag is false. An older renderer ignoring the list retains its
+disabled default. This setting changes all managed fixed WS legs for
+the selected users only. It grants no additional nodes. Validate before
+applying, then reload the panel settings and refresh affected subscriptions.
+Rollback requires removing the list or clearing it, reloading settings
+and refreshing the same clients. Cached subscriptions can outlive rollback.
+
+[Local handshake verification and deployment checks](../../tests/rewrite/forwarding-ws-canary-20261214.md).
+
 Validate the complete TLS termination path before enabling this setting.
 The WebSocket upgrade header can carry the first protocol bytes, including
 authentication data. Use only with trusted intermediaries that forward this

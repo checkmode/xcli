@@ -44,6 +44,31 @@ fn sequence<'a>(value: &'a Value, key: &str) -> Result<&'a [Value]> {
         None => Ok(&[]),
     }
 }
+/// The per-user rollout never writes a global opt-in. Older renderers
+/// ignoring the new key therefore retain the original transport.
+pub fn fixed_ws_early_data(settings: &Value, user_id: &str) -> Result<bool> {
+    const GLOBAL: &str = "clash_fixed_ws_early_data";
+    const USERS: &str = "clash_fixed_ws_early_data_users";
+    if settings.get(USERS).is_none() {
+        return flag(settings, GLOBAL, false);
+    }
+    let users = sequence(settings, USERS)?;
+    if settings.get(GLOBAL).is_some() || users.len() > 1000 {
+        return Err(invalid());
+    }
+    let mut seen = BTreeSet::new();
+    for value in users {
+        let id = value.as_str().ok_or_else(invalid)?;
+        if id.len() != 32
+            || !id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || !seen.insert(id)
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(seen.contains(user_id))
+}
+
 fn add(proxies: &mut Vec<Value>, names: &mut Vec<Value>, proxy: Value) -> Result<()> {
     names.push(json!(field(&proxy, "name")?));
     proxies.push(proxy);
@@ -246,7 +271,7 @@ fn build_with_outbound(
     let fixed_names = residential::names(settings).map_err(|_| invalid())?;
     let mut countries: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut protocol_groups = Vec::new();
-    let early_data = flag(settings, "clash_fixed_ws_early_data", false)?;
+    let early_data = fixed_ws_early_data(settings, &user.id)?;
     for exit in exits {
         let dynamic = flag(exit, "dynamic", false)?;
         if dynamic && !dynamic_enabled {
