@@ -6,7 +6,7 @@ from statistics import median
 
 from check_share import SECOND, check, latency, resources, split_trial, transition, upload_overlap
 
-ARMS = ("base", "elastic", "lease")
+ARMS = ("base", "elastic", "lease", "join", "cadence")
 NAMES = ("client", "core", "peer")
 COUNT = 45
 
@@ -17,7 +17,12 @@ def summarize(windows):
         values = [ms for r in windows for ms in r["samples"][k]]
         latencies[k] = dict(n=len(values), worst=max(values), over500=sum(t > 500 for t in values),
                             **latency(values))
-    return dict(windows=len(windows), latency=latencies,
+    starts = {}
+    for k in ("peer0", "peer1"):
+        series = [r["samples"][k] for r in windows]
+        starts[k] = dict(first=latency([s[0] for s in series]), second=latency([s[1] for s in series]),
+                         third=latency([s[2] for s in series]), rest=latency([v for s in series for v in s[3:]]))
+    return dict(windows=len(windows), latency=latencies, starts=starts,
                 transition=latency([r["transition"]["peers"][1]["before_ms"] for r in windows]),
                 rates={op: median(r["rates"][op] for r in windows) for op in "du"},
                 early_gaps=sum(r["gap_ms"] > 100 for r in windows),
@@ -30,6 +35,7 @@ def summarize(windows):
 def audit(rows, arm, digest, partial=False):
     check(arm in ARMS and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad identity")
     check(len(rows) == COUNT or (partial and 0 < len(rows) < COUNT), "incomplete sustained trial")
+    history = arm if arm in ("join", "cadence") else None
     records = [[], []]
     prev, end, windows = {}, 0, []
     for index, row in enumerate(rows):
@@ -40,7 +46,8 @@ def audit(rows, arm, digest, partial=False):
         check(row["lease_trial"] is True and row["cross_window"] is True
               and not {"flight", "backlog", "drift_ns"}.intersection(row), "wrong workload")
         profile = "cross-far" if index % 2 else "cross-step"
-        run = split_trial(row, profile, digest, arm, reused=index > 0)
+        run = split_trial(row, profile, digest, "lease" if history else arm, reused=index > 0, history=history)
+        run["exit_policy"] = row["outbound"]["group"]
         run["transition"] = transition(row)
         totals = row["cumulative"]
         check(set(totals) == set(run["stats"]) and all(type(v) is int and v == prev.get(k, 0)+run["stats"][k]
@@ -64,6 +71,7 @@ def audit(rows, arm, digest, partial=False):
     check(end >= len(rows)*40*SECOND, "short observation")
     return dict(arm=arm, digest=digest, complete=len(rows) == COUNT, elapsed_s=round(end/SECOND, 3),
                 usage=usage, stats=prev, summary=summarize(windows),
+                repeated=summarize(windows[1:]) if len(windows) > 1 else None,
                 phases={key: summarize(group) for key in ("normal", "far")
                         if (group := [w for w in windows if w["timing"] == key])},
                 blocks=[summarize(windows[i:i+15]) for i in range(0, len(windows), 15)],

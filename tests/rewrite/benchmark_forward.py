@@ -217,18 +217,20 @@ MARGIN = os.getenv("BENCH_FLIGHT_LIMIT", "off")
 CROSS_WINDOW = os.getenv("BENCH_LEASE") == "2"
 LEASE = os.getenv("BENCH_LEASE") in ("1", "2")
 LIMITS = ("base", "elastic", "revoke", "lease") if CROSS_WINDOW else ("base", "lease" if LEASE else "trim")
+DUAL_HISTORY = (WINDOWS == 45 and CROSS_WINDOW and MARGIN == "lease" and SHARE and SPLIT_EXIT
+                and GROUP in ("join", "cadence"))
 FLIGHT_TRACE = os.getenv("BENCH_FLIGHT_TRACE") == "1"
 if (MARGIN != "off" or FLIGHT_TRACE or LEASE) and not (SPLIT_EXIT and MARGIN in LIMITS
-        and GROUP == "recovery" and RESERVE == "warm" and os.getenv("BENCH_LIGHT_PEER") == "1"):
+        and (GROUP == "recovery" or DUAL_HISTORY) and RESERVE == "warm" and os.getenv("BENCH_LIGHT_PEER") == "1"):
     raise ValueError("invalid flight margin experiment")
 ALL_CUT = os.getenv("BENCH_ALL_CUT") == "1"
 if (GROUP == "guard" or ALL_CUT) and not (SPLIT_EXIT and (not ALL_CUT or RESERVE == "cut")):
     raise ValueError("guard requires split exits")
 if SPLIT_EXIT and not (SHARE and PLAIN_PATH and CONTROL == "bounded" and not PATTERN
                        and os.getenv("BENCH_COMPENSATION") == "1" and os.getenv("BENCH_RESTORE") == "100"
-                       and (RESERVE, GROUP, METER) in (("stock", "off", "stock"),
+                       and (DUAL_HISTORY or (RESERVE, GROUP, METER) in (("stock", "off", "stock"),
                            ("warm", "recovery", "mapped"), ("cut", "recovery", "mapped"),
-                           ("warm", "guard", "mapped"), ("cut", "guard", "mapped"))):
+                           ("warm", "guard", "mapped"), ("cut", "guard", "mapped")))):
     raise ValueError("invalid split exit trial")
 FACTOR = int(os.getenv("BENCH_FACTOR", "0"))
 PROBE_US = int(os.getenv("BENCH_PROBE_US", "62500"))
@@ -247,9 +249,9 @@ if PROBE_US != 62500 and not (ARRIVAL and PROBE_US in (30000, 95000)):
 CADENCE_TEST = os.getenv("BENCH_JOINT") in ("rhythm", "silent", "broken")
 if CADENCE_TEST and (FACTOR or RESERVE != "warm" or GROUP not in ("join", "cadence")):
     raise ValueError("invalid cadence comparison")
-if GROUP == "cadence" and not CADENCE_TEST and not (FACTOR == 7 and CONTROL == "bounded" and RESERVE == "warm"):
+if GROUP == "cadence" and not CADENCE_TEST and not DUAL_HISTORY and not (FACTOR == 7 and CONTROL == "bounded" and RESERVE == "warm"):
     raise ValueError("invalid burst prediction trial")
-if GROUP == "join" and not CADENCE_TEST and not (RESERVE == "warm" and (
+if GROUP == "join" and not CADENCE_TEST and not DUAL_HISTORY and not (RESERVE == "warm" and (
         (FACTOR in (6, 7) and CONTROL == "bounded") or
         (FACTOR == 0 and os.getenv("BENCH_JOINT") in ("quiet", "regular", "resume", "peer")))):
     raise ValueError("invalid pending setup trial")

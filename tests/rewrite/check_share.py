@@ -159,7 +159,7 @@ def light_comparison(rows, profile, digest):
     return dict(profile=profile, digest=digest, arms=arms, gain_pct=gains, runs=runs)
 
 
-def split_trial(data, profile, digest, arm, *, reused=False):
+def split_trial(data, profile, digest, arm, *, reused=False, history=None):
     bulk = profile == "split-bulk"
     check(not reused or profile in CROSS, "invalid persistent comparison")
     expected = [75-int(reused), (75 if bulk else 145)-int(reused)]
@@ -180,6 +180,10 @@ def split_trial(data, profile, digest, arm, *, reused=False):
     if profile in TIMING+WINDOW_TESTS:
         policy = "warm"
     group = arm if guarded else ("recovery" if arm != "stock" else None)
+    if history is not None:
+        check(history in ("join", "cadence") and profile in CROSS and arm == "lease"
+              and "continuity" in data, "invalid history workload")
+        group = history
     check(out.get("all_cut", False) is (profile == "guard-down"), "wrong fault injection")
     check(out["digest"] == digest and out["layer"] == "hysteria" and out["direct"] is False
           and out["brutal_mbps"] == 60 and out["exit_rtt_ms"] == 40 and out["soak"] == 0

@@ -2409,7 +2409,7 @@ GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH) CGO_ENABLED=1 \
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
     python3 build_reserve.py "$XRAY_SOURCE" "$OUT/trial" --pacing --meter --cohort --split-exit
 sha=$(shasum -a 256 "$OUT/trial" | cut -d ' ' -f1)
-for arm in base elastic lease; do
+for arm in base elastic lease join cadence; do
     mode=dualrun-$arm
     python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-$mode" --trial-server "$OUT/trial" > "$OUT/$mode.jsonl"
     python3 check_dualrun.py "$arm" "$OUT/$mode.jsonl" "$sha" > "$OUT/$mode.json"
@@ -2440,3 +2440,14 @@ a run as endurance evidence. Compare per-offset statistics and
 the three successive 15-window blocks. Windows share controller
 history and sockets, so they are repeated measures within one
 session per policy.
+
+The optional Join and Cadence arms keep the Lease sender and
+change the preparation policy only. Join permits one waiter for
+a pending setup near completion. Cadence additionally permits
+one fill on a matching long idle interval after a useful follow-up
+was observed. It consumes this prediction even if no follow-up
+arrives. Compare these two arms to Lease and each other. The
+first window creates both sentinel connections, which can seed
+the reserve. The repeated field describes only windows 1–44.
+First, second and third refer to fresh opens during download.
+Primary percentiles include the entire scheduled sequence.

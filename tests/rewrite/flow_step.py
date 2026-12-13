@@ -26,9 +26,11 @@ def main():
     if trace and (margin not in ("base", "trim", "lease", "elastic", "revoke") or timing != "normal" or loss != "0%"):
         raise ValueError("invalid queue trace")
     weak = margin in ("base", "trim", "lease", "elastic", "revoke") and timing == "normal"
+    group = os.getenv("BENCH_GROUP")
+    dual_history = (os.getenv("BENCH_WINDOWS") == "45" and margin == "lease" and group in ("join", "cadence"))
     if timing != "off" and (timing not in shifts or (loss != "0%" and not weak) or any(
             os.getenv("BENCH_"+key) != value for key, value in
-            dict(STEP="1", WAVE="1", CONTROL="bounded", GROUP="recovery", RESERVE="warm",
+            dict(STEP="1", WAVE="1", CONTROL="bounded", GROUP=group if dual_history else "recovery", RESERVE="warm",
                  SPLIT_EXIT="1", LIGHT_PEER="1", RESTORE="100").items())):
         raise ValueError("invalid timing control")
     command = ["setpriv", "--reuid=nobody", "--regid=nogroup", "--clear-groups",

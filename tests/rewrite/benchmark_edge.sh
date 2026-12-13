@@ -236,11 +236,13 @@ case "${1:-baseline}" in
             if [ "$reserve" = warm ]; then group=recovery meter=mapped; fi
             run_case 1 hysteria 0 "$loss" 0
         done ;;
+    dial-hy2-dualrun-join|dial-hy2-dualrun-cadence|\
     dial-hy2-dualrun-base|dial-hy2-dualrun-elastic|dial-hy2-dualrun-lease)
         test -n "${BENCH_TRIAL_SERVER:-}"
         flow=3 flow_cap=100 exit_edge=1 exit_delay=20 step=1 wave=1 share=1 windows=45
         plain_path=1 rollover=4 split_exit=1 control=bounded light_peer=1 meter=mapped reserve=warm group=recovery
         drop_test=normal lease=2 margin=${1##*-}
+        case "$margin" in join|cadence) group=$margin margin=lease ;; esac
         run_case 1 hysteria 0 0% 0 ;;
     dial-hy2-cross-step|dial-hy2-cross-far|dial-hy2-cross-trace|dial-hy2-cross-weak|\
     dial-hy2-lease-step|dial-hy2-lease-far|dial-hy2-lease-steady|dial-hy2-lease-trace|dial-hy2-lease-weak|\

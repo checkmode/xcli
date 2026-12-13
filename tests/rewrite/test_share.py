@@ -177,6 +177,16 @@ class Shared(unittest.TestCase):
                 audit(rows, "elastic", "a"*64)
             obj[key] = old
 
+        for row in rows[:2]:
+            row["margin"] = "lease"
+            row["outbound"]["group"] = "cadence"
+        result = audit(rows[:2], "cadence", "a"*64, True)
+        self.assertEqual(result["repeated"]["windows"], 1)
+        self.assertEqual(result["repeated"]["starts"]["peer1"]["second"]["p50"], 250)
+        for policy in ("lease", "join", "elastic"):
+            with self.assertRaises(ValueError):
+                audit(rows[:2], policy, "a"*64, True)
+
     def test_margin_trace(self):
         rows = self.light_rows(["bounded"]*6)
         for row, arm in zip(rows, "base trim trim base base trim".split()):
