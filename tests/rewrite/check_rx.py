@@ -16,7 +16,7 @@ MIB = KIB*KIB
 
 
 def observation(row, mode, *, detail=False):
-    kib = 8192 if mode in ("base", "glide") else 704
+    kib = 8192 if mode in ("base", "glide", "restore") else 704
     raw = row["credit"]
     check(row["rx_mode"] == mode and row["stream_kib"] == kib, "wrong credit arm")
     fields = FIELDS+list(DETAIL) if detail else FIELDS
@@ -27,9 +27,12 @@ def observation(row, mode, *, detail=False):
     check(deep <= late and bool(late) == bool(largest) and bool(deep) == (largest >= 128*KIB)
           and bool(deep) == bool(trigger) and max(largest, trigger) < 64*MIB, "late offset accounting")
     check(not trigger or trigger >= 128*KIB, "impossible trigger")
-    check(not promoted or (mode in ("adaptive", "early", "glide") and 0 < trigger <= promoted < 64*MIB), "invalid promotion")
-    if mode == "glide":
-        check(not promoted or promoted >= initial-528*KIB, "premature large refill")
+    check(not promoted or (mode in ("adaptive", "early", "glide", "restore") and 0 < trigger <= promoted < 64*MIB), "invalid promotion")
+    if mode in ("glide", "restore"):
+        if mode == "restore":
+            check(promoted == trigger, "restore must follow the first deep frame immediately")
+        else:
+            check(not promoted or promoted >= initial-528*KIB, "premature large refill")
         check(final == (initial if promoted else 704*KIB), "wrong refill target")
     else:
         check(final == (2048*KIB if promoted else initial), "unexplained receive window")
@@ -42,11 +45,17 @@ def observation(row, mode, *, detail=False):
     return dict(zip(fields, raw))
 
 
-def compare(rows, profile, digest, partial=False, *, verify_build=False, early=False, glide=False):
-    check(sum((early, glide, verify_build)) <= 1, "conflicting comparisons")
-    detail = early or glide
-    candidate = "glide" if glide else "early" if early else "adaptive"
-    order = [candidate if arm == "early" else arm for arm in EARLY_ORDER] if detail else ORDER
+def compare(rows, profile, digest, partial=False, *, verify_build=False, early=False, glide=False, restore=False):
+    check(sum((early, glide, restore, verify_build)) <= 1, "conflicting comparisons")
+    detail = early or glide or restore
+    if restore:
+        candidate, reference = "restore", "glide"
+        order = "base glide restore glide restore base restore base glide".split()
+    elif detail:
+        candidate, reference = ("glide" if glide else "early"), "adaptive"
+        order = [candidate if arm == "early" else arm for arm in EARLY_ORDER]
+    else:
+        candidate, reference, order = "adaptive", "fixed", ORDER
     expected = 12 if verify_build else 36
     check(profile in ("clean", "weak"), "unknown profile")
     check(len(rows) == expected or (partial and 0 < len(rows) < expected), "incomplete rotations")
@@ -83,7 +92,7 @@ def compare(rows, profile, digest, partial=False, *, verify_build=False, early=F
             positions = {order[j]: samples(rows[4*j:4*j+4]) for j in range(i-2, i+1)}
             by_mode = {r["mode"]: r for r in runs[-3:]}
             triplet = {}
-            for ref in ("base", "adaptive" if detail else "fixed"):
+            for ref in ("base", reference):
                 pair = matched(positions[ref], positions[candidate])
                 for side, name in (("reference", ref), ("candidate", candidate)):
                     original = by_mode[name]["summary"]["latency"]["upload_active"]
@@ -106,6 +115,7 @@ if __name__ == "__main__":
     parser.add_argument("--verify-build", action="store_true", help="check one separate build rotation only")
     parser.add_argument("--early", action="store_true", help="compare startup update thresholds")
     parser.add_argument("--glide", action="store_true", help="compare initial and refill credit")
+    parser.add_argument("--restore", action="store_true", help="restore normal refill on deep reordering")
     args = parser.parse_args()
     print(json.dumps(compare([json.loads(s) for s in args.path.read_text().splitlines()],
-                             args.profile, args.digest, args.partial, verify_build=args.verify_build, early=args.early, glide=args.glide), indent=2))
+                             args.profile, args.digest, args.partial, verify_build=args.verify_build, early=args.early, glide=args.glide, restore=args.restore), indent=2))

@@ -2702,3 +2702,19 @@ must all start before both uploads finish. Compare the entire run and
 three successive 10 minute blocks. Blocks share transport history.
 Use --partial only on equal length prefixes for diagnostics. Never
 splice separate sessions to fill gaps.
+
+### Restore on a deep late frame
+
+Build a fresh --credit binary for all arms. Run
+`dial-hy2-rx-restore-clean` and `dial-hy2-rx-restore-weak`
+with --trial-server and pass each JSONL to
+`python3 check_rx.py PROFILE FILE SHA256 --restore`.
+Use the complete nine sessions per link in ABC BCA CAB order
+with A Base, B Glide, C Restore. The wire grant starts at
+8 MiB throughout. On a non-final frame ending at least 128 KiB
+behind the high-water mark Restore changes the local target
+from 704 KiB to 8 MiB under the flow-controller mutex. It
+leaves the advertised limit alone. The next read tests the
+ordinary threshold, and the normal update path still controls
+publication. The promotion offset must equal the first trigger
+offset. A trace ends at the first advance through 64 MiB.

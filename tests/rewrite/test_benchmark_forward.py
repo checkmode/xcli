@@ -298,6 +298,7 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-catchup", "dial-hy2-catchup-step", "dial-hy2-catchup-weak", "dial-hy2-catchup-late",
                 "dial-hy2-balance", "dial-hy2-balance-step", "dial-hy2-balance-weak",
                 "dial-hy2-balance-fixed", "dial-hy2-balance-late",
+                "dial-hy2-rx-restore-clean", "dial-hy2-rx-restore-weak",
                 "dial-hy2-rx-glide-clean", "dial-hy2-rx-glide-weak",
                 "dial-hy2-rx-early-clean", "dial-hy2-rx-early-weak",
                 "dial-hy2-rx-verify-clean", "dial-hy2-rx-verify-weak",
@@ -436,12 +437,14 @@ class EdgeModes(unittest.TestCase):
                             order = "base adaptive early adaptive early base early base adaptive".split()
                         if "glide" in mode:
                             order = "base adaptive glide adaptive glide base glide base adaptive".split()
-                        self.assertTrue(all(r["RX_DETAIL"] == ("1" if "early" in mode or "glide" in mode else "0") for r in rows))
+                        if "restore" in mode:
+                            order = "base glide restore glide restore base restore base glide".split()
+                        self.assertTrue(all(r["RX_DETAIL"] == ("1" if "early" in mode or "glide" in mode or "restore" in mode else "0") for r in rows))
                         self.assertEqual([r["RX_MODE"] for r in rows], order[:3] if "verify" in mode else order)
                         for r in rows:
                             self.assertEqual((r["GROUP"], r["WINDOWS"], r["PROBE_US"]), ("cadence", "4", "30000"))
                             self.assertEqual(r["LOSS"], "0.25%" if mode.endswith("weak") else "0%")
-                            self.assertEqual(r["STREAM_KIB"], "8192" if r["RX_MODE"] in ("base", "glide") else "704")
+                            self.assertEqual(r["STREAM_KIB"], "8192" if r["RX_MODE"] in ("base", "glide", "restore") else "704")
                         continue
                     self.assertTrue(all(r["RX_MODE"] == "off" for r in rows))
                     if mode.startswith(("dial-hy2-creditpair-", "dial-hy2-creditwide-")):

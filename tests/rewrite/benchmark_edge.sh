@@ -236,6 +236,7 @@ case "${1:-baseline}" in
             if [ "$reserve" = warm ]; then group=recovery meter=mapped; fi
             run_case 1 hysteria 0 "$loss" 0
         done ;;
+    dial-hy2-rx-restore-clean|dial-hy2-rx-restore-weak|\
     dial-hy2-rx-glide-clean|dial-hy2-rx-glide-weak|\
     dial-hy2-rx-early-clean|dial-hy2-rx-early-weak|\
     dial-hy2-rx-verify-clean|dial-hy2-rx-verify-weak|\
@@ -260,9 +261,13 @@ case "${1:-baseline}" in
                 rx_detail=1
                 order="base adaptive glide adaptive glide base glide base adaptive" ;;
             esac
+            case "$1" in dial-hy2-rx-restore-*)
+                rx_detail=1
+                order="base glide restore glide restore base restore base glide" ;;
+            esac
             for rx_mode in $order; do
                 stream_kib=704
-                case "$rx_mode" in base|glide) stream_kib=8192 ;; esac
+                case "$rx_mode" in base|glide|restore) stream_kib=8192 ;; esac
                 run_case 1 hysteria 0 "$loss" 0
             done
             exit 0 ;;

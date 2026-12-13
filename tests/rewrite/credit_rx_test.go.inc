@@ -74,3 +74,20 @@ func TestGlideHonorsInitialGrant(t *testing.T) {
     rxMode = "base"
     if refillSize(8<<20, 8<<20) != 8<<20 { t.Fatal("changed control") }
 }
+
+func TestRestoreOnDeepFrame(t *testing.T) {
+    prior := rxMode
+    defer func(){ rxMode = prior }()
+    rxMode = "restore"
+    c := newStreamFlowController(1, nil, 8<<20, 8<<20, 0, nil, nil)
+    c.highestReceived = 3<<20
+    c.bytesRead = 2<<20
+    if err := c.UpdateHighestReceived((3<<20)-(128<<10)+1, false, 0); err != nil { t.Fatal(err) }
+    if c.hasWindowUpdate() || c.rx.promoted != 0 { t.Fatal("shallow reordering") }
+    if err := c.UpdateHighestReceived((3<<20)-(128<<10), false, 0); err != nil { t.Fatal(err) }
+    if !c.hasWindowUpdate() || c.receiveWindow != 8<<20 || c.rx.promoted != 3<<20 { t.Fatal("restore") }
+    c.highestReceived = 4<<20
+    c.observeCredit(1<<20)
+    if c.rx.promoted != 3<<20 || c.rx.deep != 2 { t.Fatal("repeated growth") }
+    if refillSize(704<<10, 8<<20) != 704<<10 { t.Fatal("unrelated stream") }
+}

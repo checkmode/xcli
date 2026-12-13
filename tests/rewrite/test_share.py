@@ -349,6 +349,20 @@ class Shared(unittest.TestCase):
         row["credit"][8] = 8192<<10
         self.assertTrue(rx(trial, "clean", "a"*64, glide=True)["complete"])
 
+        for cell in trial:
+            if cell["rx_mode"] == "glide":
+                cell["rx_mode"] = "restore"
+            elif cell["rx_mode"] == "adaptive":
+                cell["rx_mode"] = "glide"
+                cell["stream_kib"] = 8192
+                cell["credit"][0] = 8192<<10
+        with self.assertRaises(ValueError):
+            rx(trial, "clean", "a"*64, restore=True)
+        row["credit"][8] = row["credit"][7]
+        self.assertTrue(rx(trial, "clean", "a"*64, restore=True)["complete"])
+        with self.assertRaises(ValueError):
+            rx(trial, "clean", "a"*64, restore=True, glide=True)
+
     def test_credit_promotion_requires_deep_offset(self):
         from check_rx import observation
         row = dict(rx_mode="adaptive", stream_kib=704,

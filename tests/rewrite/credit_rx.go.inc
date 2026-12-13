@@ -9,13 +9,13 @@ var rxDetail = os.Getenv("XCLI_RX_DETAIL") == "1"
 // The initial offset advertised to the peer is unchanged. Only the
 // local refill target is smaller. Let the initial grant drain naturally.
 func refillSize(initial, maximum protocol.ByteCount) protocol.ByteCount {
-    if rxMode == "glide" && initial == 8<<20 && maximum == initial { return 704<<10 }
+    if (rxMode == "glide" || rxMode == "restore") && initial == 8<<20 && maximum == initial { return 704<<10 }
     return initial
 }
 
 func (c *receiveFlowController) holdRefill() bool {
     if c.receiveWindowSize != 704<<10 { return false }
-    if rxMode == "glide" { return c.maxReceiveWindowSize == 8<<20 }
+    if (rxMode == "glide" || rxMode == "restore") { return c.maxReceiveWindowSize == 8<<20 }
     return (rxMode == "adaptive" || rxMode == "early") && c.maxReceiveWindowSize == 2048<<10
 }
 
@@ -45,7 +45,19 @@ func (c *streamFlowController) observeCredit(offset protocol.ByteCount) {
         t.largest = max(t.largest, behind)
         if behind >= 128<<10 {
             t.deep++
-            if t.trigger == 0 { t.trigger = c.highestReceived }
+            if t.trigger == 0 {
+                t.trigger = c.highestReceived
+                // Restore the normal threshold for the next read, leaving
+                // the published offset and queued updates untouched.
+                if rxMode == "restore" {
+                    c.mutex.Lock()
+                    if c.holdRefill() {
+                        c.receiveWindowSize = c.maxReceiveWindowSize
+                        t.promoted = t.trigger
+                    }
+                    c.mutex.Unlock()
+                }
+            }
         }
     }
     if offset <= c.highestReceived || offset > c.receiveWindow { return }
