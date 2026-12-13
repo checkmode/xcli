@@ -24,8 +24,8 @@ def check_relief(row):
         last = t
 
 
-def check(rows):
-    schedule = list(plan())
+def check(rows, *, steady_only=False):
+    schedule = [item for item in plan() if not steady_only or item[0] == "steady"]
     require(len(rows) == len(schedule))
     hashes = rows[0]["hashes"]
     require(len(hashes) == len(set(hashes)) == 3)

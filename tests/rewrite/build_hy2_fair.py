@@ -15,6 +15,8 @@ import build
 
 TESTS = {
     "floor": (),
+    "drain": ("TestDrain",),
+    "reserve": ("TestDrain", "TestReserve"),
     "recall": ("TestRecall",),
     "confirm": ("TestRecall",),
     "trace-rate": (),
@@ -42,8 +44,8 @@ func TestSharedWindow(t *testing.T) {
     t.Setenv("XCLI_HY2_PACING", "bounded-port:443")
     sender := NewPortSender(10000000, false, 443)
     control := NewPortSender(10000000, false, 444)
-    for _, row := range []struct { rtt time.Duration; want congestion.ByteCount }{
-        {40, 50000}, {145, W145}, {400, W400},
+    for _, row := range []struct { rtt time.Duration; want, nominal congestion.ByteCount }{
+        {40, 50000, WBASE}, {145, W145, WHIGH}, {400, W400, WHIGH},
     } {
         rtt := queuedRTT{smooth:row.rtt*time.Millisecond}
         sender.SetRTTStatsProvider(rtt)
@@ -56,13 +58,15 @@ func TestSharedWindow(t *testing.T) {
             t.Fatal("changed the control listener")
         }
         sender.bounded.rate = 10000000
-        if sender.GetCongestionWindow() != 500000 { t.Fatal("changed nominal window") }
+        if sender.GetCongestionWindow() != row.nominal { t.Fatal("unexpected nominal window",row) }
     }
 }
 """
     cases = cases.replace("W145", "145000" if floor else "50000").replace(
         "W400", "160000" if floor else "50000"
     )
+    cases = cases.replace("WBASE", "450000" if variant == "reserve" else "500000")
+    cases = cases.replace("WHIGH", "400000" if variant in ("drain", "reserve") else "500000")
     test.write_text(test.read_text() + cases)
     env = dict(os.environ, GOENV="off", GOFLAGS="", GOTOOLCHAIN="local", GOWORK="off")
     result = subprocess.run(
@@ -140,6 +144,10 @@ def pair(source, out, arch, variant=None):
             import hy2_recall
 
             hy2_recall.patch(tmp, variant == "confirm")
+        if variant in ("drain", "reserve"):
+            import hy2_drain
+
+            hy2_drain.patch(tmp, proactive=variant == "reserve")
         if variant == "floor":
             path = tmp / "brutal.go"
             anchor = "if cwnd < b.maxDatagramSize"

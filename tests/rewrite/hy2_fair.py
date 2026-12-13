@@ -70,6 +70,7 @@ class Link:
 
     def __init__(self, stack, ports, scheduler=None, restore=4):
         self.restore = restore
+        self.bins = {}
         self.capacity = restore if callable(restore) else None
         self.scheduler = scheduler
         self.routes = {}
@@ -141,6 +142,18 @@ class Link:
                         self.lost[victim] += 1
                     continue
                 end = max(t, self.tails[direction]) + cost
+                if direction and self.capacity and self.origin is not None:
+                    # Only for scheduled links. Store offered bytes, peak admitted
+                    # service time and discards in nonempty ten millisecond bins.
+                    k = int(elapsed * 100)
+                    if k not in self.bins:
+                        self.bins[k] = [0, 0, 0]
+                    bucket = self.bins[k]
+                    bucket[0] += len(data) + 28
+                    if end - t > 0.105:
+                        bucket[2] += 1
+                    else:
+                        bucket[1] = max(bucket[1], round((end - t) * 1e6))
                 if end - t > 0.105:
                     self.drops[direction] += 1
                     self.lost[i] += direction
@@ -281,6 +294,7 @@ def trial(stock, candidate, mode, wait, *, bulk=None, scheduler=None, restore=4,
             [n for n in range(probe_count) if bytes([i, n]) + bytes(14) not in target.replied] for i in range(2)
         ]
         return dict(
+            **({"bins": [[k, *v] for k, v in link.bins.items()]} if link.capacity else {}),
             mode=mode,
             wait=wait,
             missing=missing,

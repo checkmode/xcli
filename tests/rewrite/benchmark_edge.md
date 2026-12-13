@@ -3686,3 +3686,42 @@ has access to the simulator schedule. Aggregate low_blocks and
 recovery_blocks are sums over the four cycle windows using the same
 clock in both profiles, including hold where there is no actual
 restoration. These counts describe the common first 20 seconds.
+
+### Flight limits at sudden capacity cuts
+
+Use the repeated 72 MiB procedure and its fixed seeds (repetition IDs)
+with `--drain` or `--reserve` in place of `--relief`. Use the original
+scoped controller for every baseline. The Go race checks cover the
+untouched control port, nominal and low rates, exact RTT threshold,
+restoration and reserve plateau. Compare each series separately.
+
+```sh
+python3 -B tests/rewrite/test_hy2_drain.py
+python3 -B tests/rewrite/check_hy2_drain.py runs.jsonl
+```
+
+The checker accepts additional files of complete timing retries, in
+order, as for the cycle checker. It verifies queue and payload totals.
+For scheduled downstream links the simulator now emits nonempty
+10 ms bins of index, offered bytes including 28 bytes per datagram,
+maximum admitted queue service in microseconds including the arriving
+packet, and discarded datagrams. Service time excludes the extra
+20 ms propagation. A bin containing solely drops has a zero admitted
+peak. Queue depth is measured at admission, not on a fixed timer.
+For each capacity reduction report the first 60 ms offered rate,
+the maximum admitted service time within 500 ms, number of bins
+reaching 80 ms and first such bin. Report all drop bins separately.
+A bin timestamp is its left edge. The sender has no schedule access.
+The shaper P99 limit still applies with telemetry active.
+
+For a steady control with the same two builds, also collect pairs 4,
+8 and 12 from the 12 MiB recovery runner. These use constant 40 Mbps
+without the scheduled-link bins. Include the output via the optional
+`--steady` argument. The checker requires the same three hashes and
+compares steady only within its own matched group.
+
+```sh
+python3 -B tests/rewrite/hy2_recovery_pair.py /lab/stock /lab/baseline /lab/candidate \
+    --pair 4 --pair 8 --pair 12 > steady.jsonl
+python3 -B tests/rewrite/check_hy2_drain.py runs.jsonl --steady steady.jsonl
+```
