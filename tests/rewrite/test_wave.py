@@ -141,3 +141,19 @@ class Pulse(unittest.TestCase):
         for r in rows:
             r["changes"] = []
         self.assertEqual(audit(rows, "pulse-steady", "a"*64)["results"][0]["recovery"], [])
+
+
+class Ceiling(unittest.TestCase):
+    def test_compare(self):
+        from check_ceiling import audit, fastest
+        self.assertEqual(fastest(list(range(0, 3300000000, 100000000))), 20.972)
+        rows = [dict(sample(c), core_build=True, compensation=True)
+                for c in "bounded ceiling ceiling bounded bounded ceiling".split()]
+        for i, r in enumerate(rows):
+            r["fresh"][0][1] += i
+        report = audit(rows, "step", "a"*64)
+        self.assertEqual(len(report["gain_pct"]), 3)
+        for key, bad in (("control","stock"), ("fresh",rows[0]["fresh"]), ("window",0),
+                         ("core_build",False), ("compensation",False), ("digest","b"*64)):
+            with self.assertRaises(ValueError):
+                audit([rows[0],dict(rows[1],**{key:bad})]+rows[2:], "step", "a"*64)

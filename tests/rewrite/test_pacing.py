@@ -20,6 +20,21 @@ def row(control):
 
 
 class Pacing(unittest.TestCase):
+    def test_ceiling_fixture_dispatch(self):
+        env = dict(BENCH_PARENT_NET="parent", BENCH_CONTROL="ceiling", BENCH_FLOW_CAP="100",
+                   BENCH_ACCESS_DELAY="20", BENCH_LOSS="0%", BENCH_CORE_BUILD="1")
+        with patch.dict(flow_step.os.environ, env, clear=True), \
+             patch.object(flow_step.os, "readlink", return_value="child"), \
+             patch.object(flow_step.os, "listdir", return_value=["lo"]) as links, \
+             patch.object(flow_step.subprocess, "Popen", side_effect=InterruptedError) as start:
+            with self.assertRaises(InterruptedError):
+                flow_step.main()
+            start.assert_called_once()
+            links.return_value = ["lo", "eth0"]
+            with self.assertRaises(RuntimeError):
+                flow_step.main()
+            start.assert_called_once()
+
     def test_dispatch_backlog_stays_in_scheduled_window(self):
         data = row("stock")
         beats = data["events"][0]["beats"]

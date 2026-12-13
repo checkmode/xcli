@@ -445,6 +445,7 @@ case "${1:-baseline}" in
         for control in "$a" "$b" "$b" "$a" "$a" "$b"; do
             run_case 1 hysteria 0 "$loss" 0
         done ;;
+    dial-hy2-ceiling-step|dial-hy2-ceiling-weak|dial-hy2-ceiling-steady|\
     dial-hy2-core-step|dial-hy2-core-weak|dial-hy2-core-steady|dial-hy2-core-stock|dial-hy2-core-bounded)
         test -n "${BENCH_TRIAL_SERVER:-}"
         core_build=1 flow=3 flow_cap=100 exit_edge=1 exit_delay=20 loss=0% step=1 wave=1 compensation=1
@@ -453,6 +454,9 @@ case "${1:-baseline}" in
             *-weak) loss=0.25% ;;
             *-steady) step=0 ;;
             *-stock|*-bounded) windows=45 order=${1##*-} ;;
+        esac
+        case "$1" in
+            dial-hy2-ceiling-*) order="bounded ceiling ceiling bounded bounded ceiling" ;;
         esac
         for control in $order; do
             run_case 1 hysteria 0 "$loss" 0

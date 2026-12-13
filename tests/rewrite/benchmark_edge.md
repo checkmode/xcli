@@ -2857,3 +2857,31 @@ kernel queues. Compare positions 2–40 separately from the first
 open, the complete first 40 and all 72. The paired checker
 requires the first 40 positions to overlap payload delivery
 in both arms. Replay only complete rotations for reporting.
+
+### Capped recovery on standalone Hysteria2
+
+Build from the pristine module described in [the candidate guide](../../rewrite/core/README.md)
+using the native Go 1.27.5 toolchain with race support. This lab binary
+can switch between bounded and ceiling. The released candidate does
+not implement ceiling. Use the same trial executable for both arms.
+
+```sh
+python3 -B tests/rewrite/build_ceiling.py "$src"
+python3 -B tests/rewrite/build_ceiling.py "$src" ./ceiling-trial
+digest=$(sha256sum ./ceiling-trial | cut -d' ' -f1)
+for profile in step weak steady; do
+    python3 -B tests/rewrite/run_edge_remote.py "$lab" "dial-hy2-ceiling-$profile" \
+        --trial-server ./ceiling-trial > "$profile.jsonl"
+    python3 -B tests/rewrite/check_ceiling.py "$profile" "$profile.jsonl" "$digest"
+done
+```
+
+Set lab to an authorized isolated test host with the stock client. Each
+profile runs six independent 40 s trials in AB BA AB order. Both policies
+use a 60 Mbps nominal downstream rate. Ceiling suppresses recovery credit
+and probes at least half the remaining gap after two clean intervals.
+It limits the pacer's target. Token bucket bursts and buffered application
+reads can still exceed that rate over short intervals. Compare median
+fastest contiguous 8 MiB delivery and the number of completed 256 KiB
+chunks in each first second after capacity returns. The first chunk
+may have been partially received before restoration.
