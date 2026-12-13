@@ -19,12 +19,7 @@ def pct(values, percent):
     return sorted(values)[math.ceil(len(values) * percent / 100) - 1] if values else None
 
 
-def measure(row):
-    require(row["mode"] in ORDER)
-    a, b = row["marks"]
-    require(len(a) == len(b) == 192)
-    for series in (a, b):
-        require(sorted(series) == series and 0 < series[0] < series[-1] < 60)
+def checked_probes(row):
     require(sum(row["lost"]) == row["drops"][1] and row["drops"][0] == 0)
     require(len(row["down"]) == len(row["lost"]) == 2)
     require(all(0 <= x < y for x, y in zip(row["lost"], row["down"])))
@@ -50,6 +45,16 @@ def measure(row):
                 require(0 < result < 6000)
                 ok.append(delay + result)
         results.append(dict(p95=pct(ok, 95), errors=failures, ok=ok))
+    return results
+
+
+def measure(row):
+    require(row["mode"] in ORDER)
+    a, b = row["marks"]
+    require(len(a) == len(b) == 192)
+    for series in (a, b):
+        require(sorted(series) == series and 0 < series[0] < series[-1] < 60)
+    results = checked_probes(row)
     # Stop accounting at the earlier completion or 5s so neither side gets solo time.
     stop = min(5, a[-1], b[-1])
     chunks = [sum(t <= stop for t in marks) for marks in [a, b]]

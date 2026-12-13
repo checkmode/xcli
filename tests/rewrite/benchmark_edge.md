@@ -3330,3 +3330,49 @@ largest gap between successive chunk completions including startup.
 CPU seconds and sampled aggregate RSS cover the server and both clients,
 excluding the Python harness. The checker rejects a shaper P99 scheduling
 lag of 5 ms or more, or individual probe dispatch delays of 50 ms or more.
+
+### HY2 interactive user competing with one download
+
+Use the stock client and scoped candidate from the preceding Linux arm64
+baseline build. The same offline dual-listener setup now has only one
+12 MiB download. Both users continue issuing 40 echoes. Off leaves both
+senders stock. Bulk and light enable only the downloader's or interactive
+user's listener respectively. Both selects both. Three rounds swap the
+download port, reverse mode order and alternate queue order within pairs.
+
+```sh
+set -eu
+python3 -B tests/rewrite/test_hy2_fair.py
+python3 -B tests/rewrite/test_hy2_interactive.py
+python3 -B tests/rewrite/hy2_interactive.py "$OUT/baseline/stock" "$OUT/baseline/candidate" > "$OUT/interactive.jsonl"
+python3 -B tests/rewrite/check_hy2_interactive.py "$OUT/interactive.jsonl"
+```
+
+The FIFO arm uses the original scheduler. The fair arm changes downstream
+only. It queues separately by test client, using the lowest virtual finish
+time among waiting heads. Each packet adds its full service cost to its
+flow's last pending finish or the current virtual time. Over 105 ms of
+aggregate work, including unfinished service, evict from the tail of the
+largest waiting workload. The packet currently transmitting always finishes.
+Propagation and serialization are unchanged. The comparison therefore
+includes scheduling and admission together. It represents a controllable
+access bottleneck, not a queue installed by Xray or a host kernel qdisc.
+
+Use the first 32 scheduled probes per user (0 through 3.875 seconds),
+before either profile can finish the transfer. Check integrity and count
+failures on all 40. Pooled P50/P95/P99 use nearest rank over successful
+measurements including dispatch lag. The per-trial P95 list retains run
+order. Rates use completed payload through the last chunk, including
+startup. CPU, peak RSS, and total downstream drops are medians of three
+trials. Interactive drops are summed over all three. The UDP forwarder
+only counts its own discards. Discard the fixture to remove all shaping.
+
+If a timing gate fails, keep the original file and repeat both arms of
+every rejected pair in ascending order. For example, for pairs 7 and 8,
+append `--pair 7 --pair 8` to the runner, write to a separate file and
+supply that file to the checker with `--retry`. The checker accepts only
+pairs rejected for timing, matches listener roles, queue order and binary
+digests, and applies all original thresholds again. Keep both files.
+For another timing rejection, repeat only the remaining failing pairs
+and append another --retry in chronological order. Each retry must replace
+all and only the remaining timing failures before the final validation.

@@ -55,7 +55,8 @@ class Exit(socketserver.BaseRequestHandler):
 class Link:
     """One FIFO per direction, 20 ms each way, tail drop above 105 ms of queued service."""
 
-    def __init__(self, stack, ports):
+    def __init__(self, stack, ports, scheduler=None):
+        self.scheduler = scheduler
         self.routes = {}
         self.origin = None
         self.drops = [0, 0]
@@ -88,6 +89,8 @@ class Link:
         while not self.stop.is_set():
             t = now()
             wait = 0.01
+            if self.scheduler:
+                self.scheduler.advance(t, self.queues[1])
             for q in self.queues:
                 while q and q[0][0] <= t:
                     at, sock, peer, data = q.popleft()
@@ -112,6 +115,11 @@ class Link:
                 elapsed = t - self.origin if self.origin else 0
                 mbps = 16 if direction and 1 <= elapsed < 4 else 40
                 cost = (len(data) + 28) * 8 / (mbps * 1e6)
+                if direction and self.scheduler:
+                    for victim in self.scheduler.offer(t, i, cost, (*dest, data), self.queues[1]):
+                        self.drops[1] += 1
+                        self.lost[victim] += 1
+                    continue
                 end = max(t, self.tails[direction]) + cost
                 if end - t > 0.105:
                     self.drops[direction] += 1
@@ -185,7 +193,7 @@ def resources(processes):
     return stats
 
 
-def trial(stock, candidate, mode, wait):
+def trial(stock, candidate, mode, wait, *, bulk=None, scheduler=None):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         target = stack.enter_context(socketserver.ThreadingTCPServer((HOST, 0), Exit))
@@ -195,7 +203,7 @@ def trial(stock, candidate, mode, wait):
         threading.Thread(target=target.serve_forever, daemon=True).start()
         stack.callback(target.shutdown)
         srv, clients, udp, tcp = profiles(root, target.server_address[1])
-        link = Link(stack, udp)
+        link = Link(stack, udp, scheduler)
         selected = [mode == "both" or mode == str(i) for i in range(2)]
         env = {
             "off": "",
@@ -223,7 +231,8 @@ def trial(stock, candidate, mode, wait):
         peak = 0
         with ThreadPoolExecutor(max_workers=4) as pool:
             link.origin = now()
-            results = [pool.submit(download, p, link.origin) for p in tcp]
+            active = [0, 1] if bulk is None else [bulk]
+            results = [pool.submit(download, tcp[i], link.origin) for i in active]
             results += [pool.submit(probes, p, link.origin, i) for i, p in enumerate(tcp)]
             while not all(r.done() for r in results):
                 current = resources(group)
@@ -231,7 +240,10 @@ def trial(stock, candidate, mode, wait):
                 if link.task.done():
                     link.task.result()
                 time.sleep(0.1)
-            a, b, pa, pb = [r.result() for r in results]
+            marks = [[], []]
+            for i, future in zip(active, results):
+                marks[i] = future.result()
+            pa, pb = [r.result() for r in results[-2:]]
         cpu = [round(c - base, 3) for (c, _), (base, _) in zip(resources(group), before)]
         if any(p.poll() is not None for p in [core, *workers]):
             raise RuntimeError("process exited")
@@ -252,7 +264,7 @@ def trial(stock, candidate, mode, wait):
             peak=peak,
             down=link.down,
             lost=link.lost,
-            marks=[a, b],
+            marks=marks,
             probes=[pa, pb],
             drops=link.drops,
             lag99_ms=round(statistics.quantiles(link.lag, n=100)[98] * 1000, 3),
