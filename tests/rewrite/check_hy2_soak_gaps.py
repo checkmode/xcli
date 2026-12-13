@@ -28,6 +28,7 @@ def summary(windows):
 
 
 def compare(stock, treatment):
+    require(stock[0].get("rtt_ms", 40) == treatment[0].get("rtt_ms", 40))
     require(stock[0]["hashes"] == treatment[0]["hashes"])
     require(stock[0].get("upload_offset", 10) == treatment[0].get("upload_offset", 10))
     a, b = check(stock, "stock"), check(treatment, "bounded")

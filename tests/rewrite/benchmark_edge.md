@@ -4715,3 +4715,41 @@ and 110% of that rate. Raise the usual 1/16 increment to 1/3, clipping
 only the extra growth at half the limit. The normal step still applies
 near the boundary. No clock relative to the scripted capacity change
 or simulator signal enters the controller.
+
+### HY2 Rebound endurance at 100 ms
+
+Build --rebound as above. Use identical Linux ARM64 guests with no NIC,
+4 vCPUs and 2 GiB RAM each. Copy stock and candidate to /binlab as
+stock and rebound. Include tests/rewrite/{hy2_fair,hy2_scoped_soak,
+check_hy2_fair}.py and rewrite/core/check_hy2_scope.py at the same paths
+under /. Use the same server executable in both arms. The stock arm leaves
+the experimental controller off. The bounded arm selects its single
+listener port. Use the unmodified client in every run. Preserve the
+default 40 ms profile for historical results by omitting --rtt there.
+
+Boot one guest for each mode in parallel. Print FINISHED only after
+the command exits successfully and capture serial output.
+
+```sh
+python3 -B /tests/rewrite/hy2_scoped_soak.py /binlab/stock /binlab/rebound "$mode" --rtt 100
+```
+
+On the same host run a third guest at a time for six fresh boots in order
+stock bounded bounded stock stock bounded. For these runs append
+--trace-windows 2 to the preceding command. Save the serial logs in
+launch order. From tests/rewrite on the host run
+
+```sh
+python3.13 -B check_hy2_rebound_soak.py long-stock.log long-bounded.log \
+  0-stock.log 0-bounded.log 1-bounded.log 1-stock.log 2-stock.log 2-bounded.log
+```
+
+The checker requires 100 ms RTT metadata, identical binary digests, the
+same ten-second upload offset, all final echoes, complete 30-minute and
+one-minute runs and unique transfer traces. It reports failures explicitly.
+Use the full results even if some windows exceed timing thresholds. The
+timing subset requires both arms to pass each window. Matched active
+samples use actual dispatch before both paired completions, with latency
+from the intended start. Compare aggregate payload rates using total
+bytes divided by total active time per direction. This is periodic burst
+traffic with an uninterrupted heartbeat, not 30 minutes of saturation.

@@ -122,7 +122,7 @@ def echo(port, seq, due):
         return [delay, type(exc).__name__, 0]
 
 
-def run(stock, server, mode, count, offset=10):
+def run(stock, server, mode, count, offset=10, *, rtt=40):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         target = stack.enter_context(socketserver.ThreadingTCPServer((HOST, 0), Exit))
@@ -133,7 +133,7 @@ def run(stock, server, mode, count, offset=10):
         stack.callback(target.shutdown)
         srv, clients, udp, tcp = profiles(root, target.server_address[1])
         srv["inbounds"] = srv["inbounds"][:1]
-        link = Link(stack, udp)
+        link = Link(stack, udp, rtt=rtt)
         client = clients[0]
         client["outbounds"][0]["settings"]["port"] = link.front[0].getsockname()[1]
         selector = f"bounded-port:{udp[0]}" if mode == "bounded" else ""
@@ -160,6 +160,7 @@ def run(stock, server, mode, count, offset=10):
                     mode=mode,
                     windows=count,
                     upload_offset=offset,
+                    rtt_ms=rtt,
                     cold=cold,
                     hashes=[hashlib.sha256(f.read_bytes()).hexdigest() for f in (stock, server)],
                 )
@@ -251,8 +252,9 @@ if __name__ == "__main__":
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--trace-windows", type=int, choices=range(2, WINDOWS))
     parser.add_argument("--upload-offset", type=int, choices=range(7, 16), default=10)
+    parser.add_argument("--rtt", type=int, default=40, choices=(40, 100, 160))
     args = parser.parse_args()
     if args.smoke and args.trace_windows:
         parser.error("select one duration")
     count = 1 if args.smoke else (args.trace_windows or WINDOWS)
-    run(args.stock.resolve(), args.server.resolve(), args.mode, count, args.upload_offset)
+    run(args.stock.resolve(), args.server.resolve(), args.mode, count, args.upload_offset, rtt=args.rtt)

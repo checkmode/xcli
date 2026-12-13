@@ -15,6 +15,7 @@ def summarize(left, right, first, offset):
         for side, data in enumerate((left, right)):
             mode = first if (i + side) % 2 == 0 else ("bounded" if first == "stock" else "stock")
             batch = data[3 * i : 3 * i + 3]
+            require(batch[0].get("rtt_ms", 40) == left[0].get("rtt_ms", 40))
             require(batch[0]["hashes"] == left[0]["hashes"])
             require(batch[0].get("upload_offset", 10) == offset)
             w, = check(batch, mode, 1)

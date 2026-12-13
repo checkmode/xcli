@@ -84,6 +84,7 @@ def check(data, mode, count=COUNT):
     require(len(data) == count + 2)
     head, *windows, end = data
     require(head.get("upload_offset", 10) in range(7, 16))
+    require(head.get("rtt_ms", 40) in (40, 100, 160))
     require(head["mode"] == end["mode"] == mode)
     require(head["windows"] == count and number(head["cold"]) and head["cold"] > 0)
     require(len(set(head["hashes"])) == len(head["hashes"]) == 2)
@@ -146,6 +147,7 @@ def timing_ok(w):
 
 
 def compare(stock, bounded):
+    require(stock[0].get("rtt_ms", 40) == bounded[0].get("rtt_ms", 40))
     require(stock[0].get("upload_offset", 10) == bounded[0].get("upload_offset", 10))
     require(stock[0]["hashes"] == bounded[0]["hashes"])
     a = check(stock, "stock")
@@ -169,6 +171,7 @@ if __name__ == "__main__":
     args = p.parse_args()
     pair = [[json.loads(line) for line in f.read_text().splitlines()] for f in (args.stock, args.bounded)]
     if args.trace_windows:
+        require(pair[0][0].get("rtt_ms", 40) == pair[1][0].get("rtt_ms", 40))
         require(pair[0][0].get("upload_offset", 10) == pair[1][0].get("upload_offset", 10))
         require(pair[0][0]["hashes"] == pair[1][0]["hashes"])
         seen = set()
