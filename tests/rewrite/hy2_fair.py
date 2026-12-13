@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import random
 import select
 import socket
 import socketserver
@@ -66,9 +67,14 @@ class Exit(socketserver.BaseRequestHandler):
 
 
 class Link:
-    """One FIFO per direction, 20 ms each way, tail drop above 105 ms of queued service."""
+    """One FIFO per direction, 20 ms each way by default, tail drop above 105 ms of queued service."""
 
-    def __init__(self, stack, ports, scheduler=None, restore=4):
+    def __init__(self, stack, ports, scheduler=None, restore=4, *, rtt=40, loss=0, seed=0):
+        self.one_way = rtt / 2000
+        self.loss = loss
+        self.random = [random.Random(2 * seed + d) for d in range(2)]
+        self.injected = [0, 0]
+        self.admitted = [0, 0]
         self.restore = restore
         self.bins = {}
         self.capacity = restore if callable(restore) else None
@@ -159,7 +165,12 @@ class Link:
                     self.lost[i] += direction
                     continue
                 self.tails[direction] = end
-                self.queues[direction].append((end + 0.020, *dest, data))
+                if self.loss and self.origin is not None:
+                    self.admitted[direction] += 1
+                    if self.random[direction].random() < self.loss:
+                        self.injected[direction] += 1
+                        continue
+                self.queues[direction].append((end + self.one_way, *dest, data))
 
 
 def read_echo(s, token, start):
@@ -227,7 +238,7 @@ def resources(processes):
 
 
 def trial(stock, candidate, mode, wait, *, bulk=None, scheduler=None, restore=4, trace=None,
-          payload=PAYLOAD, probe_count=40):
+          payload=PAYLOAD, probe_count=40, rtt=40, loss=0, seed=0):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         target = stack.enter_context(socketserver.ThreadingTCPServer((HOST, 0), Exit))
@@ -238,7 +249,7 @@ def trial(stock, candidate, mode, wait, *, bulk=None, scheduler=None, restore=4,
         threading.Thread(target=target.serve_forever, daemon=True).start()
         stack.callback(target.shutdown)
         srv, clients, udp, tcp = profiles(root, target.server_address[1])
-        link = Link(stack, udp, scheduler, restore)
+        link = Link(stack, udp, scheduler, restore, rtt=rtt, loss=loss, seed=seed)
         selected = [mode == "both" or mode == str(i) for i in range(2)]
         env = {
             "off": "",
@@ -283,7 +294,10 @@ def trial(stock, candidate, mode, wait, *, bulk=None, scheduler=None, restore=4,
         if any(p.poll() is not None for p in [core, *workers]):
             raise RuntimeError("process exited")
         markers = re.findall(r"XCLI HY2 sender=(\w+) port=(\d+)", log.read_text())
-        if sorted(markers) != sorted(
+        if candidate == stock:
+            if mode != "off" or markers:
+                raise RuntimeError("unexpected stock selector")
+        elif sorted(markers) != sorted(
             ("bounded" if flag else "stock", str(p)) for flag, p in zip(selected, udp)
         ):
             raise RuntimeError("unexpected sender")
@@ -294,6 +308,7 @@ def trial(stock, candidate, mode, wait, *, bulk=None, scheduler=None, restore=4,
             [n for n in range(probe_count) if bytes([i, n]) + bytes(14) not in target.replied] for i in range(2)
         ]
         return dict(
+            **({"admitted": link.admitted, "injected": link.injected} if loss else {}),
             **({"bins": [[k, *v] for k, v in link.bins.items()]} if link.capacity else {}),
             mode=mode,
             wait=wait,

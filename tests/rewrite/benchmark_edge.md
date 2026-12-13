@@ -3725,3 +3725,25 @@ python3 -B tests/rewrite/hy2_recovery_pair.py /lab/stock /lab/baseline /lab/cand
     --pair 4 --pair 8 --pair 12 > steady.jsonl
 python3 -B tests/rewrite/check_hy2_drain.py runs.jsonl --steady steady.jsonl
 ```
+
+### Three HY2 senders sharing one synthetic bottleneck
+
+From repository root use Go 1.27.5 and the pinned Xray source directory
+in $src from rewrite/core/README.md. Build on Linux arm64. Run the trials
+offline with Python 3.13 and OpenSSL. Each repetition may run in a
+separate container with its own loopback. Concatenate in rep order.
+
+```sh
+set -eu
+python3 -B tests/rewrite/build_hy2_fair.py "$src" base --arch arm64
+python3 -B tests/rewrite/build_hy2_fair.py "$src" reserve --arch arm64 --reserve
+cmp base/stock reserve/stock
+for i in 0 1 2
+do
+  python3 -B tests/rewrite/hy2_threeway.py base/stock base/candidate reserve/candidate "$i" step far loss near > "rep$i.jsonl"
+done
+cat rep0.jsonl rep1.jsonl rep2.jsonl > threeway.jsonl
+python3 -B tests/rewrite/check_hy2_threeway.py threeway.jsonl
+```
+
+[Results and limitations](forwarding-hy2-threeway-20261214.md).
