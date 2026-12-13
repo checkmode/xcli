@@ -4192,3 +4192,46 @@ python3.13 -B tests/rewrite/test_ws_listener.py
 python3.13 -B tests/rewrite/check_ws_phases.py --listener cc ccbench[0123].log
 python3.13 -B tests/rewrite/check_ws_phases.py --listener bbr bbred[0123].log
 ```
+
+### Authenticated fixed SOCKS and WebSocket handshakes
+
+Use the [per-listener setup](#per-listener-tcp-comparison) in eight new
+diskless Linux VMs with no network devices except loopback. Include
+bench_ws_fixed.py alongside the duplex scripts. In the first four VMs
+set experiment=fixed and rep to the guest index 0 through 3. In the
+remaining four also set fallback=--fallback. Source bench_ws_duplex_guest.sh
+from the disposable guest init after loading sch_netem, sch_prio and cls_u32.
+Never source it on a host. Only PID 1 in the guest sets the guest TCP
+Fast Open mask to 3. Poweroff discards the change. Do not use smoke
+for measurement. Capture complete serial logs in index order.
+
+```sh
+python3.13 -B -m unittest discover -s tests/rewrite -p 'test_ws_*.py'
+python3.13 -B tests/rewrite/check_ws_fixed.py fixedpair[0123].log
+python3.13 -B tests/rewrite/check_ws_fixed.py --fallback fixedback[0123].log
+```
+
+Each guest rotates through base-off, base-on, fast-off and fast-on
+in a balanced order. The prefix controls only Xray's SOCKS outbound
+tcpFastOpen option. The suffix controls the selected user's Early Data
+fields on a synthetic fixed WS route. The TLS listener stays on BBR.
+The access path has two independent 100 Mbps queues with 20 ms delay
+and 0.25% random loss in each direction. A separate fourth band adds
+20 ms delay each way to the synthetic SOCKS server on port 19444, with
+no added rate cap or loss. Authentication and CONNECT happen on every
+connection. The destination is a local echo fixture after CONNECT.
+
+The SOCKS listener explicitly enables TCP_FASTOPEN except in fallback
+guests. Each accepted socket reports Linux TCP_INFO TCPI_OPT_SYN_DATA.
+Require SYN data on all 176 subsequent connections when both sides
+support it, and zero when either side is off. The initial heartbeat
+connection can reuse a cookie from an earlier arm in the same guest.
+Keep that observation separate. Fallback tests ordinary lack of server
+support, leaving silent packet drops by middleboxes untested.
+
+The four independent rotations are the units for repeatability.
+Percentiles are nearest ranks from original samples. Within each guest
+compare fast-on with base-off for joint effect, fast-on with base-on
+for marginal TFO effect and fast-on with fast-off for marginal Early
+Data effect. Do not add percentage changes or use measurements across
+support and fallback guests as paired observations.

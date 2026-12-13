@@ -196,11 +196,16 @@ async def trial(lab, root, name, enabled, cold=None, batch=None):
     config.write_text(text)
     completed = []
 
+    fixed = getattr(batch, "fixed_exit", None)
+
     async def echo(reader, writer):
         try:
-            if await reader.readexactly(3) != bytes.fromhex("050100"):
+            if fixed:
+                await fixed.authenticate(reader, writer)
+            elif await reader.readexactly(3) != bytes.fromhex("050100"):
                 return
-            writer.write(bytes.fromhex("0500"))
+            else:
+                writer.write(bytes.fromhex("0500"))
             if await reader.readexactly(10) != request:
                 return
             writer.write(response)
@@ -212,7 +217,7 @@ async def trial(lab, root, name, enabled, cold=None, batch=None):
         finally:
             writer.close()
 
-    async with await asyncio.start_server(echo, HOST, 0) as target:
+    async with await asyncio.start_server(echo, HOST, fixed.port if fixed else 0, reuse_address=True) as target:
         dest = target.sockets[0].getsockname()[1]
         addr = bytes.fromhex("017f000001") + dest.to_bytes(2, "big")
         request, response = b"\x05\x01\x00" + addr, b"\x05\x00\x00" + addr
@@ -220,6 +225,8 @@ async def trial(lab, root, name, enabled, cold=None, batch=None):
                        settings=dict(clients=[dict(id=account)], decryption="none"),
                        streamSettings=dict(network="ws", wsSettings=dict(path=PATH)))
         outbound = dict(protocol="socks", settings=dict(servers=[dict(address=HOST, port=dest)]))
+        if fixed:
+            fixed.configure(target.sockets[0], outbound)
         cfg = home / "xray.json"
         cfg.write_text(json.dumps(dict(inbounds=[inbound], outbounds=[outbound])))
         flags = root / "flags"

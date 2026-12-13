@@ -6,6 +6,12 @@ insmod /sch_tbf.ko
 ip link set lo mtu 1500
 echo "mtu $(cat /sys/class/net/lo/mtu)"
 recovery=
+bands=3
+if [ "${experiment:-}" = fixed ]; then
+    for module in inet_diag tcp_diag tcp_bbr; do insmod "/$module.ko"; done
+    echo 3 > /proc/sys/net/ipv4/tcp_fastopen
+    bands=4
+fi
 if [ "${experiment:-queues}" = cc ] || [ "${experiment:-queues}" = bbr ]; then
     for module in inet_diag tcp_diag tcp_bbr; do insmod "/$module.ko"; done
     recovery=--recovery
@@ -17,6 +23,10 @@ fi
 case "${experiment:-queues}-$rep" in
     recovery-0|recovery-2) order="clean-on loss-on"; recovery=--recovery ;;
     recovery-1|recovery-3) order="loss-on clean-on"; recovery=--recovery ;;
+    fixed-0) order="base-off base-on fast-on fast-off" ;;
+    fixed-1) order="base-on fast-off base-off fast-on" ;;
+    fixed-2) order="fast-off fast-on base-on base-off" ;;
+    fixed-3) order="fast-on base-off fast-off base-on" ;;
     cc-0) order="clean-cubic clean-bbr loss-bbr loss-cubic" ;;
     cc-1) order="clean-bbr loss-cubic clean-cubic loss-bbr" ;;
     cc-2) order="loss-cubic loss-bbr clean-bbr clean-cubic" ;;
@@ -36,7 +46,7 @@ for policy in $order; do
         clean-*) loss=0% ;;
         *) loss=0.25% ;;
     esac
-    /sbin/tc qdisc add dev lo root handle 1: prio bands 3 priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    /sbin/tc qdisc add dev lo root handle 1: prio bands "$bands" priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
     for lane in 2 3; do
         field=dport
         if [ "$lane" = 3 ]; then field=sport; fi
@@ -50,7 +60,15 @@ for policy in $order; do
         esac
         /sbin/tc qdisc add dev lo parent "${lane}1:1" handle "${lane}2:" "$@"
     done
-    python3 -B /bench_ws_duplex.py /lab "$rep" "$policy" ${smoke:-} $recovery
+    if [ "$bands" = 4 ]; then
+        for field in dport sport; do
+            /sbin/tc filter add dev lo parent 1: protocol ip prio 4 u32 match ip "$field" 19444 0xffff flowid 1:4
+        done
+        /sbin/tc qdisc add dev lo parent 1:4 handle 40: netem delay 20ms limit 4096
+        python3 -B /bench_ws_fixed.py /lab "$rep" "$policy" ${smoke:-} ${fallback:-}
+    else
+        python3 -B /bench_ws_duplex.py /lab "$rep" "$policy" ${smoke:-} $recovery
+    fi
     /sbin/tc qdisc del dev lo root handle 1:
 done
 echo FINISHED

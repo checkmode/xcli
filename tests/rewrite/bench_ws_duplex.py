@@ -14,7 +14,7 @@ from check_ws_nginx import PUBLIC, replay, trial
 
 def stats():
     rows = json.loads(subprocess.check_output(["tc", "-s", "-j", "qdisc", "show", "dev", "lo"]))
-    return {r["handle"]: r for r in rows if r["handle"] not in ("1:", "0:")}
+    return {r["handle"]: r for r in rows if r["handle"] not in ("1:", "0:", "40:")}
 
 
 class Duplex(Direction):
@@ -107,12 +107,13 @@ def recovery_stats():
     return {name: int(fields[name]) for name in names}
 
 
-async def run(lab, root, rep, mode, smoke, recovery=False, cc=None):
+async def run(lab, root, rep, mode, smoke, recovery=False, cc=None, fixed=None):
     if cc:
         batch = Congestion(rep)
         batch.cc = cc
     else:
         batch = Phases(rep) if mode in FACTORS else Duplex(rep)
+    batch.fixed_exit = fixed
     early = not mode.endswith("-off")
     if mode in ('shared', 'separate'):
         batch.period = 5
