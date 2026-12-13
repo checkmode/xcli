@@ -4971,3 +4971,24 @@ includes dispatch delay. Compare only within that prefix and matrix.
 The measured limit uses internal monotonic time. The trace timestamp is
 taken afterwards, so the verifier checks grant consistency and growth
 bounds while the Go test checks the formula with explicit times.
+
+### Median of short QUIC receive intervals
+
+Follow the preceding guest and build procedure with the revision including
+TestBurstLimit. Check that the race test ran and the stock client is identical.
+Rotate default, burst, measured. The burst arm uses XCLI_LAB_CREDIT=burst
+and the same 384 KiB initial window as measured. Keep the 8192 KiB maximum.
+Use separate sets of nine boots for 80, 20 and 40 Mbps upstream.
+
+```sh
+python3.13 -B check_hy2_upstream.py --adaptive --burst --stream-rtt 100 --rate "$rate" \
+  0default.log 0burst.log 0measured.log 1burst.log 1measured.log 1default.log \
+  2measured.log 2default.log 2burst.log
+```
+
+Compare the two 384 KiB arms to assess the combined change in sampling
+and filtering. Compare burst with default to quantify any throughput cost.
+Use the first growth event at or above rate times 12,500 bytes to locate
+when the receive window reached one nominal bandwidth-delay product
+at 100 ms. This diagnostic uses the configured simulator rate only after
+the run. It does not establish the rate available on a real path.

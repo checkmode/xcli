@@ -118,21 +118,24 @@ class Upstream(unittest.TestCase):
         self.assertEqual(upload_intervals(w),[250,2750,50])
 
     def test_rate_matrix(self):
-        from check_hy2_upstream import RATE_ARMS, SPLIT_ARMS
-        for rate, split in ((20,False),(40,False),(80,False),(40,True)):
-            arms = SPLIT_ARMS if split else RATE_ARMS
+        from check_hy2_upstream import BURST_ARMS, RATE_ARMS, SPLIT_ARMS
+        for rate, split, burst in ((20,False,False),(40,False,False),(80,False,False),
+                                   (40,True,False),(80,False,True)):
+            arms = BURST_ARMS if burst else SPLIT_ARMS if split else RATE_ARMS
             data = fixture()
             for run, name in zip(data,order(tuple(arms))):
                 initial, maximum = arms[name]
-                mode = {"adaptive":"rtt","default":"trace"}.get(name,"measured")
+                mode = {"adaptive":"rtt","default":"trace","burst":"burst"}.get(name,"measured")
                 run[0].update(stream_kib=initial, max_kib=maximum, upstream_ms=105,
                               upstream_mbps=rate, credit_mode=mode)
                 for w in run[1:3]:
                     size = initial*1024
                     w["credit"] = [[10.5,100,12<<20,size,size,(12<<20)+size,
                                     100000000,105000000]]
-            args = dict(stream_rtt=100,adaptive=True,rate=rate,split=split)
+            args = dict(stream_rtt=100,adaptive=True,rate=rate,split=split,burst=burst)
             self.assertEqual(set(verify(data,**args)),set(arms))
+            with self.assertRaises(ValueError):
+                verify(data,**dict(args,burst=not burst))
             for key,value in (("upstream_mbps",30),("credit_mode","rtt"),("stream_kib",384)):
                 old = data[0][0][key]
                 data[0][0][key] = value
