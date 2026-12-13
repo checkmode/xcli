@@ -4235,3 +4235,37 @@ compare fast-on with base-off for joint effect, fast-on with base-on
 for marginal TFO effect and fast-on with fast-off for marginal Early
 Data effect. Do not add percentage changes or use measurements across
 support and fallback guests as paired observations.
+
+### Slow request attribution on fixed SOCKS exits
+
+Use the [authenticated experiment](#authenticated-fixed-socks-and-websocket-handshakes)
+with the current fixed guest scripts. The new bench_ws_fixed.py automatically
+traces all short connections. Run two fresh rotations, four guests each,
+keeping the separate fallback condition. Do not combine the earlier
+untraced measurements with these. The diagnostic adds two guest-wide
+counter reads per short request plus a delayed sample for slow requests.
+
+```sh
+python3.13 -B tests/rewrite/check_ws_trace.py tracepair[0123].log
+python3.13 -B tests/rewrite/check_ws_trace.py --fallback traceback[0123].log
+```
+
+All timestamps use the same guest monotonic clock. Trace rows use the
+existing 8-byte echo sequence ID, matched to the SOCKS writer only once
+that ID arrives. No cross-connection ordering assumption is needed.
+The seven adjacent durations in ms are measured from dispatch to the
+local write, then to the SOCKS accept callback, greeting completed,
+password subnegotiation received, CONNECT received, application payload
+received and first echo byte at the client. Schedule lag is separate.
+Accept timing includes scheduling and can occur earlier with SYN data.
+No individual segment isolates TLS, application processing or DNS.
+
+The counter delta spans just before the local connection through payload
+receipt. Each request still waiting after 750 ms triggers a single
+/proc/net/tcp snapshot counting IPv4 SYN_SENT rows for the synthetic
+TLS and SOCKS destination ports. Only delay and aggregate counts are
+logged. Counts and TCPSynRetrans are guest-wide. Concurrent requests
+or bulk transfers can overlap the same event. Do not add these deltas
+as if they were unique packet losses. A slow request with the delay
+concentrated before accept and pending access connections indicates
+where to experiment next, without proving individual retransmission.

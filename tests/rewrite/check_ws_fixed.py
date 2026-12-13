@@ -29,7 +29,7 @@ def verify_exit(row, policy, support):
     require(end["bytes"] - start["bytes"] >= 64 * 2**20, "insufficient exit traffic")
 
 
-def read(text, rep, support):
+def read(text, rep, support, trace_check=None):
     lines = text.splitlines()
     require(lines.count("mtu 1500") == lines.count("FINISHED") == 1
             and "Traceback" not in text and "exception was never retrieved" not in text, "guest failure")
@@ -51,6 +51,8 @@ def read(text, rep, support):
         r = arm(group, rep, policy, queue_policy="fifo", loss=.0025)
         require(not r["leafdrops"] and r["parentdrops"] > 0, "unexpected drops")
         timings(r["windows"], stamps["phases"])
+        if trace_check:
+            trace_check(r["windows"], stamps["phases"], exit_row["trace"])
         r.update(ext=ext, syn=exit_row["syn"], initial_syn=exit_row["first"], cold=cold)
         result[policy] = r
     return result

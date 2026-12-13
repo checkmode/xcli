@@ -6,8 +6,14 @@ from pathlib import Path
 import socket
 import subprocess
 import tempfile
+from time import monotonic as now
 
-from bench_ws_duplex import emit, replay, run
+from bench_ws_duplex import PUBLIC, emit, recovery_stats, replay, run
+
+
+def pending(lines, port):
+    return sum(row[3] == "02" and row[2].endswith(f":{port:04X}")
+               for line in lines for row in [line.split()] if len(row) >= 4)
 
 
 class FixedExit:
@@ -18,6 +24,35 @@ class FixedExit:
         self.support = support
         self.syn = []
         self.auth = 0
+        self.active = {}
+        self.traces = {}
+        self.polls = {}
+        self.handles = {}
+
+    def sample(self, seq, start):
+        lines = Path("/proc/net/tcp").read_text().splitlines()
+        self.polls[seq] = [round(1000 * (now() - start), 3),
+                           pending(lines, PUBLIC), pending(lines, self.port)]
+
+    def start(self, seq):
+        self.handles[seq] = asyncio.get_running_loop().call_later(.75, self.sample, seq, now())
+        self.traces[seq] = recovery_stats()["TCPSynRetrans"]
+
+    def connect(self, writer):
+        self.active[writer].append(now())
+
+    def received(self, writer, seq):
+        self.handles.pop(seq).cancel()
+        stamp = self.active.pop(writer)
+        syn = recovery_stats()["TCPSynRetrans"] - self.traces[seq]
+        self.traces[seq] = (stamp, syn)
+
+    def finish(self, seq, due):
+        stamp, syn = self.traces[seq]
+        self.traces[seq] = [*[round((t - due) * 1000, 3) for t in stamp], syn, self.polls.pop(seq, None)]
+
+    def closed(self, writer):
+        self.active.pop(writer, None)
 
     def configure(self, listener, outbound):
         if self.support:
@@ -27,14 +62,17 @@ class FixedExit:
             outbound["streamSettings"] = {"sockopt": {"tcpFastOpen": True}}
 
     async def authenticate(self, reader, writer):
+        self.active[writer] = [now()]
         info = writer.get_extra_info("socket").getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 8)
         self.syn.append(bool(info[5] & 32))  # Linux TCPI_OPT_SYN_DATA
         version, count = await reader.readexactly(2)
         if version != 5 or 2 not in await reader.readexactly(count):
             raise ValueError("expected SOCKS password authentication")
+        self.active[writer].append(now())
         writer.write(bytes([5, 2]))
         if await reader.readexactly(10) != b"\x01\x03lab\x04demo":
             raise ValueError("invalid synthetic credentials")
+        self.active[writer].append(now())
         self.auth += 1
         writer.write(bytes([1, 0]))
 
@@ -49,7 +87,9 @@ async def experiment(lab, root, args):
     fixed = FixedExit(args.policy.startswith("fast"), not args.fallback)
     before = link()
     await run(lab, root, args.rep, args.policy, args.smoke, True, "bbr", fixed)
-    emit(tfo=fixed.enabled, support=fixed.support, auth=fixed.auth, syn=sum(fixed.syn),
+    if fixed.handles or fixed.polls or fixed.active or len(fixed.traces) != (20 if args.smoke else 160):
+        raise ValueError("incomplete SOCKS trace")
+    emit(trace=[fixed.traces[i] for i in range(len(fixed.traces))], tfo=fixed.enabled, support=fixed.support, auth=fixed.auth, syn=sum(fixed.syn),
          first=fixed.syn[0], accepted=len(fixed.syn), start=before, end=link())
 
 

@@ -38,6 +38,7 @@ class Phases(Duplex):
 
     def __init__(self, rep):
         super().__init__(rep)
+        self.fixed_exit = None
         self.arrivals = {}
         self.timings = {}
 
@@ -50,6 +51,8 @@ class Phases(Duplex):
             raise ValueError("duplicate short request")
         self.arrivals[seq] = now()
         writer.write(payload)
+        if self.fixed_exit:
+            self.fixed_exit.received(writer, seq)
         await writer.drain()
 
     async def exchange(self, due, seq, kind):
@@ -58,6 +61,8 @@ class Phases(Duplex):
         await until(due)
         start = now()
         async with asyncio.timeout(15):
+            if self.fixed_exit:
+                self.fixed_exit.start(seq)
             reader, writer = await self.open(b"S")
             try:
                 payload = seq.to_bytes(8, "big")
@@ -67,6 +72,8 @@ class Phases(Duplex):
                 end = now()
                 if first + await reader.readexactly(7) != payload:
                     raise ValueError("short echo")
+                if self.fixed_exit:
+                    self.fixed_exit.finish(seq, due)
                 arrived = self.arrivals[seq]
                 self.timings[seq] = [round(1000 * (x - due), 3) for x in (sent, arrived)]
                 return [round(1000 * (x - due), 3) for x in (start, end)]

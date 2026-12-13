@@ -208,6 +208,8 @@ async def trial(lab, root, name, enabled, cold=None, batch=None):
                 writer.write(bytes.fromhex("0500"))
             if await reader.readexactly(10) != request:
                 return
+            if fixed:
+                fixed.connect(writer)
             writer.write(response)
             completed.append(True)
             if batch is not None and hasattr(batch, "serve"):
@@ -215,6 +217,8 @@ async def trial(lab, root, name, enabled, cold=None, batch=None):
             else:
                 await pipe(reader, writer)
         finally:
+            if fixed:
+                fixed.closed(writer)
             writer.close()
 
     async with await asyncio.start_server(echo, HOST, fixed.port if fixed else 0, reuse_address=True) as target:
