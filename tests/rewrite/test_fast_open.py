@@ -48,6 +48,45 @@ class FastOpen(unittest.TestCase):
         core["outbounds"][0]["tag"]="chosen"
         self.assertEqual(fast_open.summary(core)["eligible"],0)
 
+    def test_managed_preflight_and_privacy(self):
+        tag = "residential-01"
+        entry = dict(tag=tag)
+        settings = dict(residential_exits=[entry])
+        proxy = dict(tag=tag, address="192.0.2.1", port=1080, protocol="socks")
+        pool = dict(proxies=[proxy, dict(proxy, tag="residential-02", enabled=False),
+                             dict(proxy, tag="residential-03", deleted_at=1)])
+        core = fixture()
+        out = core["outbounds"][1]
+        out["tag"] = tag + "-exit"
+        expected = dict(pool_socks=3, ready_off=1, configured_on=0, excluded=0, inactive=2)
+        self.assertEqual(fast_open.managed_summary(core, settings, pool), expected)
+        with tempfile.TemporaryDirectory() as folder:
+            paths = [Path(folder) / name for name in ("core", "settings", "pool")]
+            for path, value in zip(paths, (core, settings, pool)):
+                path.write_text(json.dumps(value))
+            before = [p.read_bytes() for p in paths]
+            cmd = [sys.executable, str(DEPLOY / "fast_open.py"), paths[0], "--managed-summary", *paths[1:]]
+            result = subprocess.run(cmd, capture_output=True, check=True)
+            self.assertEqual(json.loads(result.stdout), expected)
+            self.assertEqual(result.stderr, b"")
+            self.assertEqual(before, [p.read_bytes() for p in paths])
+            self.assertNotEqual(subprocess.run(cmd[:3]+[paths[0]]+cmd[3:], capture_output=True).returncode, 0)
+        for change in (dict(entry=dict(entry, dynamic=True)), dict(port=1081), dict(port=True),
+                       dict(tag="other"), dict(address="192.0.2.2"), dict(tcp_fast_open=True)):
+            self.assertEqual(fast_open.managed_summary(core, settings, dict(proxies=[dict(proxy, **change)]))["excluded"], 1)
+        for key, value in (("mux", {}), ("proxySettings", {}), ("streamSettings", {})):
+            out[key] = value
+            self.assertEqual(fast_open.managed_summary(core, settings, pool)["excluded"], 1)
+            del out[key]
+        out["streamSettings"] = {"sockopt": {"tcpFastOpen": True}}
+        self.assertEqual(fast_open.managed_summary(core, settings, pool)["excluded"], 1)
+        proxy["tcp_fast_open"] = True
+        self.assertEqual(fast_open.managed_summary(core, settings, pool)["configured_on"], 1)
+        out["streamSettings"]["sockopt"]["tcpFastOpen"] = 1
+        self.assertEqual(fast_open.managed_summary(core, settings, pool)["excluded"], 1)
+        pool["proxies"].append(proxy)
+        self.assertEqual(fast_open.managed_summary(core, settings, pool)["excluded"], 2)
+
     def test_scope(self):
         original = fixture()
         result = fast_open.candidate(original, "chosen")
