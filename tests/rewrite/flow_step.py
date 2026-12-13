@@ -11,7 +11,7 @@ def main():
             or os.listdir("/sys/class/net") != ["lo"]
             or os.getenv("BENCH_FLOW_CAP") != "100"
             or os.getenv("BENCH_CONTROL") not in ("stock", "adaptive", "flight", "rapid", "credit", "carry", "balance", "catchup", "pulse", "ledger", "bounded", "slope", "ceiling",
-                                                   "grid00", "grid01", "grid10", "grid11")):
+                                                   "grid00", "grid01", "grid10", "grid11", "fbbase", "fbfast", "fback")):
         raise RuntimeError("private pacing fixture required")
     delay = int(os.environ["BENCH_ACCESS_DELAY"])
     if delay != 20 and not (delay in (10, 30) and os.getenv("BENCH_FACTOR") == "6"

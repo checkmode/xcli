@@ -445,6 +445,7 @@ case "${1:-baseline}" in
         for control in "$a" "$b" "$b" "$a" "$a" "$b"; do
             run_case 1 hysteria 0 "$loss" 0
         done ;;
+    dial-hy2-feedback-step|dial-hy2-feedback-weak|dial-hy2-feedback-steady|\
     dial-hy2-grid-step|dial-hy2-grid-weak|dial-hy2-grid-steady|\
     dial-hy2-ceiling-step|dial-hy2-ceiling-weak|dial-hy2-ceiling-steady|\
     dial-hy2-core-step|dial-hy2-core-weak|dial-hy2-core-steady|dial-hy2-core-stock|dial-hy2-core-bounded)
@@ -457,6 +458,9 @@ case "${1:-baseline}" in
             *-stock|*-bounded) windows=45 order=${1##*-} ;;
         esac
         case "$1" in
+            dial-hy2-feedback-*) order="fbbase fbfast fback
+                                        fbfast fback fbbase
+                                        fback fbbase fbfast" ;;
             dial-hy2-grid-*) order="grid00 grid01 grid11 grid10
                                     grid01 grid10 grid00 grid11
                                     grid10 grid11 grid01 grid00

@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]/"rewrite/core"))
 import build
 
 
-def experiment(source, output):
+def experiment(source, output, *, feedback=False):
     root = build.ROOT
     s = (root/"bounded.go.inc").read_text()
     change = build.replace
@@ -77,6 +77,24 @@ func TestGrid(t *testing.T) {
     }
 }
 """
+    if feedback:
+        s = change(s, "meter *sendMeter", "meter *sendMeter\n    feedback bool\n    blocked congestion.ByteCount")
+        s = change(s, 'grid := mode=="grid00"', 'grid := mode=="fbbase" || mode=="fbfast" || mode=="fback" || mode=="grid00"')
+        s = change(s, "b.bounded.fast = mode[5]=='1'", """b.bounded.fast = mode=="fbfast" || (len(mode)==6 && mode[5]=='1')
+            b.bounded.feedback = mode=="fback" """)
+        s = change(s, "{fast:d.fast,", "{feedback:d.feedback, fast:d.fast,")
+        s = change(s, "delay := smooth-base", """delay := smooth-base
+    before, jumped := d.rate, false""")
+        s = change(s, "d.rate = max(limit/10,", "d.blocked = delivered; d.rate = max(limit/10,")
+        s = change(s, "if d.fast { step = max(step,(limit-d.rate)/2) }", """if (d.fast || (d.feedback && d.allowJump(delivered))) && (limit-d.rate)/2 > step {
+            step = (limit-d.rate)/2
+            jumped = true
+        }""")
+        s = change(s, "d.bank >= interval/4\n    }", """d.bank >= interval/4
+    }
+    d.decision(before, delivered, base, delay, jumped)""")
+        s += Path(__file__).with_name("feedback.go.inc").read_text()
+        tests += Path(__file__).with_name("feedback_test.go.inc").read_text()
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
         (tmp/"bounded.go.inc").write_text(s)
@@ -92,5 +110,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("output", nargs="?", type=Path)
+    parser.add_argument("--feedback", action="store_true")
     args = parser.parse_args()
-    experiment(args.source, args.output)
+    experiment(args.source, args.output, feedback=args.feedback)

@@ -2929,3 +2929,39 @@ Decimal Mbps are used for the measured results. The nominal sender
 target is 62.91456 Mbps and the 125% target is 78.6432 Mbps.
 This unit conversion applies to the Xray setting only. Linux netem
 and measured application Mbps are still decimal.
+
+### Delivery feedback before large increases
+
+Use the same pristine module, lab host and toolchain as the independent
+pacing study. This optional test overlay adds three sender modes and
+records the base RTT, smoothed RTT excess, delivered bytes/s, old and
+new rate, remembered delivery rate and decision flag. Only relative
+timestamps and synthetic traffic measurements leave the fixture.
+
+```sh
+set -eu
+python3 -B tests/rewrite/build_grid.py --feedback "$src"
+python3 -B tests/rewrite/build_grid.py --feedback "$src" ./feedback-trial
+digest=$(sha256sum ./feedback-trial | cut -d' ' -f1)
+for profile in step weak steady; do
+    python3 -B tests/rewrite/run_edge_remote.py "$lab" "dial-hy2-feedback-$profile" \
+        --trial-server ./feedback-trial > "$profile.jsonl"
+    python3 -B tests/rewrite/check_feedback.py "$profile" "$profile.jsonl" "$digest"
+done
+```
+
+Each profile rotates three policies through three positions across
+three independent blocks. All retain the 125% credit mechanism.
+The base arm uses the original Bounded controller. Fast can probe
+halfway to nominal after two clean intervals. The feedback arm allows
+that larger jump only after delivery reaches both 110% of the latest
+congested sample and 95% of the current rate. Without that evidence
+it retains the original recovery rule. Inactivity clears the memory.
+
+The checker replays rate transitions from recorded observations.
+It distinguishes large jumps during reduced capacity from those
+in the first second after restoration using the fixture's measured
+change times. Decisions use wall clock samples converted to the runner's
+monotonic timeline with an endpoint drift check. The next two decisions
+must arrive within 250 ms. Delay is smoothed RTT minus minimum RTT.
+It includes effects outside the simulated access queue.

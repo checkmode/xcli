@@ -192,3 +192,29 @@ class Grid(unittest.TestCase):
                     [[1,RATE]]*150, [[-1,RATE]]*150):
             with self.assertRaises(ValueError):
                 sender(bad,False)
+
+
+class RecoveryDecisions(unittest.TestCase):
+    def test_replay(self):
+        from check_feedback import replay, RATE, MS, MODES
+        from benchmark_forward import RECOVERY_MODES
+        self.assertEqual(RECOVERY_MODES, MODES)
+        for mode in MODES:
+            minimum = RATE*55//100
+            probe = minimum+minimum//16
+            after = probe+((RATE-probe)//2 if mode!="fbbase" else probe//4)
+            decisions = [[400*MS,40*MS,10*MS,3000000,RATE,minimum,3000000,0],
+                         [480*MS,40*MS,0,minimum,minimum,probe,3000000,0],
+                         [560*MS,40*MS,0,probe,probe,after,3000000,int(mode!="fbbase")]]
+            decisions += [[(640+i*80)*MS,40*MS,5*MS,after,after,after,3000000,0]
+                          for i in range(100)]
+            self.assertEqual(len(replay(decisions,mode)["jumps"]),int(mode!="fbbase"))
+            for column in (4,5,6,7):
+                bad = [p[:] for p in decisions]
+                bad[2][column] += 1
+                with self.assertRaises(ValueError):
+                    replay(bad,mode)
+            if mode=="fback":
+                decisions[2][3] = probe*94//100
+                with self.assertRaises(ValueError):
+                    replay(decisions,mode)
