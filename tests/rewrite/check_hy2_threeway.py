@@ -2,20 +2,21 @@
 import json
 import random
 import re
-import sys
+import argparse
+from pathlib import Path
 
 from check_hy2_fair import measure, pct, require
-from hy2_threeway import ARMS, PROFILES, order
+from hy2_threeway import ARMS, PROFILES, RAMP, order
 
 
-def validate(rows):
-    require(len(rows) == 3 * len(PROFILES) * len(ARMS))
+def validate(rows, arms=ARMS, *, strict_timing=True):
+    require(len(rows) == 3 * len(PROFILES) * len(arms))
     hashes = rows[0]["hashes"]
-    require(set(hashes) == set(ARMS) and len(set(hashes.values())) == 3)
+    require(set(hashes) == set(arms) and len(set(hashes.values())) == 3)
     require(all(re.fullmatch("[0-9a-f]{64}", h) for h in hashes.values()))
     seen = set()
-    groups = {(p, a): [] for p in PROFILES for a in ARMS}
-    schedule = ((i, p, a) for i in range(3) for p in PROFILES for a in order(i, p))
+    groups = {(p, a): [] for p in PROFILES for a in arms}
+    schedule = ((i, p, a) for i in range(3) for p in PROFILES for a in order(i, p, arms))
     for row, (rep, profile, arm) in zip(rows, schedule):
         require((row["rep"], row["profile"], row["arm"]) == (rep, profile, arm))
         require(row["hashes"] == hashes and row["wait"] is False)
@@ -31,7 +32,11 @@ def validate(rows):
                 require(row["injected"][d] == sum(rng.random() < row["loss"] for _ in range(n)))
         else:
             require("injected" not in row and "admitted" not in row)
-        m = measure(row)
+        m = measure(row, strict_timing=strict_timing)
+        if arms == RAMP:
+            n = row.get("sustained_steps")
+            require(type(n) is int and n >= 0 and (n == 0 or arm == "sustained"))
+            m["steps"] = n
         key = tuple(sorted(map(tuple, row["marks"])))
         require(key not in seen)
         seen.add(key)
@@ -39,8 +44,32 @@ def validate(rows):
     return groups
 
 
+def bad_groups(rows):
+    return {(r["rep"], r["profile"]) for r in rows
+            if r["lag99_ms"] >= 5 or any(d >= 50 for p in r["probes"] for d, _, _ in p)}
+
+
+def matched(rows, replacements, arms=ARMS):
+    validate(rows, arms, strict_timing=False)
+    seen = {tuple(sorted(map(tuple, r["marks"]))) for r in rows}
+    rows = rows.copy()
+    for group in replacements:
+        bad = bad_groups(rows)
+        positions = [i for i, row in enumerate(rows) if (row["rep"], row["profile"]) in bad]
+        require(positions and len(group) == len(positions))
+        for i, row in zip(positions, group):
+            marks = tuple(sorted(map(tuple, row["marks"])))
+            require(marks not in seen and row["hashes"] == rows[i]["hashes"])
+            seen.add(marks)
+            rows[i] = row
+        validate(rows, arms, strict_timing=False)
+    return validate(rows, arms)
+
+
 def report(groups):
-    print("profile arm ok p50 p95 p99 Mbps maxGapS minShare minJain drops cpuSec peakMiB perRunP95")
+    ramp = ("step", "sustained") in groups
+    print("profile arm ok p50 p95 p99 Mbps maxGapS minShare minJain drops cpuSec peakMiB perRunP95"
+          + (" steps slowestPeerP99 worstTrialUser0Share" if ramp else ""))
     for (profile, arm), runs in groups.items():
         probes = [[v for r in m["results"] for v in r["ok"]] for m in runs]
         times = sum(probes, [])
@@ -49,9 +78,23 @@ def report(groups):
                      min(min(m["share"], 1 - m["share"]) for m in runs), min(m["jain"] for m in runs),
                      sum(m["drops"] for m in runs), sum(m["cpu"] for m in runs), max(m["rss"] for m in runs)])
         vals.extend(pct(t, 95) for t in probes)
+        if ramp:
+            vals.append(sum(m["steps"] for m in runs))
+            vals.append(max((pct(r["ok"], 99) for m in runs for r in m["results"] if r["ok"]), default=None))
+            worst = min(runs, key=lambda m: min(m["share"], 1 - m["share"]))
+            vals.append(worst["share"])
         print(profile, arm, len(times), *("NA" if v is None else round(v, 3) for v in vals))
 
 
 if __name__ == "__main__":
-    with open(sys.argv[1]) as f:
-        report(validate(list(map(json.loads, f))))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ramp", action="store_true")
+    parser.add_argument("data", nargs="+", type=Path)
+    args = parser.parse_args()
+    rows, *retries = [list(map(json.loads, f.read_text().splitlines())) for f in args.data]
+    arms = RAMP if args.ramp else ARMS
+    if retries:
+        print("original", sorted(bad_groups(rows)))
+        report(validate(rows, arms, strict_timing=False))
+        print("matched")
+    report(matched(rows, retries, arms))

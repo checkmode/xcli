@@ -48,13 +48,13 @@ def checked_probes(row, count=40, strict_timing=True):
     return results
 
 
-def measure(row):
+def measure(row, *, strict_timing=True):
     require(row["mode"] in ORDER)
     a, b = row["marks"]
     require(len(a) == len(b) == 192)
     for series in (a, b):
         require(sorted(series) == series and 0 < series[0] < series[-1] < 60)
-    results = checked_probes(row)
+    results = checked_probes(row, strict_timing=strict_timing)
     # Stop accounting at the earlier completion or 5s so neither side gets solo time.
     stop = min(5, a[-1], b[-1])
     chunks = [sum(t <= stop for t in marks) for marks in [a, b]]

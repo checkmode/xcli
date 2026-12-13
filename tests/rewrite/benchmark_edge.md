@@ -3801,3 +3801,26 @@ policies) if shaper P99 is at least 5 ms or probe dispatch delay reaches
 repetition order. The checker rejects partial, duplicate or unnecessary
 replacements. For the separate ramp test rerun only affected pairs with
 `--pair` as in previous recovery studies. Preserve every input file.
+
+### Dual downloads with sustained low-delay growth
+
+Use the Reserve and sustained builds from the ACK alignment section.
+Keep the same stock client throughout. Each repetition runs sequentially
+in an independent offline Linux arm64 container. As in the earlier
+three-sender matrix, concatenate results in repetition order.
+
+```sh
+set -eu
+for i in 0 1 2
+do
+  python3 -B tests/rewrite/hy2_threeway.py --ramp reserve/stock reserve/candidate sustained/candidate "$i" step far loss near > "ramp$i.jsonl"
+done
+cat ramp0.jsonl ramp1.jsonl ramp2.jsonl > ramp.jsonl
+python3 -B tests/rewrite/check_hy2_threeway.py --ramp ramp.jsonl
+```
+
+An optional timing replacement file must contain every affected
+(repetition, profile) triplet in original order, including both controls.
+Keep originals. The last column counts sustained growth decisions across
+both senders. The original three-way comparison still runs without
+`--ramp`. Do not combine the independent series as matched trials.

@@ -1,31 +1,54 @@
 import random
 import unittest
 
-from check_hy2_threeway import validate
-from hy2_threeway import ARMS, PROFILES, order
+from check_hy2_threeway import matched, validate
+from hy2_threeway import ARMS, PROFILES, RAMP, order
 from test_hy2_fair import fixture
 
 
-def sample():
+def sample(arms=ARMS):
     rows = []
     for rep in range(3):
         for p, (rtt, restore, loss) in PROFILES.items():
-            for arm in order(rep, p):
+            for arm in order(rep, p, arms):
                 row = fixture(0, False)
                 row["marks"][0][0] += len(rows) / 10000
                 row.update(rep=rep, profile=p, arm=arm, rtt=rtt, restore=restore, loss=loss,
                            seed=20261214 + rep, mode="off" if arm == "stock" else "both",
-                           hashes={a: str(i) * 64 for i, a in enumerate(ARMS)})
+                           hashes={a: str(i) * 64 for i, a in enumerate(arms)})
                 if loss:
                     row.update(admitted=[1000, 2000], injected=[])
                     for d, n in enumerate(row["admitted"]):
                         rng = random.Random(row["seed"] * 2 + d)
                         row["injected"].append(sum(rng.random() < loss for _ in range(n)))
+                if arms == RAMP:
+                    row["sustained_steps"] = int(arm == "sustained")
                 rows.append(row)
     return rows
 
 
 class Check(unittest.TestCase):
+    def test_ramp(self):
+        rows = sample(RAMP)
+        self.assertEqual(validate(rows, RAMP)["step", "sustained"][0]["steps"], 1)
+        rows[0]["sustained_steps"] = 1
+        with self.assertRaises(ValueError):
+            validate(rows, RAMP)
+
+    def test_timing_replacement_needs_whole_triplet(self):
+        rows = sample(RAMP)
+        rows[1]["lag99_ms"] = 5.1
+        retry = sample(RAMP)[:3]
+        for r in retry:
+            r["marks"][0][0] += 0.01
+        for groups in ([], [retry[1:]], [rows[:3]], [retry, retry]):
+            with self.assertRaises(ValueError):
+                matched(rows, groups, RAMP)
+        self.assertEqual(len(matched(rows, [retry], RAMP)), 12)
+        retry[0]["hashes"]["stock"] = "4" * 64
+        with self.assertRaises(ValueError):
+            matched(rows, [retry], RAMP)
+
     def test_matrix(self):
         rows = sample()
         self.assertEqual(len(validate(rows)), 12)
