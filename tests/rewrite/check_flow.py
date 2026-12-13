@@ -100,7 +100,8 @@ def summarize(group):
     return summary
 
 
-def compare(rows, loss, digest=None, exit_rtt=40, mode="short"):
+def compare(rows, loss, digest=None, exit_rtt=40, mode="short", *, controller=False):
+    check(not controller or mode == "cap", "pacing trial must be capped")
     check(mode in ("short", "long", "cc", "cap", "paced"), "unknown comparison")
     sustained = mode != "short"
     volume = LONG_VOLUME if sustained else VOLUME
@@ -115,9 +116,15 @@ def compare(rows, loss, digest=None, exit_rtt=40, mode="short"):
     order = CHAIN_ORDER if chain else (CC_ORDER if cc else ORDER)
     if mode == "paced":
         order = (60, 85, 85, 60, 60, 85)
+    if controller:
+        order = ("stock", "adaptive", "adaptive", "stock", "stock", "adaptive")
     for row, arm in zip(rows, order):
         width = 1 if chain or cc else arm
-        rate = arm if cc else 60
+        rate = arm if cc and not controller else 60
+        if controller:
+            check(row["control"] == arm, "wrong pacing order")
+        else:
+            check("control" not in row and "changes" not in row, "unexpected controller")
         check(("outbound" in row) == chain, "wrong workload")
         extra = reserve(row, arm, digest) if chain else {}
         check(all(type(row[k]) is int for k in ("rate", "width", "bytes_per_stream", "throttles"))

@@ -198,7 +198,12 @@ RESERVE = os.getenv("BENCH_RESERVE", "off")
 RESERVE_BURST = os.getenv("BENCH_RESERVE_BURST") == "1"
 if RESERVE_BURST and (not TRIAL_SERVER or SOAK or RESERVE not in ("stock", "warm")):
     raise ValueError("requires native burst comparison")
-if TRIAL_SERVER and (RESERVE == "off" or SOAK not in (0, 1800)):
+CONTROL = os.getenv("BENCH_CONTROL", "off")
+if CONTROL != "off" and (CONTROL not in ("stock", "adaptive") or not TRIAL_SERVER
+        or RESERVE != "off" or os.getenv("BENCH_FLOW") != "3" or os.getenv("BENCH_FLOW_CAP") != "100"
+        or RATE != 60 or ROLLOVER or os.getenv("BENCH_STEP") not in ("0", "1")):
+    raise ValueError("invalid controller profile")
+if TRIAL_SERVER and CONTROL == "off" and (RESERVE == "off" or SOAK not in (0, 1800)):
     raise ValueError("requires the native exit fixture")
 if RESERVE != "off" and not PLAIN_PATH and (
     RESERVE not in ("stock", "warm", "cut") or ROLLOVER != 4 or not MIXED
@@ -288,7 +293,7 @@ if CHAIN and (not PLAIN_PATH or PARALLEL != 1 or PATTERN or DEMAND != "off"
 if FLOW and (not EXIT_EDGE or LAYER != "hysteria" or HTTP_EXIT
              or (RATE != 60 and not (LONG_FLOW and PARALLEL == 1
                                      and (RATE == 0 or (RATE == 85 and FLOW_CAP))))
-             or (not CHAIN and (TRIAL_SERVER or ROLLOVER)) or MIHOMO or SOAK or DUAL != "off"
+             or (not CHAIN and CONTROL == "off" and (TRIAL_SERVER or ROLLOVER)) or MIHOMO or SOAK or DUAL != "off"
              or os.getenv("BENCH_EXIT_DELAY") not in ("10", "20")
              or ((CHAIN or LONG_FLOW) and os.getenv("BENCH_EXIT_DELAY") != "20")
              or os.getenv("BENCH_FIRST_WAVE") == "1"):
@@ -832,6 +837,8 @@ def measure_flow(connect, target, processes):
         if receive(live, 4) != b"init":
             raise RuntimeError("initial echo failed")
         origin = time.monotonic_ns()
+        if CONTROL != "off":
+            print(origin, flush=True)
         for index, op in enumerate((b"d", b"u")):
             due = origin + index*20_000_000_000
             time.sleep(max(0, (due-time.monotonic_ns())/1e9))
@@ -854,6 +861,10 @@ def measure_flow(connect, target, processes):
     if sorted(i for i, _ in target.phases) != list(range(PARALLEL)):
         raise RuntimeError("incomplete uploads")
     extra = {}
+    if CONTROL != "off":
+        if os.environ["BENCH_COMPENSATION"] == "0":
+            extra.update(compensation=False)
+        extra.update(control=CONTROL, digest=os.environ["BENCH_NATIVE_DIGEST"])
     if FLOW_CAP:
         queues = json.loads(subprocess.check_output(["tc", "-s", "-j", "qdisc", "show", "dev", "lo"]))
         extra.update(cap_mbps=FLOW_CAP, queues={
@@ -2148,6 +2159,8 @@ def run():
                 if RATE
                 else dict(congestion="bbr")
             )
+            if CONTROL != "off" and os.environ["BENCH_COMPENSATION"] == "0":
+                params["brutalDisableLossCompensation"] = True
             hy_in = dict(
                 listen=HOST, port=hy_port, protocol="hysteria",
                 settings=dict(
@@ -2249,7 +2262,7 @@ def run():
             if (Path("/proc/self/ns/net").readlink().as_posix() == os.environ["BENCH_PARENT_NET"]
                     or digest.hexdigest() != os.environ["BENCH_NATIVE_DIGEST"]):
                 raise RuntimeError("requires a private namespace and verified trial server")
-            server_env = dict(env, XCLI_RESERVE_FIXTURE=RESERVE, XCLI_RESERVE_METER=METER,
+            server_env = dict(env, XCLI_PACING_FIXTURE=CONTROL, XCLI_RESERVE_FIXTURE=RESERVE, XCLI_RESERVE_METER=METER,
                               XCLI_RESERVE_DEMAND=DEMAND, XCLI_RESERVE_GROUP=GROUP)
         with contextlib.ExitStack() as stack:
 

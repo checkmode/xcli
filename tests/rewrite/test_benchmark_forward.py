@@ -278,6 +278,8 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-joint-repair", "dial-hy2-joint-spacing", "dial-hy2-joint-peer",
                 "dial-hy2-joint-cut", "dial-hy2-joint-pairs", "dial-hy2-joint-quads",
                 "dial-hy2-joint-boundary", "dial-hy2-joint-feedback",
+                "dial-hy2-fixed", "dial-hy2-fixed-weak",
+                "dial-hy2-step", "dial-hy2-step-weak", "dial-hy2-steady",
                 "hy2-flow-paced", "hy2-flow-paced-weak",
                 "hy2-flow-cap", "hy2-flow-cap-weak",
                 "hy2-flow-long", "hy2-flow-long-weak", "hy2-flow-cc", "hy2-flow-cc-weak",
@@ -307,6 +309,17 @@ class EdgeModes(unittest.TestCase):
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
+                    if mode.startswith(("dial-hy2-ste", "dial-hy2-fixed")):
+                        self.assertEqual([r["CONTROL"] for r in rows],
+                                         "stock adaptive adaptive stock stock adaptive".split())
+                        for r in rows:
+                            self.assertEqual(r["FLOW"], "3")
+                            self.assertEqual(r["FLOW_CAP"], "100")
+                            self.assertEqual(r["COMPENSATION"], "0" if "-fixed" in mode else "1")
+                            self.assertEqual(r["STEP"], "0" if mode.endswith("steady") else "1")
+                            self.assertEqual(r["BRUTAL_MBPS"], "60")
+                            self.assertEqual(r["LOSS"], "0.25%" if mode.endswith("weak") else "0%")
+                        continue
                     if mode.startswith("dial-hy2-flow-"):
                         self.assertEqual([r["RESERVE"] for r in rows], "stock warm warm stock stock warm".split())
                         for r in rows:

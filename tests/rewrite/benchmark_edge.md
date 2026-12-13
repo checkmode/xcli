@@ -1372,3 +1372,49 @@ It can include buffered data and host scheduling effects. It does
 not measure a long-run wire rate. Active echo summaries pool all
 echoes started during the corresponding operation across the three
 runs in each arm. Short operations have fewer such samples.
+
+## Dynamic downstream capacity with a fixed server setting
+
+Use a clean, unpacked Xray tree outside GOMODCACHE at
+1b1647cd9ddf0abc34b981d4611fc03bcac1ca74 and Go 1.27.5.
+The overlay checks the original brutal.go digest, adds one controller
+per sender only in the adaptive arm and leaves the checkout untouched.
+Run from tests/rewrite with a fresh OUT and an authorized isolated
+Linux LAB_HOST as above. The output binary is for this test only.
+
+```sh
+set -e
+GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH) CGO_ENABLED=1 python3 build_pacing.py "$XRAY_SOURCE"
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 python3 build_pacing.py "$XRAY_SOURCE" "$OUT/pacing"
+sha=$(shasum -a 256 "$OUT/pacing" | cut -d ' ' -f1)
+for profile in steady step step-weak fixed fixed-weak; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-$profile" --trial-server "$OUT/pacing" > "$OUT/$profile.jsonl"
+    python3 check_pacing.py "$profile" "$OUT/$profile.jsonl" "$sha" > "$OUT/$profile.json"
+done
+```
+
+All arms use a stock BBR client, the same verified trial server and
+one 64 MiB stream each way. Server force-brutal stays configured at
+60 Mbps. A runs the original logic. B bases pacing and the flight
+limit on delivery and RTT, with a ceiling at the configured rate.
+The stock loss compensation can boost A above the configured value.
+The fixed profiles explicitly disable that option for both arms.
+The adaptive branch always uses its own bounded rate. The weak
+profiles request independent unseeded 0.25% access loss.
+
+The fixture runs as nobody. In the transient network namespace,
+flow_step.py waits for its monotonic clock origin then changes only
+the return queue from 100 to 35 Mbps at 2 s and back at 6 s. Steady
+leaves it at 100. The checker requires each change command to finish
+within 100 ms of schedule. Existing packets and delayed ACKs can
+cross the transition. Upload at 20 s serves as a reverse-path check.
+The script records both command boundaries and full-trial queue
+counters. Use a standard runner mode to omit this experiment.
+
+Window rates count completed 256 KiB chunks and can reflect buffered
+delivery. The 1 s rebound window has about 2.1 Mbps granularity.
+Scheduled heartbeat times include waiting for earlier replies and
+are grouped by intended tick. The separate echo measurement uses
+actual dispatch and groups by actual send time. A delayed response
+can leave many intended ticks in a window with few actual sends.
+Neither latency is a request first-byte distribution.

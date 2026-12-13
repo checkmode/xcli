@@ -48,6 +48,7 @@ run_case() {
         streams=$1 layer=$2 mux=$3 loss=$4 soak=$5
         systemd-run --expand-environment=no --quiet --wait --collect --pipe \
             --setenv="XRAY=${XRAY:-/usr/local/lib/xcli/xray}" \
+            --setenv="BENCH_COMPENSATION=${compensation:-1}" --setenv="BENCH_CONTROL=${control:-off}" --setenv="BENCH_STEP=${step:-0}" \
             --setenv="BENCH_FLOW_CAP=${flow_cap:-0}" --setenv="BENCH_BRUTAL_MBPS=${flow_rate:-60}" \
             --setenv="BENCH_FLOW=${flow:-0}" --setenv="BENCH_GROUP=${group:-off}" --setenv="BENCH_PATTERN=${pattern:-0}" --setenv="BENCH_DEMAND=${demand:-off}" --setenv="BENCH_METER=${meter:-off}" --setenv="BENCH_PLAIN_PATH=${plain_path:-0}" --setenv="BENCH_RESERVE_BURST=${reserve_burst:-0}" --setenv="BENCH_TRIAL_SERVER=${BENCH_TRIAL_SERVER:-}" \
             --setenv="BENCH_NATIVE_CLIENT=${BENCH_NATIVE_CLIENT:-}" --setenv="BENCH_NATIVE_DIGEST=${BENCH_NATIVE_DIGEST:-}" \
@@ -127,11 +128,24 @@ run_case() {
                     tc filter add dev lo parent 1: protocol ip prio 3 u32 match ip dport 19444 0xffff flowid 1:3
                     tc filter add dev lo parent 1: protocol ip prio 4 u32 match ip sport 19444 0xffff flowid 1:3
                 fi
+                if [ "$BENCH_CONTROL" != off ]; then
+                    exec python3 -IB flow_step.py
+                fi
                 exec setpriv --reuid=nobody --regid=nogroup --clear-groups \
                     python3 -Bu benchmark_forward.py
             '
 }
 case "${1:-baseline}" in
+    dial-hy2-step|dial-hy2-step-weak|dial-hy2-steady|dial-hy2-fixed|dial-hy2-fixed-weak)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        flow=3 flow_cap=100 exit_edge=1 exit_delay=20 loss=0% step=1
+        case "$1" in *-weak) loss=0.25% ;; esac
+        compensation=1
+        case "$1" in dial-hy2-fixed*) compensation=0 ;; esac
+        if [ "$1" = dial-hy2-steady ]; then step=0; fi
+        for control in stock adaptive adaptive stock stock adaptive; do
+            run_case 1 hysteria 0 "$loss" 0
+        done ;;
     dial-hy2-flow-chain|dial-hy2-flow-loss)
         test -n "${BENCH_TRIAL_SERVER:-}"
         flow=2 plain_path=1 exit_edge=1 exit_delay=20 rollover=4 loss=0%
