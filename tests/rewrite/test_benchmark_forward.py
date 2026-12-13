@@ -275,10 +275,12 @@ class EdgeModes(unittest.TestCase):
                 "double-loss", "double-healthy", "double-weak", "double-backup",
                 "jitter-loss", "jitter-healthy", "jitter-weak", "jitter-backup",
                 "dial-hy2-joint-long-adaptive", "dial-hy2-joint-long-observed",
+                "dial-hy2-joint-join-spacing", "dial-hy2-joint-join-peer",
                 "dial-hy2-joint-repair", "dial-hy2-joint-spacing", "dial-hy2-joint-peer",
                 "dial-hy2-joint-cut", "dial-hy2-joint-pairs", "dial-hy2-joint-quads",
                 "dial-hy2-joint-boundary", "dial-hy2-joint-feedback",
                 "dial-hy2-fixed", "dial-hy2-fixed-weak",
+                *(f"dial-hy2-join-{rtt}" for rtt in (20, 40, 60)),
                 *(f"dial-hy2-bounded-{case}" for case in ("step", "weak", "narrow", "steady", "rtt20", "rtt60")),
                 *(f"dial-hy2-ledger-{case}" for case in ("step", "steady", "weak", "fixed", "narrow")),
                 *(f"dial-hy2-sustain-{arm}" for arm in ("stock", "rapid", "ledger", "bounded")),
@@ -328,6 +330,12 @@ class EdgeModes(unittest.TestCase):
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
+                    if mode.startswith("dial-hy2-join-"):
+                        self.assertEqual([r["GROUP"] for r in rows], "recovery join join recovery recovery join".split())
+                        for r in rows:
+                            self.assertEqual((r["CONTROL"], r["FACTOR"], r["RESERVE"]), ("bounded", "6", "warm"))
+                            self.assertEqual(int(r["ACCESS_DELAY"])*2, int(mode.split("-")[-1]))
+                        continue
                     if mode.startswith(("dial-hy2-ledger-", "dial-hy2-bounded-")):
                         from check_ledger import ORDERS, rotations
                         orders = rotations(("rapid", "ledger", "bounded")) if "bounded" in mode else ORDERS
@@ -456,6 +464,8 @@ class EdgeModes(unittest.TestCase):
                                       "peer": ["peer"]}[variant]
                             self.assertEqual([r["JOINT"] for r in rows], [s for s in shapes for _ in range(6)])
                             order = "observed recovery recovery observed observed recovery".split()
+                            if "-join-" in mode:
+                                order = "recovery join join recovery recovery join".split()
                             self.assertEqual([r["GROUP"] for r in rows], order*len(shapes))
                             for r in rows:
                                 self.assertEqual(r["RESERVE"], "cut" if variant == "repair" else "warm")

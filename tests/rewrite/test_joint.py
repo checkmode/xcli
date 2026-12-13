@@ -45,6 +45,19 @@ class Joint(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare([row]*11, "repair", DIGEST)
 
+    def test_pending_spacing_control(self):
+        row = prepared()
+        row.update(joint="regular")
+        row["outbound"]["group"] = "join"
+        self.assertEqual(trial(row, "regular", "join", DIGEST)["hits"], 1)
+        with self.assertRaises(ValueError):
+            trial(row, "regular", "recovery", DIGEST)
+        for mode, count in (("join-spacing", 18), ("join-peer", 6)):
+            with self.assertRaises(ValueError):
+                compare([row]*count, mode, DIGEST)
+            with self.assertRaises(ValueError):
+                compare([row]*(count-1), mode, DIGEST)
+
     def test_compare_dropped_spares_and_recovered_group(self):
         row = prepared()
         row.update(joint="late", samples=[], exit_accept_ns=[], resources=[row["drained"]]*13)

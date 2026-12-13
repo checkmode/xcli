@@ -47,6 +47,24 @@ class Ledger(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare(rows, bad, "a"*64)
 
+    def test_pending_pairs(self):
+        from check_ledger import JOIN_ORDER, join_comparison
+        rows = samples()[:6]
+        for row, policy in zip(rows, JOIN_ORDER):
+            row.update(control="bounded", access_rtt_ms=40)
+            row["outbound"]["group"] = policy
+            if policy == "join":
+                row["fresh"][0][1] -= 60_000_000
+            for event in row["events"]:
+                event["beats"] = [[a, a+81_000_000] for a, _ in event["beats"]]
+        report = join_comparison(rows, "join-40", "a"*64)
+        self.assertEqual([p["saved_ms"] for p in report["pairs"]], [60]*3)
+        for bad in (rows[:-1], rows[::-1]):
+            with self.assertRaises(ValueError):
+                join_comparison(bad, "join-40", "a"*64)
+        with self.assertRaises(ValueError):
+            join_comparison(rows, "join-20", "a"*64)
+
     def test_access_rtt(self):
         for delay in (20, 60):
             rows = samples()

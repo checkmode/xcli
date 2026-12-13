@@ -138,6 +138,14 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
+    dial-hy2-join-20|dial-hy2-join-40|dial-hy2-join-60)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        flow=3 flow_cap=100 exit_edge=1 exit_delay=20 step=1 wave=1
+        plain_path=1 rollover=4 factor=6 reserve=warm meter=mapped control=bounded
+        access_delay=$((${1##*-} / 2))
+        for group in recovery join join recovery recovery join; do
+            run_case 1 hysteria 0 0% 0
+        done ;;
     dial-hy2-sustain-stock|dial-hy2-sustain-rapid|dial-hy2-sustain-ledger|dial-hy2-sustain-bounded)
         test -n "${BENCH_TRIAL_SERVER:-}"
         flow=3 flow_cap=100 exit_edge=1 exit_delay=20 step=1 wave=1
@@ -288,6 +296,19 @@ case "${1:-baseline}" in
         case "$1" in hy2-flow-long*) flow=3 ;; esac
         for width in 1 4 4 1 1 4; do
             run_case "$width" hysteria 0 "$loss" 0
+        done ;;
+    dial-hy2-joint-join-spacing|dial-hy2-joint-join-peer)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        first_wave=1 exit_edge=1 exit_delay=20 access_delay=20 rollover=4 plain_path=1
+        lead=120 meter=mapped reserve=warm
+        case "$1" in
+            *peer) shapes=peer ;;
+            *spacing) shapes="quiet regular resume" ;;
+        esac
+        for joint in $shapes; do
+            for group in recovery join join recovery recovery join; do
+                run_case 4 hysteria 0 0% 0
+            done
         done ;;
     dial-hy2-joint-repair|dial-hy2-joint-spacing|dial-hy2-joint-peer)
         test -n "${BENCH_TRIAL_SERVER:-}"

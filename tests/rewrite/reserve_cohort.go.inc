@@ -106,6 +106,8 @@ type groupReserve struct {
     budget groupBudget
     recovery recoveryBudget
     second secondArrival
+    pending *pendingFill
+    lastSetup time.Duration
 }
 
 var groupMode = os.Getenv("XCLI_RESERVE_GROUP")
@@ -161,13 +163,30 @@ func (g *groupReserve) take(dialer internet.Dialer, dest net.Destination, mode s
         limit = g.budget.observe(time.Now(), conn != nil)
     } else if groupMode == "rebound" {
         limit = g.second.admit(&g.recovery, time.Now(), conn != nil, closed)
-    } else if groupMode == "recovery" {
+    } else if groupMode == "recovery" || groupMode == "join" {
         limit = g.recovery.admit(time.Now(), conn != nil, closed)
     }
     if conn == nil { markReserve('M') } else { markReserve('H') }
     if free != nil && active < limit {
         free.filling = true
-        go free.fill(dialer, dest, mode)
+        if groupMode == "join" && g.pending == nil {
+            pending := &pendingFill{started: time.Now(), done: make(chan struct{})}
+            g.pending = pending
+            go func() {
+                free.fill(dialer, dest, mode)
+                elapsed := time.Since(pending.started)
+                g.mu.Lock()
+                free.mu.Lock()
+                g.lastSetup = 0
+                if free.spare != nil { g.lastSetup = elapsed }
+                free.mu.Unlock()
+                g.pending = nil
+                close(pending.done)
+                g.mu.Unlock()
+            }()
+        } else {
+            go free.fill(dialer, dest, mode)
+        }
     }
     return conn
 }
@@ -193,4 +212,47 @@ func (s *secondArrival) admit(b *recoveryBudget, now time.Time, hit, closed bool
         return 1
     }
     return limit
+}
+
+// A single waiter may follow an existing setup near its expected finish.
+// Completion only wakes the waiter. Normal checkout still owns the socket,
+// validates its lease and transfers it to at most one caller.
+type pendingFill struct {
+    started time.Time
+    done chan struct{}
+    claimed bool
+}
+
+func (g *groupReserve) pendingWait(now time.Time) (<-chan struct{}, time.Duration) {
+    g.mu.Lock()
+    defer g.mu.Unlock()
+    p, setup := g.pending, g.lastSetup
+    if p == nil || p.claimed || setup <= 0 || g.recovery.retry || !g.recovery.resume.IsZero() {
+        return nil, 0
+    }
+    age := now.Sub(p.started)
+    budget := min(setup/3, 30*time.Millisecond)
+    if age < setup-budget || age >= setup { return nil, 0 }
+    for i := range g.slots {
+        slot := &g.slots[i]
+        slot.mu.Lock()
+        ready := slot.spare != nil
+        slot.mu.Unlock()
+        if ready { return nil, 0 }
+    }
+    p.claimed = true
+    return p.done, budget
+}
+
+func (g *groupReserve) waitPending(ctx context.Context) {
+    if ctx.Err() != nil { return }
+    done, budget := g.pendingWait(time.Now())
+    if done == nil { return }
+    timer := time.NewTimer(budget)
+    defer timer.Stop()
+    select {
+    case <-done:
+    case <-timer.C:
+    case <-ctx.Done():
+    }
 }

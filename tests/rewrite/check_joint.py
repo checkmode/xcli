@@ -24,8 +24,8 @@ def trial(row, mode, arm, digest):
     spacing = 400_000_000 if mode in ("sparse", "quiet") else 250_000_000
     if mode == "peer":
         spacing = 255_000_000
-    lead = arm in ("ingress", "both", "eager", "observed", "cut", "recovery")
-    warm = arm in ("exit", "both", "eager", "observed", "cut", "recovery")
+    lead = arm in ("ingress", "both", "eager", "observed", "cut", "recovery", "join")
+    warm = arm in ("exit", "both", "eager", "observed", "cut", "recovery", "join")
     check(row["joint"] == mode and row["lead"] == ("120" if lead else "none")
           and row["ready_ns"] == READY and row["exit"] == "socks"
           and row["layer"] == "hysteria" and row["rate"] == 60 and row["loss"] == "0%"
@@ -39,7 +39,7 @@ def trial(row, mode, arm, digest):
     else:
         check(probe == [], "unexpected probe")
     out = row["outbound"]
-    group = arm if arm in ("eager", "observed", "recovery") else ("adaptive" if warm else None)
+    group = arm if arm in ("eager", "observed", "recovery", "join") else ("adaptive" if warm else None)
     if arm == "cut":
         group = "observed"
     reserve = "cut" if arm == "cut" or repair else ("warm" if warm else "stock")
@@ -124,6 +124,14 @@ def trial(row, mode, arm, digest):
 
 
 def compare(rows, mode, digest):
+    if mode in ("join-spacing", "join-peer"):
+        shapes = RECOVERY[mode[5:]]
+        check(len(rows) == len(shapes)*6 and len(digest) == 64 and
+              all(c in "0123456789abcdef" for c in digest), "invalid pending comparison")
+        order = "recovery join join recovery recovery join".split()
+        return {key: [trial(row, key, arm, digest)
+                      for row, arm in zip(rows[i*6:i*6+6], order)]
+                for i, key in enumerate(shapes)}
     order = BOUNDARY if mode == "boundary" else ORDER
     if mode == "cut":
         order = ("observed", "cut", "cut", "observed", "observed", "cut")
@@ -148,7 +156,7 @@ def compare(rows, mode, digest):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("pairs", "quads", "boundary", "feedback", "long", "cut", "repair", "spacing", "peer"))
+    parser.add_argument("mode", choices=("join-spacing", "join-peer", "pairs", "quads", "boundary", "feedback", "long", "cut", "repair", "spacing", "peer"))
     parser.add_argument("digest")
     parser.add_argument("files", nargs="+", type=Path)
     args = parser.parse_args()

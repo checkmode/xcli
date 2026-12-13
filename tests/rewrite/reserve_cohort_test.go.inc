@@ -1,9 +1,11 @@
 package socks
 
 import (
+	"context"
 	xnet "github.com/xtls/xray-core/common/net"
 	"net"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -136,5 +138,72 @@ func TestSecondArrival(t *testing.T) {
 		if s.admit(&b, time.UnixMilli(ms), false, false) != 0 {
 			t.Fatal("probe during cooldown", ms)
 		}
+	}
+}
+
+func TestOnePendingWaiter(t *testing.T) {
+	now := time.Now()
+	p := &pendingFill{started: now.Add(-60 * time.Millisecond), done: make(chan struct{})}
+	g := groupReserve{pending: p, lastSetup: 80 * time.Millisecond}
+	if done, _ := g.pendingWait(p.started); done != nil {
+		t.Fatal("early wait")
+	}
+	if done, _ := g.pendingWait(p.started.Add(g.lastSetup)); done != nil {
+		t.Fatal("late wait")
+	}
+	g.recovery.retry = true
+	if done, _ := g.pendingWait(now); done != nil {
+		t.Fatal("wait during retry")
+	}
+	g.recovery.retry = false
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	g.waitPending(ctx)
+	done, budget := g.pendingWait(now)
+	if done != p.done || budget != g.lastSetup/3 {
+		t.Fatal("no matching fill")
+	}
+	if done, _ := g.pendingWait(now); done != nil {
+		t.Fatal("second waiter")
+	}
+	p.claimed = false
+	g.lastSetup = time.Second
+	if _, budget := g.pendingWait(p.started.Add(990 * time.Millisecond)); budget != 30*time.Millisecond {
+		t.Fatal("unbounded delay", budget)
+	}
+}
+
+func TestPendingWakeupAndFallback(t *testing.T) {
+	for _, mode := range []string{"timeout", "ready", "cancel"} {
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			p := &pendingFill{started: start.Add(-980 * time.Millisecond), done: make(chan struct{})}
+			g := groupReserve{pending: p, lastSetup: time.Second}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			finished := make(chan struct{})
+			go func() {
+				g.waitPending(ctx)
+				close(finished)
+			}()
+			synctest.Wait()
+			if !p.claimed || !g.mu.TryLock() {
+				t.Fatal("expected waiting outside lock")
+			}
+			g.mu.Unlock()
+			want := 30 * time.Millisecond
+			switch mode {
+			case "ready":
+				close(p.done)
+				want = 0
+			case "cancel":
+				cancel()
+				want = 0
+			}
+			<-finished
+			if time.Since(start) != want {
+				t.Fatalf("%s waited %s", mode, time.Since(start))
+			}
+		})
 	}
 }

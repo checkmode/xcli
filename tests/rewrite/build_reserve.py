@@ -78,6 +78,12 @@ func ClientHandshake(request *protocol.RequestHeader, reader io.Reader, writer i
         if not meter or window or demand or predict or ttl != 1:
             raise ValueError("group comparison needs metering and the default one-second expiry")
         text = text.replace("reserve singleReserve", "reserve groupReserve")
+        text = text.replace("conn = c.reserve.take(dialer, dest, mode)", """
+        if groupMode == "join" {
+            c.reserve.waitPending(ctx)
+            if ctx.Err() != nil { return ctx.Err() }
+        }
+        conn = c.reserve.take(dialer, dest, mode)""", 1)
         reserve += Path(__file__).with_name("reserve_cohort.go.inc").read_text()
     return text + reserve
 

@@ -17,12 +17,12 @@ def measure(row, profile, block, arm, digest):
     return measure_arm(row, profile, block, ARMS[arm], digest)
 
 
-def measure_arm(row, profile, block, name, digest):
+def measure_arm(row, profile, block, name, digest, *, group="recovery"):
     sender, policy = name.split("-")
     check(row["block"] == block and row["control"] == sender and row["digest"] == digest
           and row.get("compensation", True) is (profile != "fixed") and "window" not in row, "wrong treatment")
     check(type(row["authenticated"]) is int and row["authenticated"] == 75, "expected 75 completed exit handshakes")
-    exit_info = reserve(row, policy, digest, requests=75)
+    exit_info = reserve(row, policy, digest, requests=75, group=group)
     # A prepared socket can expire before authentication. Count these
     # separately, while checking the number of successful application opens.
     verified = dict(row, accepts=row["authenticated"])

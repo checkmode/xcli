@@ -1911,3 +1911,37 @@ done
 Use paired results within each profile. Absolute first-byte times
 include the access delay itself. The 245 ms diagnostic threshold
 from the 40 ms study is not an acceptance threshold at other RTTs.
+
+### Wait for one in-progress SOCKS greeting
+
+Build the paired executable with pacing, meter and cohort enabled.
+The join arm uses the same recovery admission policy as its control.
+One request can wait for a pending TCP connection and SOCKS method
+selection when no spare is ready. The time estimate is the preceding
+tracked setup duration. A wait is eligible only during its final third,
+with a maximum timer of 30 ms. No lock is held while waiting. The
+caller checks out a socket normally after notification or timeout.
+Every checkout still needs its own user authentication and CONNECT.
+
+```sh
+set -e
+sha=$(shasum -a 256 "$OUT/paired" | cut -d ' ' -f1)
+for rtt in 20 40 60; do
+    m=join-$rtt
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-$m" --trial-server "$OUT/paired" > "$OUT/$m.jsonl"
+    python3 check_ledger.py "$m" "$OUT/$m.jsonl" "$sha" > "$OUT/$m.json"
+done
+for m in join-spacing join-peer; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-joint-$m" --trial-server "$OUT/paired" > "$OUT/$m.jsonl"
+    python3 check_joint.py "$m" "$sha" "$OUT/$m.jsonl" > "$OUT/$m.json"
+done
+```
+
+The first three modes use bounded pacing and the 40 s step workload.
+The first probe starts 62.5 ms after the download origin, on warm QUIC.
+It follows a sentinel and a bulk open. Report this probe separately
+from pooled latency. The last two modes repeat the original spacing
+and peer closure schedules with a stock sender and 120 ms ingress
+lead. Compare each in recovery/join, join/recovery, recovery/join
+order. These schedules check admission and fallback outside the bulk
+test. They do not guarantee an active waiter at the instant of a cut.

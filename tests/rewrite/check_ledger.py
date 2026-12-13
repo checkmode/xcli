@@ -10,6 +10,8 @@ from check_flow import LONG_VOLUME, check, latency, summarize
 PROFILES = ("step", "weak", "narrow", "fixed", "steady")
 ARMS = ("stock", "rapid", "ledger")
 SUSTAIN = tuple("sustain-"+a for a in (*ARMS, "bounded"))
+JOIN = {f"join-{ms}": ms for ms in (20, 40, 60)}
+JOIN_ORDER = ("recovery", "join", "join", "recovery", "recovery", "join")
 RTTS = {"bounded-rtt20": 20, "bounded-rtt60": 60}
 BOUNDED = tuple("bounded-"+p for p in PROFILES if p != "fixed") + tuple(RTTS)
 
@@ -43,6 +45,40 @@ def telemetry(row, profile):
     return dict(quic_bytes=total, premium_bytes=premium, peak_Bps=peak, bank_peak_ms=saved/1e6)
 
 
+def verify_delay(row, result, delay):
+    check(row["access_rtt_ms"] == delay, "unexpected access RTT")
+    expected = delay + row["exit_rtt_ms"]
+    for op in "du":
+        check(expected-2 <= result[op]["idle_ms"]["p50"] <= expected+10,
+              "idle echo does not confirm simulated path delay")
+
+
+def join_comparison(rows, profile, digest):
+    check(profile in JOIN and len(rows) == len(JOIN_ORDER), "incomplete pending comparison")
+    check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad digest")
+    runs, pairs = [], []
+    for row, policy in zip(rows, JOIN_ORDER):
+        r = measure_arm(row, "step", 6, "bounded-warm", digest, group=policy)
+        verify_delay(row, r, JOIN[profile])
+        r.update(policy=policy, sender=telemetry(row, "step"), probe_ms=r["windows"]["initial"]["first"][0])
+        runs.append(r)
+        if len(runs) % 2 == 0:
+            pair = {p["policy"]: p for p in runs[-2:]}
+            a, b = pair["recovery"], pair["join"]
+            pairs.append(dict(**difference(a, b), saved_ms=round(a["probe_ms"]-b["probe_ms"], 3),
+                              accepts_delta=b["exit"]["accepts"]-a["exit"]["accepts"]))
+    arms = {}
+    for policy in JOIN_ORDER[:2]:
+        group = [r for r in runs if r["policy"] == policy]
+        times = [t for r in group for w in r["windows"].values() for t in w["first"]]
+        arms[policy] = dict(**summarize(group), first_ms=latency(times),
+                            probes=[r["probe_ms"] for r in group],
+                            hits=sum(r["exit"]["stats"]["hit"] for r in group),
+                            stale=sum(r["exit"]["stats"]["stale"] for r in group),
+                            accepts=sum(r["exit"]["accepts"] for r in group))
+    return dict(profile=profile, digest=digest, arms=arms, pairs=pairs, runs=runs)
+
+
 def compare(rows, profile, digest):
     bounded = profile in BOUNDED
     arms_order = ("rapid", "ledger", "bounded") if bounded else ARMS
@@ -59,10 +95,7 @@ def compare(rows, profile, digest):
             result = measure_arm(row, case, 6, arm+"-warm", digest)
             check(row.get("access_rtt_ms", 40) == RTTS.get(profile, 40), "wrong access delay")
             if profile in RTTS:
-                expected = RTTS[profile]+row["exit_rtt_ms"]
-                for op in "du":
-                    check(expected-2 <= result[op]["idle_ms"]["p50"] <= expected+10,
-                          "idle echo does not confirm simulated path delay")
+                verify_delay(row, result, RTTS[profile])
             result.update(sender=telemetry(row, case), arm=arm)
             runs.append(result)
             group[arm] = result
@@ -106,10 +139,12 @@ def sustain(rows, profile, digest):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=PROFILES+SUSTAIN+BOUNDED)
+    parser.add_argument("profile", choices=PROFILES+SUSTAIN+BOUNDED+tuple(JOIN))
     parser.add_argument("data", type=Path)
     parser.add_argument("digest")
     args = parser.parse_args()
     checker = sustain if args.profile in SUSTAIN else compare
+    if args.profile in JOIN:
+        checker = join_comparison
     rows = [json.loads(s) for s in args.data.read_text().splitlines()]
     print(json.dumps(checker(rows, args.profile, args.digest), indent=2))
