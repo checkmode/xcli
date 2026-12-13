@@ -201,6 +201,9 @@ if RESERVE_BURST and (not TRIAL_SERVER or SOAK or RESERVE not in ("stock", "warm
 CONTROL = os.getenv("BENCH_CONTROL", "off")
 WAVE = os.getenv("BENCH_WAVE") == "1"
 WINDOWS = int(os.getenv("BENCH_WINDOWS", "1"))
+SHARE = os.getenv("BENCH_SHARE") == "1"
+if SHARE and not (WAVE and WINDOWS == 1 and CONTROL in ("stock", "rapid")):
+    raise ValueError("invalid shared profile")
 if WINDOWS != 1 and not (WINDOWS == 45 and WAVE and CONTROL in ("stock", "rapid")
                           and os.getenv("BENCH_COMPENSATION") == "0" and os.getenv("BENCH_STEP") == "1"):
     raise ValueError("invalid stability trial")
@@ -439,7 +442,8 @@ class Target(socketserver.BaseRequestHandler):
                 if RESERVE in ("warm", "cut") and not s.recv(1, socket.MSG_PEEK):
                     return
                 assert receive(s, 2) == bytes([1, 7])
-                assert receive(s, 7) == b"fixture"
+                username = bytes(receive(s, 7))
+                assert username == b"fixture" or (SHARE and username == b"second2")
                 assert receive(s, 1) == bytes([5])
                 assert receive(s, 5) == b"local"
                 if FAST != "off":
@@ -451,6 +455,13 @@ class Target(socketserver.BaseRequestHandler):
             s.sendall(bytes([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]))
             if FIRST_WAVE:
                 connected = time.monotonic_ns()
+        target = self.server
+        if SHARE:
+            actor = receive(s, 1)[0]
+            if actor not in (0, 1) or username != (b"fixture", b"second2")[actor]:
+                raise ValueError("wrong authenticated exit for user")
+            target = self.server.peers[actor]
+            target.accepts.append(time.monotonic_ns())
         op = s.recv(1)
         if FAST != "off" and op == b"e" and len(self.server.phases) < 101:
             self.server.phases.append((
@@ -473,10 +484,10 @@ class Target(socketserver.BaseRequestHandler):
             if stream >= PARALLEL:
                 raise ValueError("wrong flow index")
             if op == b"d":
-                send_flow(s, self.server.blocks[stream])
+                send_flow(s, target.blocks[stream])
             else:
-                times = read_flow(s, self.server.blocks[stream])
-                self.server.phases.append((stream, times))
+                times = read_flow(s, target.blocks[stream])
+                target.phases.append((stream, times))
                 s.sendall(b"K")
             return
         if op == b"d":
@@ -849,9 +860,53 @@ def verify_live(live, index_window):
         raise RuntimeError("initial echo failed")
 
 
-def flow_window(connect, target, processes, persistent=None, index_window=0, previous=None):
+def second_client(server, client, local):
+    from copy import deepcopy
+    peer = deepcopy(client)
+    token = str(uuid.uuid4())
+    peer["inbounds"][0]["port"] = local
+    peer["outbounds"][0]["streamSettings"]["hysteriaSettings"]["auth"] = token
+    server["inbounds"][0]["settings"]["clients"].append(dict(auth=token, email="second2"))
+    exit_config = deepcopy(server["outbounds"][1])
+    exit_config["tag"] = "peer-out"
+    exit_config["settings"]["servers"][0]["users"][0]["user"] = "second2"
+    server["outbounds"].append(exit_config)
+    rule = server["routing"]["rules"][0]
+    server["routing"]["rules"].append(dict(rule, user=["second2"], outboundTag="peer-out"))
+    return peer
+
+
+def shared_flow(ports, target, processes):
+    from types import SimpleNamespace
+    target.peers = [SimpleNamespace(accepts=[], phases=[]) for _ in ports]
+
+    def ready():
+        target.origin = time.monotonic_ns()
+        print(target.origin, flush=True)
+
+    gate = threading.Barrier(2, action=ready, timeout=10)
+
+    def actor(i):
+        def connect():
+            sock = socket.create_connection((HOST, ports[i]), timeout=10)
+            try:
+                sock.sendall(bytes([i]))
+                return sock
+            except OSError:
+                sock.close()
+                raise
+        return flow_window(connect, target.peers[i], processes, shared=(gate, target, i))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        peers = list(pool.map(actor, range(2)))
+    if len(target.accepts) != sum(len(p["fresh"])+3 for p in peers):
+        raise RuntimeError("unexpected number of shared exit opens")
+    print(json.dumps(dict(peers=peers)), flush=True)
+
+
+def flow_window(connect, target, processes, persistent=None, index_window=0, previous=None, shared=None):
     check_fixture_child(processes["core"])
-    target.blocks = [bytes([i])+BLOCKS[1:] for i in range(PARALLEL)]
+    target.blocks = [bytes([shared[2] if shared else i])+BLOCKS[1:] for i in range(PARALLEL)]
     before = throttles()
     records = [counters(processes)]
     packet_start = udp_packets()
@@ -883,9 +938,14 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
     session = connect() if persistent is None else contextlib.nullcontext(persistent)
     with session as live, ThreadPoolExecutor(max_workers=4) as pool:
         verify_live(live, index_window)
-        origin = time.monotonic_ns()
-        if CONTROL != "off":
-            print(origin, flush=True)
+        if shared:
+            gate, owner, _ = shared
+            gate.wait()
+            origin = owner.origin
+        else:
+            origin = time.monotonic_ns()
+            if CONTROL != "off":
+                print(origin, flush=True)
         if WAVE:
             probes = pool.submit(fresh_requests, connect, origin)
         for index, op in enumerate((b"d", b"u")):
@@ -930,10 +990,13 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
     if CHAIN:
         extra.update(outbound=reserve_metrics(None, start_cpu), accepts=len(target.accepts))
     stream_size = FLOW_TOTAL//PARALLEL if LONG_FLOW else len(BLOCKS)
-    print(json.dumps(dict(**extra, layer=LAYER, width=PARALLEL, bytes_per_stream=stream_size,
+    result = dict(**extra, layer=LAYER, width=PARALLEL, bytes_per_stream=stream_size,
                           rate=RATE, loss=os.environ["BENCH_LOSS"], exit_rtt_ms=2*int(os.environ["BENCH_EXIT_DELAY"]),
                           elapsed_ns=time.monotonic_ns()-origin, events=events, resources=records,
-                          packets=udp_packets()-packet_start, throttles=throttles()-before)), flush=True)
+                          packets=udp_packets()-packet_start, throttles=throttles()-before)
+    if shared:
+        return dict(result, actor=shared[2])
+    print(json.dumps(result), flush=True)
 
 
 def measure_first_wave(connect, target, processes):
@@ -2005,7 +2068,7 @@ def run():
             stderr=subprocess.DEVNULL,
         )
         ports = set()
-        while len(ports) < (6 if GATE else 5 if MIXED else 4):
+        while len(ports) < (6 if GATE else 5 if MIXED or SHARE else 4):
             ports.add(port())
         front, tls, ws, local, *interactive_ports = ports
         if HYBRID:
@@ -2306,6 +2369,9 @@ def run():
             server = fast_open.candidate(server, "fixed-out")
         if MIHOMO:
             client = mihomo_profile(local, front, ws, client_id)
+        if SHARE:
+            peer = second_client(server, client, interactive_ports[0])
+            Path("peer.json").write_text(json.dumps(peer))
         for name, config in [("server", server), ("client", client)]:
             Path(name + ".json").write_text(json.dumps(config))
         env = dict(os.environ, SSL_CERT_FILE=root + "/cert.pem", GOMAXPROCS="2")
@@ -2363,6 +2429,8 @@ def run():
                 stack.callback(bridge.shutdown)
             if COLD != "target-first":
                 core, client_proc = start_pair()
+                if SHARE:
+                    peer_proc = stack.enter_context(process([XRAY, "run", "-c", "peer.json"], env))
             trials = [0, 16, 8, 8, 16, 0, 16, 0, 8, 0, 8, 16]
             if LAYER == "stream":
                 trials = [0, 32, 32, 0, 32, 0, 0, 32]
@@ -2491,6 +2559,10 @@ http {{
                     def bulk_connect():
                         return socket.create_connection((HOST, local), timeout=10)
 
+                    if SHARE:
+                        shared_flow([local, interactive_ports[0]], target,
+                                    dict(client=client_proc, core=core, peer=peer_proc))
+                        continue
                     if FLOW:
                         measure_flow(connect, target, dict(client=client_proc, core=core))
                         continue

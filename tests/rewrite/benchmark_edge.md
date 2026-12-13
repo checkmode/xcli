@@ -1514,3 +1514,41 @@ done
 
 At ecf0238 run only the credit modes. These variants live in the
 fixture overlay. Select the normal stock binary to omit them.
+
+### Two users sharing a Hysteria2 access link
+
+Run from tests/rewrite with the same pinned Xray tree and isolated Linux
+lab as above. Use an empty output directory. The two stock clients use
+separate processes, credentials and local ports. The same server routes
+each user to a differently authenticated SOCKS outbound on the same
+synthetic endpoint. A marker inside each application connection must
+match the authenticated exit. Neither user can use the default blackhole
+to deliver a successful probe.
+
+After both sentinel connections work, a barrier starts both downloads
+at a common origin. Each user requests 64 MiB in each direction with
+upload starting at 20 s, runs 160 persistent echoes, and opens 72 fresh
+requests over the warm transport during the first nine seconds. The
+fixture verifies 75 exit connections per user. A run lasts 40 s.
+Each profile uses stock/Rapid, Rapid/stock, stock/Rapid. Both users
+run the same arm. The 100 Mbps shared access cap applies per direction.
+Weak adds 0.25% loss. Step changes downstream to 35/100/25/100 Mbps at
+2/4/6/8 s. Fixed disables compensation on both arms at steady capacity.
+
+Compute total goodput using both payloads and the later completion,
+including upload acknowledgement. For each complete second from t=1 s
+until the earlier last payload chunk, count delivered 256 KiB chunks
+per user. Report Jain fairness, seconds with either count zero and
+seconds with both zero. Exclude all-zero seconds only from Jain.
+Process CPU, sampled RSS and queue counters cover the entire group
+and are taken from one observer. Never sum observers.
+
+```sh
+set -e
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 python3 build_pacing.py "$XRAY_SOURCE" "$OUT/pacing"
+sha=$(shasum -a 256 "$OUT/pacing" | cut -d ' ' -f1)
+for m in share share-weak share-step share-fixed; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-$m" --trial-server "$OUT/pacing" > "$OUT/$m.jsonl"
+    python3 check_share.py "$m" "$OUT/$m.jsonl" "$sha" > "$OUT/$m.json"
+done
+```

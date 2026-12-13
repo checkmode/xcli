@@ -100,7 +100,7 @@ def summarize(group):
     return summary
 
 
-def trial(row, loss, mode, width, rate, exit_rtt=40, digest=None, arm=None):
+def trial(row, loss, mode, width, rate, exit_rtt=40, digest=None, arm=None, *, shared=False):
     chain = digest is not None
     sustained = mode != "short"
     volume = LONG_VOLUME if sustained else VOLUME
@@ -112,7 +112,8 @@ def trial(row, loss, mode, width, rate, exit_rtt=40, digest=None, arm=None):
           and row["bytes_per_stream"]*width == volume and row["throttles"] == 0
           and 40*10**9 <= row["elapsed_ns"] < 41*10**9 and len(row["events"]) == 2
           and type(row["packets"]) is int and row["packets"] > 0, "wrong profile")
-    usage = resources(row["resources"], 14, interval=1, names=("client", "core"))
+    names = ("client", "core", "peer") if shared else ("client", "core")
+    usage = resources(row["resources"], 14, interval=1, names=names)
     if sustained:
         extra.update(rate=rate, congestion="force-brutal" if rate else "bbr", volume=volume)
     if mode in ("cap", "paced"):
