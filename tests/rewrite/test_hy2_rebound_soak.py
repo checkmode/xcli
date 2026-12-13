@@ -30,6 +30,10 @@ class ReboundSoak(unittest.TestCase):
         result = analyze(g)
         self.assertEqual(len(result["continuous"]["timing_pass"]), 60)
         self.assertEqual(result["pairs"][1]["bounded"]["all"]["download"]["ok"], 80)
+        g[0][0][1]["lag99"] = 6
+        filtered = analyze(g)["continuous"]
+        self.assertEqual(len(filtered["timing_pass"]), 59)
+        self.assertEqual(filtered["matched_timing"]["down"][0]["ok"], 59*39)
         g[2].reverse()
         with self.assertRaises(ValueError):
             analyze(g)

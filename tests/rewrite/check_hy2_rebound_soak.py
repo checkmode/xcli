@@ -60,6 +60,9 @@ def analyze(groups):
         ordered = [pair[m] for m in MODES]
         good = [k for k, windows in enumerate(zip(*ordered)) if all(map(timing_ok, windows))]
         result = dict(timing_pass=good, down=matched(ordered, "down"), up=matched(ordered, "up"))
+        if good:
+            subset = [[ws[k] for k in good] for ws in ordered]
+            result["matched_timing"] = {d: matched(subset, d) for d in ("down", "up")}
         for mode, data in zip(modes, batch):
             ws = pair[mode]
             result[mode] = dict(all=stats(ws), gaps=summary(ws), cold=data[0]["cold"],
