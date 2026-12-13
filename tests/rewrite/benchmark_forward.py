@@ -289,6 +289,9 @@ STREAM_KIB = int(os.getenv("BENCH_STREAM_KIB", "0"))
 if STREAM_KIB and not (DUAL_REPEAT and DUAL_RUN and GROUP == "cadence" and PROBE_US == 30000
                        and STREAM_KIB in (8192, 704, 1152) and not UPLOAD_MIB):
     raise ValueError("invalid shared receive window")
+RX_MODE = os.getenv("BENCH_RX_MODE", "off")
+if RX_MODE != "off" and (RX_MODE, STREAM_KIB) not in (("base", 8192), ("fixed", 704), ("adaptive", 704)):
+    raise ValueError("invalid receive mode")
 if SHARE and not (WAVE and (WINDOWS == 1 or DUAL_RUN) and CONTROL in ("stock", "rapid", "balance", "catchup", "pulse", "bounded", "slope")):
     raise ValueError("invalid shared profile")
 if FACTOR == 7 or DUAL_RUN:
@@ -1028,10 +1031,16 @@ def sustained_peers(ports, target, processes, gate, start_cpu):
                 verify_live(live, WINDOWS+index)
             if any(p.poll() is not None for p in processes.values()):
                 raise RuntimeError("fixture process exited")
+            rx = {}
+            if RX_MODE != "off":
+                trace = Path("credit.trace").read_text().splitlines()
+                if len(trace) != index+1:
+                    raise RuntimeError("missing or duplicate upload credit trace")
+                rx.update(rx_mode=RX_MODE, credit=list(map(int, trace[-1].split())))
             print(json.dumps(dict(peers=peers, listeners=counts, unused=unused, outbound=out,
                                   margin=MARGIN, lease_trial=True, cross_window=True,
                                   continuity=[index, WINDOWS+index], cumulative=totals,
-                                  **(dict(stream_kib=STREAM_KIB) if STREAM_KIB else {}),
+                                  **rx, **(dict(stream_kib=STREAM_KIB) if STREAM_KIB else {}),
                                   **(dict(first_us=PROBE_US) if DUAL_REPEAT else {}))), flush=True)
             for listener, peer in zip(listeners, target.peers):
                 listener.accepts.clear()
@@ -2522,7 +2531,7 @@ def run():
             if UPLOAD_MIB:
                 params.update(initStreamReceiveWindow=UPLOAD_MIB << 20, maxStreamReceiveWindow=UPLOAD_MIB << 20)
             if STREAM_KIB:
-                params.update(initStreamReceiveWindow=STREAM_KIB << 10, maxStreamReceiveWindow=STREAM_KIB << 10)
+                params.update(initStreamReceiveWindow=STREAM_KIB << 10, maxStreamReceiveWindow=(2048 if RX_MODE == "adaptive" else STREAM_KIB) << 10)
             hy_in = dict(
                 listen=HOST, port=hy_port, protocol="hysteria",
                 settings=dict(
@@ -2630,6 +2639,8 @@ def run():
             server_env = dict(env, XCLI_FLIGHT_LIMIT=MARGIN, XCLI_FLIGHT_TRACE="1" if FLIGHT_TRACE else "0",
                               XCLI_CUT_ALL="1" if ALL_CUT else "0", XCLI_PACING_TRACE="1" if FACTOR == 6 else "0", XCLI_PACING_FIXTURE=CONTROL, XCLI_RESERVE_FIXTURE=RESERVE, XCLI_RESERVE_METER=METER,
                               XCLI_RESERVE_DEMAND=DEMAND, XCLI_RESERVE_GROUP=GROUP)
+        if RX_MODE != "off":
+            server_env.update(XCLI_CREDIT_RX=RX_MODE)
         if UPLOAD_MIB:
             server_env.update(XCLI_UPLOAD_TRACE="1")
         if PATH_PAIR:

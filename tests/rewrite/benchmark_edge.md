@@ -2556,3 +2556,52 @@ with dial-hy2-creditwide- and pass --candidate 1152 to the checker.
 Use a separate output directory. This pairs 1152 KiB with a new
 8192 KiB baseline using the same order. Compare each candidate
 only to its own control. The default checker rejects 1152 KiB.
+
+## Late-frame receive credit
+
+Use the pinned Xray checkout, quic-go 184d081eef3e and the
+split-exit setup. The credit builder creates private copies of
+the source and dependency and uses a temporary Go module file.
+It checks for the pacing, reserve and receive markers. Dependency
+race coverage here consists of the added trigger test. It does
+not run the upstream quic-go test suite.
+
+```sh
+set -eu
+OUT=$(mktemp -d)
+GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH) CGO_ENABLED=1 \
+    python3 build_reserve.py "$XRAY_SOURCE" --race --pacing --meter --cohort --split-exit --credit
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+    python3 build_reserve.py "$XRAY_SOURCE" "$OUT/trial" --pacing --meter --cohort --split-exit --credit
+sha=$(shasum -a 256 "$OUT/trial" | cut -d ' ' -f1)
+for profile in clean weak; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-rx-$profile" --trial-server "$OUT/trial" > "$OUT/$profile.jsonl"
+    python3 check_rx.py "$profile" "$OUT/$profile.jsonl" "$sha" > "$OUT/$profile.json"
+done
+```
+
+The three arms A, B and C are fixed 8192 KiB, fixed 704 KiB,
+and 704 KiB with a 2048 KiB ceiling. Run ABC BCA CAB with fresh
+processes per arm and four consecutive windows per process group.
+Keep the previous creditpair load, timing and loss profiles.
+All arms count non-final frame offsets through the first advance
+to at least 64 MiB. Each upload writes one line of aggregate
+counters. In order these are initial window bytes, advancing
+frame count, advances with under 64 KiB remaining, minimum
+remaining bytes, late frames, late frames at least 128 KiB
+behind, maximum lag bytes, high-water offset at first deep
+lag, high-water offset at growth and window size at recording.
+All offsets and sizes are bytes. A zero growth offset indicates
+no promotion before the sample. Late frames can include duplicates
+and reordered delivery. Remaining space is the controller's
+receive limit minus the advancing offset. It cannot directly
+measure the sender's blocked time.
+
+Only C may grow, once per stream on the next eligible update
+after a deep lag. Smaller late arrivals alone never trigger it.
+Connection credit and authentication are unchanged. The audit
+requires 36 windows and runner success for a full series. Use
+--partial for live diagnostics only. Compare the first 40 peer
+requests during upload and aggregate rates against A and B
+within each rotation. Do not count the four windows as four
+independent process runs.

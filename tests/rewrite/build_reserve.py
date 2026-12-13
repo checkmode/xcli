@@ -156,12 +156,23 @@ func markProbe(phase string) {
     files[str(original)] = str(replacement)
 
 
-def build(source, destination, *, race=False, window=False, ttl=1, meter=False, demand=False, predict=False, cohort=False, pacing=False, upload=False, probe_events=False, split_exit=False):
+def build(source, destination, *, race=False, window=False, ttl=1, meter=False, demand=False, predict=False, cohort=False, pacing=False, upload=False, probe_events=False, split_exit=False, credit=False):
     source = source.resolve(strict=True)
     with tempfile.TemporaryDirectory() as folder:
         temp = Path(folder)
         files = {}
         packages = ["./proxy/socks"]
+        flags = []
+        if credit:
+            if not (split_exit and pacing and cohort):
+                raise ValueError("credit requires the split-exit sender")
+            import shutil
+            from build_credit import MODULE, prepare
+            # A relative dependency replacement avoids embedding a random
+            # temporary path in Go module metadata.
+            source = Path(shutil.copytree(source, temp/"core", ignore=shutil.ignore_patterns(".git"))).resolve()
+            flags.append(prepare(source, temp, race))
+            packages.append(MODULE)
         if pacing:
             from build_pacing import PACKAGE, overlay_files
             files.update(overlay_files(source, temp, race=race))
@@ -206,14 +217,18 @@ def build(source, destination, *, race=False, window=False, ttl=1, meter=False, 
         overlay.write_text(json.dumps({"Replace": files}))
         if race:
             subprocess.run(["go", "test", "-race", "-mod=readonly", "-count=1",
-                            "-overlay", str(overlay), *packages], cwd=source, check=True)
+                            *flags, "-overlay", str(overlay), *packages], cwd=source, check=True)
             return
         binary = temp / "trial"
         subprocess.run(["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
-                        "-overlay", str(overlay), "-ldflags=-s -w", "-o", str(binary),
+                        *flags, "-overlay", str(overlay), "-ldflags=-s -w", "-o", str(binary),
                         "./main"], cwd=source, check=True)
+        payload = binary.read_bytes()
+        if credit and not all(marker in payload for marker in
+                              (b"XCLI_CREDIT_RX", b"XCLI_PACING_FIXTURE", b"XCLI_RESERVE_GROUP", b"reserve.counts")):
+            raise ValueError("missing receive, pacing or reserve instrumentation")
         with destination.open("xb") as out:
-            out.write(binary.read_bytes())
+            out.write(payload)
         destination.chmod(0o700)
 
 
@@ -231,8 +246,9 @@ if __name__ == "__main__":
     parser.add_argument("--probe-events", action="store_true", help="trace client BBR phase boundaries")
     parser.add_argument("--upload", action="store_true", help="timestamp synthetic ingress and exit writes")
     parser.add_argument("--split-exit", action="store_true", help="enable the second synthetic loopback exit")
+    parser.add_argument("--credit", action="store_true", help="test late-frame receive credit")
     parser.add_argument("--race", action="store_true")
     args = parser.parse_args()
     if args.race == bool(args.destination):
         parser.error("choose either --race or a destination")
-    build(args.source, args.destination, race=args.race, window=args.window, ttl=args.ttl, meter=args.meter, demand=args.demand, predict=args.predict, cohort=args.cohort, pacing=args.pacing, upload=args.upload, probe_events=args.probe_events, split_exit=args.split_exit)
+    build(args.source, args.destination, race=args.race, window=args.window, ttl=args.ttl, meter=args.meter, demand=args.demand, predict=args.predict, cohort=args.cohort, pacing=args.pacing, upload=args.upload, probe_events=args.probe_events, split_exit=args.split_exit, credit=args.credit)

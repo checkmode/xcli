@@ -254,6 +254,40 @@ class Shared(unittest.TestCase):
         with self.assertRaises(ValueError):
             credit(follow, "clean", "a"*64)
 
+        from check_rx import compare as rx, ORDER as rotation
+        trial = deepcopy(follow+deepcopy(follow[:12]))
+        for i, row in enumerate(trial):
+            mode = rotation[i//4]
+            kib = 8192 if mode == "base" else 704
+            row.update(stream_kib=kib, rx_mode=mode,
+                       credit=[kib<<10, 50000, 0, 100000, 0, 0, 0, 0, 0, kib<<10])
+            for actor, peer in enumerate(row["peers"]):
+                for field in ("fresh", "upload_fresh"):
+                    if peer.get(field):
+                        peer[field][0][1] = 280_000_000+3*i+actor+int(field == "upload_fresh")
+        r = rx(trial, "clean", "a"*64)
+        self.assertEqual(len(r["rotations"]), 3)
+        self.assertEqual(r["rotations"][0]["base"]["first40"]["delta_ms"], 0)
+        self.assertFalse(rx(trial[:11], "clean", "a"*64, True)["complete"])
+        with self.assertRaises(ValueError):
+            rx(trial[:-1], "clean", "a"*64)
+        with self.assertRaises(ValueError):
+            rx(trial[12:24]+trial[:12]+trial[24:], "clean", "a"*64)
+
+    def test_credit_promotion_requires_deep_offset(self):
+        from check_rx import observation
+        row = dict(rx_mode="adaptive", stream_kib=704,
+                   credit=[704<<10, 50000, 100, 200, 2, 1, 150000, 500000, 600000, 2048<<10])
+        self.assertEqual(observation(row, "adaptive")["deep"], 1)
+        for index, bad in ((0, 0), (2, 0), (4, 0), (5, 0), (6, 1024),
+                           (7, 0), (8, 499999), (9, 704<<10)):
+            copy = row["credit"][:]
+            copy[index] = bad
+            with self.assertRaises(ValueError):
+                observation(dict(row, credit=copy), "adaptive")
+        with self.assertRaises(ValueError):
+            observation(dict(row, rx_mode="fixed"), "fixed")
+
     def test_matched_upload_keeps_window_identity(self):
         from check_matched_upload import matched
         a = {(i,j): (100, j < 45+(i%2), False, 80) for i in range(4) for j in range(72)}
