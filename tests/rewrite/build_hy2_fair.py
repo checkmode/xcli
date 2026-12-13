@@ -14,6 +14,8 @@ import build
 
 
 TESTS = {
+    "sustained": ("TestDrain", "TestReserve", "TestSustained"),
+    "flight-trace": ("TestDrain", "TestReserve"),
     "short-ack": ("TestDrain", "TestReserve", "TestShortAck"),
     "floor": (),
     "drain": ("TestDrain",),
@@ -66,8 +68,8 @@ func TestSharedWindow(t *testing.T) {
     cases = cases.replace("W145", "145000" if floor else "50000").replace(
         "W400", "160000" if floor else "50000"
     )
-    cases = cases.replace("WBASE", "450000" if variant in ("reserve", "short-ack") else "500000")
-    cases = cases.replace("WHIGH", "400000" if variant in ("drain", "reserve", "short-ack") else "500000")
+    cases = cases.replace("WBASE", "450000" if variant in ("reserve", "short-ack", "flight-trace", "sustained") else "500000")
+    cases = cases.replace("WHIGH", "400000" if variant in ("drain", "reserve", "short-ack", "flight-trace", "sustained") else "500000")
     test.write_text(test.read_text() + cases)
     env = dict(os.environ, GOENV="off", GOFLAGS="", GOTOOLCHAIN="local", GOWORK="off")
     result = subprocess.run(
@@ -145,10 +147,18 @@ def pair(source, out, arch, variant=None):
             import hy2_recall
 
             hy2_recall.patch(tmp, variant == "confirm")
-        if variant in ("drain", "reserve", "short-ack"):
+        if variant in ("drain", "reserve", "short-ack", "flight-trace", "sustained"):
             import hy2_drain
 
-            hy2_drain.patch(tmp, proactive=variant in ("reserve", "short-ack"))
+            hy2_drain.patch(tmp, proactive=variant in ("reserve", "short-ack", "flight-trace", "sustained"))
+        if variant == "sustained":
+            import hy2_sustained
+
+            hy2_sustained.patch(tmp)
+        if variant == "flight-trace":
+            import hy2_flight_trace
+
+            hy2_flight_trace.patch(tmp)
         if variant == "short-ack":
             import hy2_short_ack
 

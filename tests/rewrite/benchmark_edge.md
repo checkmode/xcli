@@ -3772,3 +3772,32 @@ Inputs must use the original 12 MiB payload and second-10 upload offset.
 Columns are completed MiB in (0,1], (1,4], (4,4.25] and the remainder.
 These are receiver observations. Reassembly can release earlier packets
 after a gap and inflate apparent rates within a phase.
+
+### HY2 ACK, flight and ordered-read alignment
+
+Use the pinned Xray module, Go 1.27.5 and offline Linux arm64 runtime as
+in the three-sender experiment. The trace binary toggles Reserve off/on.
+Use a different build without instrumentation to measure the ramp itself.
+
+```sh
+set -eu
+python3 -B tests/rewrite/build_hy2_fair.py "$src" trace --arch arm64 --flight-trace
+for i in 0 1 2
+do
+  python3 -B tests/rewrite/hy2_flight_pair.py trace/stock trace/candidate "$i" > "flight$i.jsonl"
+done
+cat flight0.jsonl flight1.jsonl flight2.jsonl > flight.jsonl
+python3 -B tests/rewrite/check_hy2_flight_pair.py flight.jsonl
+python3 -B tests/rewrite/build_hy2_fair.py "$src" reserve --arch arm64 --reserve
+python3 -B tests/rewrite/build_hy2_fair.py "$src" sustained --arch arm64 --sustained
+cmp reserve/stock sustained/stock
+python3 -B tests/rewrite/hy2_recovery_pair.py reserve/stock reserve/candidate sustained/candidate > sustained.jsonl
+python3 -B tests/rewrite/check_hy2_recovery_pair.py sustained.jsonl
+```
+
+For flight traces repeat a complete repetition (both profiles and both
+policies) if shaper P99 is at least 5 ms or probe dispatch delay reaches
+50 ms. Pass each round of replacements as an additional file in original
+repetition order. The checker rejects partial, duplicate or unnecessary
+replacements. For the separate ramp test rerun only affected pairs with
+`--pair` as in previous recovery studies. Preserve every input file.
