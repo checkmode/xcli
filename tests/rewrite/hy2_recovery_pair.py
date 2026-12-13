@@ -23,6 +23,15 @@ def counts(log):
     return steps, log.count("XCLI trial headroom commit")
 
 
+def decisions(log, origin):
+    events = []
+    for line in log.splitlines():
+        if line.startswith("LAB_RELIEF "):
+            stamp, base, delay, queued, delivered, old, step, bump = map(int, line.split()[1:])
+            events.append([round(stamp / 1e9 - origin, 6), base, delay, queued, delivered, old, step, bump])
+    return events
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for binary in ("stock", "baseline", "candidate"):
@@ -43,8 +52,8 @@ if __name__ == "__main__":
             False,
             bulk=bulk,
             restore=RESTORE[profile],
-            trace=lambda log: trace.append(counts(log)),
+            trace=lambda log, origin: trace.append((*counts(log), decisions(log, origin))),
         )
-        steps, commits = trace[0]
+        steps, commits, relief = trace[0]
         print(json.dumps(dict(hashes=hashes, profile=profile, bulk=bulk, variant=variant,
-                              steps=steps, commits=commits, **row)), flush=True)
+                              steps=steps, commits=commits, relief=relief, **row)), flush=True)

@@ -11,6 +11,19 @@ from check_hy2_interactive import replace_timing_pairs
 from hy2_recovery_pair import RESTORE, plan
 
 
+def check_relief(row):
+    last = 0
+    for t, base, delay, queued, delivered, old, step, bump in row.get("relief", []):
+        require(row["variant"] == 1 and last < t < 60)
+        require(all(type(v) is int for v in (base, delay, queued, delivered, old, step, bump)))
+        require(min(base, queued, delivered, old, bump) > 0)
+        require(delay < max(3000000, base // 12))
+        require(delivered > queued + queued // 16 and delivered >= old * 17 // 20)
+        require(step - bump in (old // 16, old // 4))
+        require(step <= old // 3 and bump * base * 5 <= 16384 * 10**9 * 4)
+        last = t
+
+
 def check(rows):
     schedule = list(plan())
     require(len(rows) == len(schedule))
@@ -24,6 +37,7 @@ def check(rows):
         require(
             isinstance(r["steps"], int) and 0 <= r["steps"] <= 60 and (r["variant"] or not r["steps"])
         )
+        check_relief(r)
         commits = r.get("commits", 0)
         require(type(commits) is int and 0 <= commits <= r["steps"])
         i = r["bulk"]
@@ -60,6 +74,8 @@ def summary(group):
     if any("commits" in r for r in group):
         result["commits"] = [r["commits"] for r in group]
     profile = group[0]["profile"]
+    if any("relief" in r for r in group):
+        result["growth_seconds"] = [[e[0] for e in r["relief"]] for r in group]
     if profile in ("early", "late"):
         restore = RESTORE[profile]
         result["mib_at_restore"] = mid(lambda r: sum(t <= restore for t in times(r)) / 16)

@@ -267,7 +267,7 @@ def trial(stock, candidate, mode, wait, *, bulk=None, scheduler=None, restore=4,
         ):
             raise RuntimeError("unexpected sender")
         if trace is not None:
-            trace(log.read_text())
+            trace(log.read_text(), link.origin)
         link.close()
         missing = [
             [n for n in range(40) if bytes([i, n]) + bytes(14) not in target.replied] for i in range(2)

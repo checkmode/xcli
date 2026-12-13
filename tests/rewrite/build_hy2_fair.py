@@ -13,7 +13,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "rewrite/core"))
 import build
 
 
-def verify_window(src, tmp, spec, floor, expect_recall, expect_headroom=False):
+TESTS = {
+    "floor": (),
+    "recall": ("TestRecall",),
+    "confirm": ("TestRecall",),
+    "trace-rate": (),
+    "headroom": ("TestHeadroom",),
+    "tail": ("TestHeadroom", "TestTailSample"),
+    "backoff": ("TestHeadroom", "TestTailSample", "TestProbeBackoff"),
+    "relief": ("TestRelief",),
+    "dual": ("TestRelief", "TestTwoSamples"),
+}
+
+
+def verify_window(src, tmp, spec, variant):
+    floor = variant == "floor"
     test = tmp / "bounded_test.go"
     cases = """
 type queuedRTT struct {
@@ -69,15 +83,14 @@ func TestSharedWindow(t *testing.T) {
     )
     print(result.stdout)
     result.check_returncode()
-    if expect_headroom and "--- PASS: TestHeadroom " not in result.stdout:
-        raise ValueError("missing headroom test")
-    if expect_recall and "--- PASS: TestRecall " not in result.stdout:
-        raise ValueError("missing recovery test")
-    if "--- PASS: TestSharedWindow " not in result.stdout:
-        raise ValueError("window test did not execute")
+    for name in ("TestSharedWindow", *TESTS.get(variant, ())):
+        if f"--- PASS: {name} " not in result.stdout:
+            raise ValueError(f"missing Go test {name}")
 
 
-def pair(source, out, arch, floor, recall=False, confirm=False, trace=False, headroom=False, tail=False, backoff=False):
+def pair(source, out, arch, variant=None):
+    if variant is not None and variant not in TESTS:
+        raise ValueError("unknown build variant")
     build.verify(source)
     env = dict(
         os.environ,
@@ -99,11 +112,15 @@ def pair(source, out, arch, floor, recall=False, confirm=False, trace=False, hea
         src = Path(shutil.copytree(source, tmp / "core", symlinks=True))
         build.verify(src)
         spec = build.overlay(src, tmp)
-        if headroom or tail or backoff:
+        if variant in ("headroom", "tail", "backoff"):
             import hy2_headroom
 
-            hy2_headroom.patch(tmp, tail or backoff, backoff)
-        if trace:
+            hy2_headroom.patch(tmp, variant != "headroom", variant == "backoff")
+        if variant in ("relief", "dual"):
+            import hy2_relief
+
+            hy2_relief.patch(tmp, variant == "dual")
+        if variant == "trace-rate":
             path = tmp / "brutal.go"
             body = build.replace(path.read_text(), "import (", 'import (\n "golang.org/x/sys/unix"')
             anchor = "delay := smooth - base"
@@ -118,11 +135,11 @@ def pair(source, out, arch, floor, recall=False, confirm=False, trace=False, hea
 """)
             path.write_text(body)
             subprocess.run(["gofmt", "-w", path], check=True)
-        if recall or confirm:
+        if variant in ("recall", "confirm"):
             import hy2_recall
 
-            hy2_recall.patch(tmp, confirm)
-        if floor:
+            hy2_recall.patch(tmp, variant == "confirm")
+        if variant == "floor":
             path = tmp / "brutal.go"
             anchor = "if cwnd < b.maxDatagramSize"
             path.write_text(
@@ -139,7 +156,7 @@ def pair(source, out, arch, floor, recall=False, confirm=False, trace=False, hea
                 )
             )
             subprocess.run(["gofmt", "-w", path], check=True)
-        verify_window(src, tmp, spec, floor, recall or confirm, headroom or tail or backoff)
+        verify_window(src, tmp, spec, variant)
         for name, flags in (("stock", []), ("candidate", ["-overlay", spec])):
             binary = out.resolve() / name
             subprocess.run(
@@ -170,12 +187,7 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--arch", choices=("amd64", "arm64"), required=True)
     variants = parser.add_mutually_exclusive_group()
-    variants.add_argument("--floor", action="store_true")
-    variants.add_argument("--recall", action="store_true")
-    variants.add_argument("--confirm", action="store_true")
-    variants.add_argument("--trace-rate", action="store_true")
-    variants.add_argument("--headroom", action="store_true")
-    variants.add_argument("--tail", action="store_true")
-    variants.add_argument("--backoff", action="store_true")
+    for name in TESTS:
+        variants.add_argument("--" + name, action="store_const", dest="variant", const=name)
     args = parser.parse_args()
-    pair(args.source, args.out, args.arch, args.floor, args.recall, args.confirm, args.trace_rate, args.headroom, args.tail, args.backoff)
+    pair(args.source, args.out, args.arch, args.variant)

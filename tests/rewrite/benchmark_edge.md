@@ -3617,3 +3617,27 @@ This variant keeps the second sampling method. An unconfirmed attempt
 postpones the next eligible probe by 4, 8 or 16 controller intervals
 after evaluation, capped at 16. Confirmation returns the cooldown to
 two intervals after evaluation. An idle reset forgets the failure count.
+
+### HY2 recovery from acknowledged traffic
+
+Follow the preceding spare-flight comparison with two new mutually
+exclusive variants. Keep the original scoped sender as baseline.
+
+```sh
+python3 -B tests/rewrite/build_hy2_fair.py "$src" ./relief --arch arm64 --relief
+python3 -B tests/rewrite/build_hy2_fair.py "$src" ./dual --arch arm64 --dual
+```
+
+The builder checks that TestRelief ran, and also TestTwoSamples for
+dual. Run pairs 1–4, 5–8 and 9–12 in three offline containers for relief.
+Run pairs 1–6 and 7–12 in two containers for dual. Within each study
+concatenate JSONL in pair order. Use the same recovery checker including
+timing retries. The relief array records seconds since trial start
+on Linux CLOCK_MONOTONIC, minimum RTT and smoothed excess delay in ns,
+then the congestion reference rate, delivery rate, previous rate,
+total step and extra step in bytes/s. It combines both listeners.
+Compare event times to 2.5 and 4 seconds for early and late. On hold
+all events precede restoration. These timestamps are taken during the
+control decision and are distinct from application delivery times.
+Look at each matched control separately. No debug or test binary is
+needed on the production host.

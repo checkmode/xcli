@@ -1,7 +1,7 @@
 import unittest
 from check_hy2_recovery_pair import check, summary, plan
 from test_hy2_fair import fixture
-from hy2_recovery_pair import counts
+from hy2_recovery_pair import counts, decisions
 
 
 def data():
@@ -36,6 +36,20 @@ class Recovery(unittest.TestCase):
         rows[1]["commits"] = 2
         with self.assertRaises(ValueError):
             check(rows)
+
+    def test_relief(self):
+        rows = data()
+        log = "LAB_RELIEF 2500000000 40000000 2000000 1800000 2000000 2000000 452680 327680"
+        event, = decisions(log, 1)
+        self.assertEqual(event[0], 1.5)
+        rows[1]["relief"] = [event]
+        check(rows)
+        for i, invalid in ((0, -1), (2, 4000000), (3, 2000000), (6, 999999), (7, 327681)):
+            bad = event.copy()
+            bad[i] = invalid
+            rows[1]["relief"] = [bad]
+            with self.assertRaises(ValueError):
+                check(rows)
 
     def test_series(self):
         rows = data()
