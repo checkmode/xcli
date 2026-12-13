@@ -137,6 +137,25 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
+    dial-hy2-sustain-stock|dial-hy2-sustain-rapid|dial-hy2-sustain-ledger)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        flow=3 flow_cap=100 exit_edge=1 exit_delay=20 step=1 wave=1
+        plain_path=1 rollover=4 factor=7 windows=45 compensation=1
+        control=${1##*-} reserve=warm group=recovery meter=mapped
+        run_case 1 hysteria 0 0% 0 ;;
+    dial-hy2-ledger-step|dial-hy2-ledger-weak|dial-hy2-ledger-steady|dial-hy2-ledger-narrow|dial-hy2-ledger-fixed)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        flow=3 flow_cap=100 exit_edge=1 exit_delay=20 step=1 wave=1 loss=0%
+        plain_path=1 rollover=4 factor=6 reserve=warm meter=mapped group=recovery
+        case "$1" in
+            *-weak) loss=0.25% ;;
+            *-steady) step=0 ;;
+            *-narrow) restore=65 ;;
+            *-fixed) compensation=0 ;;
+        esac
+        for control in stock rapid ledger ledger stock rapid rapid ledger stock; do
+            run_case 1 hysteria 0 "$loss" 0
+        done ;;
     dial-hy2-rebound)
         test -n "${BENCH_TRIAL_SERVER:-}"
         flow=3 flow_cap=100 exit_edge=1 exit_delay=20 step=1 wave=1

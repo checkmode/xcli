@@ -1791,3 +1791,46 @@ Each 30 s run has 120 scheduled fresh echoes, 30 persistent echoes
 and six 1 MiB transfers alternating between download and upload.
 Include setup in the effective rates. Do not compare these rates
 directly to the 64 MiB workload.
+
+### Ledger sender and compensated stability
+
+Use the isolated Linux host procedure above and the pinned 1b1647c
+source. Run from tests/rewrite with an empty local output directory.
+Use a fresh namespace per trial and only synthetic endpoints.
+
+```sh
+set -e
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 python3 build_reserve.py "$XRAY_SOURCE" "$OUT/paired" --pacing --meter --cohort
+sha=$(shasum -a 256 "$OUT/paired" | cut -d ' ' -f1)
+for m in step weak narrow fixed steady; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-ledger-$m" --trial-server "$OUT/paired" > "$OUT/$m.jsonl"
+    python3 check_ledger.py "$m" "$OUT/$m.jsonl" "$sha" > "$OUT/$m.json"
+done
+for a in stock rapid ledger; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-sustain-$a" --trial-server "$OUT/paired" > "$OUT/sustain-$a.jsonl"
+    python3 check_ledger.py "sustain-$a" "$OUT/sustain-$a.jsonl" "$sha" > "$OUT/sustain-$a.json"
+done
+```
+
+Short trials rotate stock, Rapid and Ledger across three triplets.
+All arms use the recovery exit policy with synthetic SOCKS authentication.
+The normal step case changes the downstream capacity at 2/4/6/8 s to
+35/100/25/100 Mbps. Weak adds 0.25% random loss. Narrow restores
+65 Mbps at both recoveries. Fixed disables sender loss compensation
+and Ledger then uses Rapid. Steady holds 100 Mbps.
+
+Each short trial records per-sender telemetry on sends up to 17 s
+from the first packet, at least 100 ms apart. The columns are ns
+relative to workload start, cumulative QUIC send bytes, cumulative
+bytes sent with an above-nominal target, interval peak and current
+target in bytes/s and saved nominal send time in ns. Retransmissions
+count. Above-nominal bytes include the entire packet. Trace timestamps
+use a wall to monotonic offset measured before the run and checked at
+the end. The targets are internal pacing inputs, not wire rates.
+
+The 45-window controls use the step workload with compensation enabled,
+one persistent sentinel, no trace writes and cumulative exit checks.
+Keep different arms in separate namespaces. The CLI requires all 45
+windows. The optional partial verifier is for monitoring only.
+Stop using the experimental build to roll back. These modes have no
+production installer or client configuration changes.

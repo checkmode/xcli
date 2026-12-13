@@ -279,6 +279,8 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-joint-cut", "dial-hy2-joint-pairs", "dial-hy2-joint-quads",
                 "dial-hy2-joint-boundary", "dial-hy2-joint-feedback",
                 "dial-hy2-fixed", "dial-hy2-fixed-weak",
+                *(f"dial-hy2-ledger-{case}" for case in ("step", "steady", "weak", "fixed", "narrow")),
+                *(f"dial-hy2-sustain-{arm}" for arm in ("stock", "rapid", "ledger")),
                 "dial-hy2-rebound",
                 "dial-hy2-factor-soak-stock", "dial-hy2-factor-soak-rapid", "dial-hy2-factor-soak-both",
                 *(f"dial-hy2-factor-{case}-{i}" for case in ("weak", "steady", "step", "fixed") for i in range(1, 4)),
@@ -325,6 +327,21 @@ class EdgeModes(unittest.TestCase):
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
+                    if mode.startswith("dial-hy2-ledger-"):
+                        from check_ledger import ORDERS
+                        self.assertEqual([r["CONTROL"] for r in rows], [a for order in ORDERS for a in order])
+                        for r in rows:
+                            self.assertEqual((r["FACTOR"], r["RESERVE"], r["GROUP"]), ("6", "warm", "recovery"))
+                            self.assertEqual(r["STEP"], "0" if mode.endswith("steady") else "1")
+                            self.assertEqual(r["LOSS"], "0.25%" if mode.endswith("weak") else "0%")
+                            self.assertEqual(r["RESTORE"], "65" if mode.endswith("narrow") else "100")
+                            self.assertEqual(r["COMPENSATION"], "0" if mode.endswith("fixed") else "1")
+                        continue
+                    if mode.startswith("dial-hy2-sustain-"):
+                        r, = rows
+                        self.assertEqual((r["FACTOR"], r["WINDOWS"], r["COMPENSATION"]), ("7", "45", "1"))
+                        self.assertEqual((r["CONTROL"], r["RESERVE"]), (mode.split("-")[-1], "warm"))
+                        continue
                     if mode == "dial-hy2-rebound":
                         from check_factor import BURST_ORDER
                         self.assertEqual(tuple(r["GROUP"] for r in rows), BURST_ORDER)

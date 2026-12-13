@@ -422,3 +422,76 @@ func TestPulseBackoffAndSilence(t *testing.T) {
 		}
 	}
 }
+
+func TestLedgerChargesAndIdle(t *testing.T) {
+	const cap = 7500000
+	t.Setenv("XCLI_PACING_FIXTURE", "ledger")
+	if NewBrutalSender(cap, true).trial.ledger {
+		t.Fatal("disabled compensation must use Rapid")
+	}
+	d := NewBrutalSender(cap, false).trial
+	d.rate = cap / 2
+	now := time.Second
+	d.charge(now, 1500, cap)
+	for range 1000 {
+		now += 400 * time.Microsecond
+		d.charge(now, 1500, cap)
+	}
+	if d.bank != 200*time.Millisecond {
+		t.Fatal(d.bank)
+	}
+	d.rate, d.boost = cap, true
+	if d.target(cap) != cap*5/4 {
+		t.Fatal("no boost")
+	}
+	for range 5000 {
+		now += 160 * time.Microsecond
+		d.charge(now, 1500, cap)
+	}
+	if d.boost || d.bank != 0 || d.target(cap) != cap {
+		t.Fatal("overdraw")
+	}
+	d.bank, d.boost = time.Second, true
+	d.charge(now+time.Second, 1500, cap)
+	if d.boost || d.bank != 0 {
+		t.Fatal("idle")
+	}
+}
+
+func TestLedgerFeedback(t *testing.T) {
+	const cap = 7500000
+	const base = 40 * time.Millisecond
+	d := deliveryControl{rate: cap, rapid: true, ledger: true}
+	now := time.Second
+	ack := func(delay time.Duration) {
+		d.observe(now, base, base+delay, cap, []congestion.AckedPacketInfo{{BytesAcked: 600000}})
+		now += 2 * base
+	}
+	ack(0)
+	d.bank = time.Second
+	ack(0)
+	if d.boost {
+		t.Fatal("single clean interval")
+	}
+	ack(0)
+	if !d.boost {
+		t.Fatal("missed recovery")
+	}
+	ack(12 * time.Millisecond)
+	if d.boost || d.rate >= cap {
+		t.Fatal("queue failed to stop premium")
+	}
+	d.sentAt = now
+	d.charge(now+time.Millisecond, 1, cap)
+	if d.bank != time.Second {
+		t.Fatal("bank overflow")
+	}
+	d.charge(now+12*time.Millisecond, 1500, cap)
+	if d.bank != time.Second-200*time.Microsecond {
+		t.Fatal("earned across a send gap")
+	}
+	d.charge(now, 1, cap)
+	if d.bank != 0 {
+		t.Fatal("clock rollback")
+	}
+}

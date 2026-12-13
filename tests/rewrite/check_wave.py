@@ -61,15 +61,16 @@ def opens(row, steady, *, reused=False, restore=100):
     return dict(first_ms=latency(times), max_lag_ms=max(lag), windows=windows)
 
 
-def stability(rows, mode, digest, partial=False):
-    check(mode in ("soak-stock", "soak-rapid"), "unknown stability trial")
+def stability(rows, mode, digest, partial=False, *, compensated=False):
+    allowed = ("soak-stock", "soak-rapid") + (("soak-ledger",) if compensated else ())
+    check(mode in allowed, "unknown stability trial")
     check(len(rows) == 45 or (partial and 0 < len(rows) < 45), "incomplete stability run")
     check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "invalid digest")
     control = mode.split("-")[1]
     results, samples, first = [], [], []
     end = 0
     for i, row in enumerate(rows):
-        check(row["window"] == i and row["control"] == control and row["compensation"] is False
+        check(row["window"] == i and row["control"] == control and row["compensation"] is compensated
               and row["digest"] == digest, "wrong window or controller")
         start = row["offset_ns"]
         check(type(start) is int and (start == 0 if not i else end <= start < end+SECOND),

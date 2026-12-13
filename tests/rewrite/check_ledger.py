@@ -1,0 +1,70 @@
+"""Compare interleaved senders with a common prepared SOCKS exit."""
+import argparse
+import json
+from pathlib import Path
+from statistics import median
+
+from check_factor import continuous, difference, measure_arm
+from check_flow import LONG_VOLUME, check, latency, summarize
+
+PROFILES = ("step", "weak", "narrow", "fixed", "steady")
+ARMS = ("stock", "rapid", "ledger")
+SUSTAIN = tuple("sustain-"+a for a in ARMS)
+ORDERS = tuple(ARMS[-i:] + ARMS[:-i] for i in range(3))
+NOMINAL = 60*2**20//8
+
+
+def telemetry(row, profile):
+    samples = row["trace"]
+    drift = row["clock_drift_ns"]
+    check(type(drift) is int and abs(drift) < 5_000_000, "clock drift")
+    check(len(samples) >= 80 and -10**9 < samples[0][0] < 0 and
+          15*10**9 < samples[-1][0] < 17*10**9, "incomplete send trace")
+    ledger = row["control"] == "ledger" and profile != "fixed"
+    limit = NOMINAL if profile == "fixed" or row["control"] == "rapid" else NOMINAL*5//4
+    stamp, total, premium, peak, saved = -2*10**9, 0, 0, 0, 0
+    for sample in samples:
+        check(len(sample) == 6 and all(type(x) is int for x in sample), "bad sample")
+        now, size, boosted, high, current, bank = sample
+        check(now > stamp and size > total and 0 <= boosted-premium <= size-total, "bad counters")
+        check(0 < current <= high <= limit and 0 <= bank <= (10**9 if ledger else 0), "bad bounds")
+        check((boosted > premium) == (high > NOMINAL), "bad premium")
+        stamp, total, premium = now, size, boosted
+        peak, saved = max(peak, high), max(bank, saved)
+    check(total >= LONG_VOLUME, "missing download")
+    return dict(quic_bytes=total, premium_bytes=premium, peak_Bps=peak, bank_peak_ms=saved/1e6)
+
+
+def compare(rows, profile, digest):
+    check(profile in PROFILES and len(rows) == 9, "expected three triplets")
+    check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad digest")
+    runs, contrasts = [], []
+    for block, order in enumerate(ORDERS):
+        group = {}
+        for i, arm in enumerate(order):
+            row = rows[3*block+i]
+            result = measure_arm(row, profile, 6, arm+"-warm", digest)
+            result.update(sender=telemetry(row, profile), arm=arm)
+            runs.append(result)
+            group[arm] = result
+        contrasts.append({a: difference(group[a], group["ledger"]) for a in ARMS[:2]})
+    arms = {}
+    for arm in ARMS:
+        group = [r for r in runs if r["arm"] == arm]
+        times = [t for r in group for w in r["windows"].values() for t in w["first"]]
+        arms[arm] = dict(**summarize(group), first_ms=latency(times),
+                         over_500=sum(t > 500 for t in times),
+                         hits=sum(r["exit"]["stats"]["hit"] for r in group),
+                         sender={k: median(r["sender"][k] for r in group) for k in group[0]["sender"]})
+    return dict(profile=profile, digest=digest, arms=arms, contrasts=contrasts, runs=runs)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("profile", choices=PROFILES+SUSTAIN)
+    parser.add_argument("data", type=Path)
+    parser.add_argument("digest")
+    args = parser.parse_args()
+    checker = continuous if args.profile in SUSTAIN else compare
+    rows = [json.loads(s) for s in args.data.read_text().splitlines()]
+    print(json.dumps(checker(rows, args.profile, args.digest), indent=2))

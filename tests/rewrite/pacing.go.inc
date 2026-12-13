@@ -3,6 +3,8 @@
 // from tiny application-limited ACK bursts or count idle time as delivery.
 type deliveryControl struct {
     flightOnly, rapid, pulse, balance, catchup bool
+    ledger, boost bool
+    bank, sentAt time.Duration
     progress congestion.ByteCount
     bulkAt time.Duration
     clean, compensate, carry, stalled bool
@@ -42,6 +44,7 @@ func (d *deliveryControl) observe(now, base, smooth time.Duration, ceiling conge
     if d.last == 0 || now < d.last || now-d.last > 3*interval {
         if d.compensate { d.cancel(ceiling) }
         d.start, d.delivered, d.clean = now, 0, false
+        if d.ledger { d.bank, d.boost = 0, false }
     }
     d.last = now
     for _, p := range packets { d.delivered += p.BytesAcked }
@@ -58,6 +61,7 @@ func (d *deliveryControl) observe(now, base, smooth time.Duration, ceiling conge
     }
     if elapsed < window { return }
     defer func() { d.start, d.delivered = now, 0 }()
+    if d.ledger { d.boost = false }
     previous := d.clean
     d.clean = false
     if d.delivered < 16*1024 {
@@ -104,6 +108,9 @@ func (d *deliveryControl) observe(now, base, smooth time.Duration, ceiling conge
         step := d.rate/16
         if previous && d.clean { step = d.rate/4 }
         d.rate = min(ceiling, d.rate+step)
+        if d.ledger && previous && d.clean && d.rate == ceiling && d.bank >= interval/4 {
+            d.boost = true
+        }
         if d.compensate && previous && d.clean && d.rate == ceiling && d.allowance >= interval {
             d.rate = ceiling + ceiling/4
             d.until, d.allowance = now+d.allowance, 0
@@ -150,4 +157,58 @@ func (p *pairBudget) mix(sender *deliveryControl, now, interval time.Duration, c
     limit := min(mid/8, ceiling-mid, mid-ceiling/10)
     shift := (other.progress-sender.progress)/4
     return mid + max(-limit, min(limit, shift))
+}
+
+// Account in nominal transmission time. Charge actual QUIC sends, including
+// retransmissions. Keep saved time across a further rate cut, but never
+// earn it across a long send gap or from an application-limited trickle.
+func (d *deliveryControl) charge(now time.Duration, size, ceiling congestion.ByteCount) {
+    gap := now-d.sentAt
+    d.sentAt = now
+    if gap < 0 || gap > 240*time.Millisecond {
+        d.bank, d.boost = 0, false
+        return
+    }
+    if gap > 10*time.Millisecond || (d.rate >= ceiling && !d.boost) {
+        gap = 0
+    }
+    if d.rate >= ceiling && !d.boost { return }
+    cost := time.Duration((size*1e9+ceiling-1)/ceiling)
+    d.bank = max(0, min(time.Second, d.bank+gap-cost))
+    if d.bank == 0 { d.boost = false }
+}
+
+func (d *deliveryControl) target(ceiling congestion.ByteCount) congestion.ByteCount {
+    if d.boost { return ceiling+ceiling/4 }
+    return d.rate
+}
+
+// Optional synthetic fixture telemetry. Sample on sends, keeping aggregate
+// byte counts even when one interval contains multiple target changes.
+type sendTrace struct {
+    start, last time.Duration
+    bytes, premium, peak congestion.ByteCount
+}
+
+func (t *sendTrace) record(b *BrutalSender, now time.Duration, size congestion.ByteCount) {
+    if t.start == 0 { t.start = now }
+    if now-t.start > 17*time.Second { return }
+    rate := congestion.ByteCount(float64(b.bps)/b.ackRate)
+    saved := time.Duration(0)
+    if b.trial != nil {
+        rate = b.trial.target(b.bps)
+        saved = b.trial.bank
+    }
+    t.bytes += size
+    if rate > b.bps { t.premium += size }
+    t.peak = max(t.peak, rate)
+    if t.last != 0 && now-t.last < 100*time.Millisecond { return }
+    t.last = now
+    stamp := time.Now().UnixNano()
+    f, err := os.OpenFile("sender.trace", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+    if err != nil { panic(err) }
+    _, err = fmt.Fprintln(f, stamp, t.bytes, t.premium, t.peak, rate, saved.Nanoseconds())
+    if err != nil { panic(err) }
+    if err := f.Close(); err != nil { panic(err) }
+    t.peak = 0
 }

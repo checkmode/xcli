@@ -213,9 +213,13 @@ if GROUP == "rebound" and FACTOR != 5:
 if FACTOR == 5 and not (WINDOWS == 3 and CONTROL == "rapid" and RESERVE == "warm"
                         and GROUP in ("recovery", "rebound") and METER == "mapped"):
     raise ValueError("invalid repeated burst arm")
-if FACTOR and not (((FACTOR in (1, 2, 3) and WINDOWS == 1) or (FACTOR == 4 and WINDOWS == 45) or FACTOR == 5)
+if CONTROL == "ledger" and FACTOR not in (6, 7):
+    raise ValueError("invalid ledger trial")
+if FACTOR in (6, 7) and (WINDOWS != (1 if FACTOR == 6 else 45) or RESERVE != "warm"):
+    raise ValueError("invalid trace trial")
+if FACTOR and not (((FACTOR in (1, 2, 3) and WINDOWS == 1) or (FACTOR == 4 and WINDOWS == 45) or FACTOR in (5, 6, 7))
                    and PLAIN_PATH and WAVE and not SHARE
-                   and not PATTERN and DEMAND == "off" and CONTROL in ("stock", "rapid")
+                   and not PATTERN and DEMAND == "off" and CONTROL in ("stock", "rapid", "ledger")
                    and (FACTOR == 5 or (RESERVE, GROUP, METER) in (("stock", "off", "stock"), ("warm", "recovery", "mapped")))):
     raise ValueError("invalid combined pacing and exit trial")
 STAGGER = int(os.getenv("BENCH_STAGGER", "0"))
@@ -225,12 +229,15 @@ if CONTROL in ("balance", "catchup") and not SHARE:
     raise ValueError("balance requires a single shared fixture")
 if SHARE and not (WAVE and WINDOWS == 1 and CONTROL in ("stock", "rapid", "balance", "catchup", "pulse")):
     raise ValueError("invalid shared profile")
-if WINDOWS != 1 and not ((WINDOWS == 45 or FACTOR == 5) and WAVE and CONTROL in ("stock", "rapid")
+if FACTOR == 7:
+    if os.getenv("BENCH_COMPENSATION") != "1" or os.getenv("BENCH_STEP") != "1":
+        raise ValueError("invalid compensated stability trial")
+elif WINDOWS != 1 and not ((WINDOWS == 45 or FACTOR == 5) and WAVE and CONTROL in ("stock", "rapid")
                           and os.getenv("BENCH_COMPENSATION") == "0" and os.getenv("BENCH_STEP") == "1"):
     raise ValueError("invalid stability trial")
 if (WAVE and CONTROL == "off") or (not WAVE and CONTROL in ("flight", "rapid", "credit", "carry", "balance", "catchup", "pulse")):
     raise ValueError("invalid wave profile")
-if CONTROL != "off" and (CONTROL not in ("stock", "adaptive", "flight", "rapid", "credit", "carry", "balance", "catchup", "pulse") or not TRIAL_SERVER
+if CONTROL != "off" and (CONTROL not in ("stock", "adaptive", "flight", "rapid", "credit", "carry", "balance", "catchup", "pulse", "ledger") or not TRIAL_SERVER
         or (not FACTOR and (RESERVE != "off" or ROLLOVER)) or os.getenv("BENCH_FLOW") != "3" or os.getenv("BENCH_FLOW_CAP") != "100"
         or RATE != 60 or os.getenv("BENCH_STEP") not in ("0", "1")):
     raise ValueError("invalid controller profile")
@@ -965,6 +972,8 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
             return [*steps, start, *points, time.monotonic_ns()]
 
     events = []
+    if FACTOR == 6:
+        clock_offset = time.time_ns()-time.monotonic_ns()
     session = connect() if persistent is None else contextlib.nullcontext(persistent)
     with session as live, ThreadPoolExecutor(max_workers=4) as pool:
         verify_live(live, index_window)
@@ -1005,6 +1014,8 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
     if CONTROL != "off":
         if os.environ["BENCH_COMPENSATION"] == "0":
             extra.update(compensation=False)
+        elif FACTOR == 7:
+            extra.update(compensation=True)
         extra.update(control=CONTROL, digest=os.environ["BENCH_NATIVE_DIGEST"])
     if FLOW_CAP:
         queues = json.loads(subprocess.check_output(["tc", "-s", "-j", "qdisc", "show", "dev", "lo"]))
@@ -1019,6 +1030,12 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
             previous.update(totals)
     if CHAIN or FACTOR:
         extra.update(outbound=reserve_metrics(None, start_cpu), accepts=len(target.accepts))
+    if FACTOR == 6:
+        drift = time.time_ns()-time.monotonic_ns()-clock_offset
+        trace = [list(map(int, line.split())) for line in Path("sender.trace").read_text().splitlines()]
+        for point in trace:
+            point[0] -= clock_offset+origin
+        extra.update(trace=trace, clock_drift_ns=drift)
     if FACTOR:
         extra.update(block=FACTOR, authenticated=len(target.authenticated))
     stream_size = FLOW_TOTAL//PARALLEL if LONG_FLOW else len(BLOCKS)
@@ -2417,7 +2434,7 @@ def run():
             if (Path("/proc/self/ns/net").readlink().as_posix() == os.environ["BENCH_PARENT_NET"]
                     or digest.hexdigest() != os.environ["BENCH_NATIVE_DIGEST"]):
                 raise RuntimeError("requires a private namespace and verified trial server")
-            server_env = dict(env, XCLI_PACING_FIXTURE=CONTROL, XCLI_RESERVE_FIXTURE=RESERVE, XCLI_RESERVE_METER=METER,
+            server_env = dict(env, XCLI_PACING_TRACE="1" if FACTOR == 6 else "0", XCLI_PACING_FIXTURE=CONTROL, XCLI_RESERVE_FIXTURE=RESERVE, XCLI_RESERVE_METER=METER,
                               XCLI_RESERVE_DEMAND=DEMAND, XCLI_RESERVE_GROUP=GROUP)
         if PATH_PAIR:
             server_env.update(XCLI_PACING_FIXTURE="rapid" if RESERVE == "warm" else "stock",

@@ -14,7 +14,11 @@ CONTRASTS = ((0, 1), (0, 2), (0, 3), (2, 3), (1, 3))
 
 
 def measure(row, profile, block, arm, digest):
-    sender, policy = ARMS[arm].split("-")
+    return measure_arm(row, profile, block, ARMS[arm], digest)
+
+
+def measure_arm(row, profile, block, name, digest):
+    sender, policy = name.split("-")
     check(row["block"] == block and row["control"] == sender and row["digest"] == digest
           and row.get("compensation", True) is (profile != "fixed") and "window" not in row, "wrong treatment")
     check(type(row["authenticated"]) is int and row["authenticated"] == 75, "expected 75 completed exit handshakes")
@@ -22,10 +26,10 @@ def measure(row, profile, block, arm, digest):
     # A prepared socket can expire before authentication. Count these
     # separately, while checking the number of successful application opens.
     verified = dict(row, accepts=row["authenticated"])
-    opened = opens(verified, profile == "steady")
+    opened = opens(verified, profile == "steady", restore=65 if profile == "narrow" else 100)
     verified.pop("outbound")
     result = trial(verified, "0.25%" if profile == "weak" else "0%", "cap", 1, 60)
-    return dict(**result, **opened, arm=ARMS[arm], block=block, exit=exit_info,
+    return dict(**result, **opened, arm=name, block=block, exit=exit_info,
                 recovery=recovery(row["events"][0]["streams"], row["changes"]))
 
 
@@ -68,7 +72,11 @@ def endurance(rows, profile, digest, *, partial=False):
 
 
 def continuous(rows, profile, digest, *, partial=False, group=None):
-    if group is not None:
+    compensated = profile in ("sustain-stock", "sustain-rapid", "sustain-ledger")
+    if compensated:
+        check(group is None, "wrong sustained group")
+        sender, policy = profile.split("-")[1], "warm"
+    elif group is not None:
         check(group in ("recovery", "rebound") and len(rows) == 3, "wrong burst group")
         sender, policy = "rapid", "warm"
     else:
@@ -77,7 +85,7 @@ def continuous(rows, profile, digest, *, partial=False, group=None):
     previous = {}
     for i, row in enumerate(rows):
         total = 1+74*(i+1)
-        check(row["block"] == (5 if group else 4) and row["authenticated"] == total,
+        check(row["block"] == (7 if compensated else 5 if group else 4) and row["authenticated"] == total,
               "missing cumulative handshakes")
         accounting = reserve(row, policy, digest, requests=total, group=group or "recovery")
         current = dict(accounting["stats"], accepts=accounting["accepts"])
@@ -90,7 +98,8 @@ def continuous(rows, profile, digest, *, partial=False, group=None):
         item = dict(row, accepts=expected)
         item.pop("outbound")
         verified.append(item)
-    result = stability(verified, "soak-"+sender, digest, partial=partial or bool(group))
+    result = stability(verified, "soak-"+sender, digest, partial=partial or bool(group),
+                       compensated=compensated)
     return dict(result, profile=profile, cumulative=previous, per_window_exit=counts)
 
 

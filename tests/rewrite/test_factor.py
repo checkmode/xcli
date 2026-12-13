@@ -74,6 +74,16 @@ class Factor(unittest.TestCase):
         with self.assertRaises(ValueError):
             endurance(bad, "soak-both", "a"*64)
 
+        from check_factor import continuous
+        for r in rows:
+            r.update(block=7, compensation=True, control="ledger")
+        self.assertEqual(continuous(rows, "sustain-ledger", "a"*64)["windows"], 45)
+        with self.assertRaises(ValueError):
+            continuous(rows, "sustain-stock", "a"*64)
+        rows[-1]["compensation"] = False
+        with self.assertRaises(ValueError):
+            continuous(rows, "sustain-ledger", "a"*64)
+
     def test_bursts_exclude_startup_from_after_idle(self):
         from check_factor import bursts, BURST_ORDER
         from copy import deepcopy

@@ -14,27 +14,35 @@ def render(raw):
     if hashlib.sha256(raw).hexdigest() != SHA:
         raise ValueError("requires Xray 1b1647c brutal.go")
     text = raw.decode().replace('import (', 'import (\n "sync"').replace("type BrutalSender struct {", """type BrutalSender struct {
+        trace *sendTrace
         trial *deliveryControl""").replace("bs.pacer = ", """
     mode := os.Getenv("XCLI_PACING_FIXTURE")
+    if os.Getenv("XCLI_PACING_TRACE") == "1" { bs.trace = &sendTrace{} }
+    ledger := mode == "ledger"
     pulse := mode == "pulse"
     balance := mode == "balance" || mode == "catchup"
     credit := mode == "credit" || mode == "carry"
-    if mode == "adaptive" || mode == "flight" || mode == "rapid" || credit || balance || pulse {
-        bs.trial = &deliveryControl{rate: bs.bps, flightOnly: mode == "flight", rapid: mode == "rapid" || credit || balance || pulse, pulse: pulse,
+    if mode == "adaptive" || mode == "flight" || mode == "rapid" || credit || balance || pulse || ledger {
+        bs.trial = &deliveryControl{rate: bs.bps, flightOnly: mode == "flight", rapid: mode == "rapid" || credit || balance || pulse || ledger, pulse: pulse,
+            ledger: ledger && !disableLossCompensation,
             balance: balance, catchup: mode == "catchup",
             compensate: credit && !disableLossCompensation, carry: mode == "carry"}
     }
     bs.pacer = """).replace("return congestion.ByteCount(float64(bs.bps)", """
-        if bs.trial != nil && !bs.trial.flightOnly { return bs.trial.rate }
+        if bs.trial != nil && !bs.trial.flightOnly { return bs.trial.target(bs.bps) }
         return congestion.ByteCount(float64(bs.bps)""").replace("if cwnd < b.maxDatagramSize", """
     if b.trial != nil && b.rttStats.MinRTT() > 0 {
-        cwnd = congestion.ByteCount(float64(b.trial.rate) * b.rttStats.MinRTT().Seconds() * 1.25)
+        cwnd = congestion.ByteCount(float64(b.trial.target(b.bps)) * b.rttStats.MinRTT().Seconds() * 1.25)
     }
     if cwnd < b.maxDatagramSize""").replace("b.pacer.SentPacket(sentTime, bytes)", """
     if b.trial != nil && b.trial.compensate {
         b.trial.expire(time.Duration(sentTime), b.bps)
     }
+    if b.trace != nil { b.trace.record(b, time.Duration(sentTime), bytes) }
     b.pacer.SentPacket(sentTime, bytes)
+    if b.trial != nil && b.trial.ledger {
+        b.trial.charge(time.Duration(sentTime), bytes, b.bps)
+    }
     """).replace("b.updateAckRate(currentTimestamp)", """
     b.updateAckRate(currentTimestamp)
     if b.trial != nil && b.rttStats != nil {
