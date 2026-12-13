@@ -82,11 +82,16 @@ func ClientHandshake(request *protocol.RequestHeader, reader io.Reader, writer i
     return text + reserve
 
 
-def build(source, destination, *, race=False, window=False, ttl=1, meter=False, demand=False, predict=False, cohort=False):
+def build(source, destination, *, race=False, window=False, ttl=1, meter=False, demand=False, predict=False, cohort=False, pacing=False):
     source = source.resolve(strict=True)
     with tempfile.TemporaryDirectory() as folder:
         temp = Path(folder)
         files = {}
+        packages = ["./proxy/socks"]
+        if pacing:
+            from build_pacing import PACKAGE, overlay_files
+            files.update(overlay_files(source, temp, race=race))
+            packages.append("./"+PACKAGE)
         for name in HASHES:
             original = source / "proxy/socks" / name
             replacement = temp / name
@@ -115,7 +120,7 @@ def build(source, destination, *, race=False, window=False, ttl=1, meter=False, 
         overlay.write_text(json.dumps({"Replace": files}))
         if race:
             subprocess.run(["go", "test", "-race", "-mod=readonly", "-count=1",
-                            "-overlay", str(overlay), "./proxy/socks"], cwd=source, check=True)
+                            "-overlay", str(overlay), *packages], cwd=source, check=True)
             return
         binary = temp / "trial"
         subprocess.run(["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
@@ -136,8 +141,9 @@ if __name__ == "__main__":
     parser.add_argument("--demand", action="store_true", help="include the sparse traffic trial")
     parser.add_argument("--cohort", action="store_true", help="group near-simultaneous arrivals in the exit fixture")
     parser.add_argument("--meter", action="store_true", help="enable optional shared counter instrumentation")
+    parser.add_argument("--pacing", action="store_true", help="include the isolated Hysteria2 sender overlay")
     parser.add_argument("--race", action="store_true")
     args = parser.parse_args()
     if args.race == bool(args.destination):
         parser.error("choose either --race or a destination")
-    build(args.source, args.destination, race=args.race, window=args.window, ttl=args.ttl, meter=args.meter, demand=args.demand, predict=args.predict, cohort=args.cohort)
+    build(args.source, args.destination, race=args.race, window=args.window, ttl=args.ttl, meter=args.meter, demand=args.demand, predict=args.predict, cohort=args.cohort, pacing=args.pacing)

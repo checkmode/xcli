@@ -1657,3 +1657,20 @@ of two seconds and that next command. A null time means fewer than
 completion timestamps in order. The first chunk per stream can include
 bytes delivered before the change. The metric counts progress visible
 to the application and cannot tell when individual packets were sent.
+
+### Combined lab build for exit preparation and sender feedback
+
+The optional pacing flag on the reserve builder maps the pinned SOCKS
+and Hysteria2 replacements into a single Go overlay. It does not set
+a policy or change any normal runner profile. This allows later
+factorial experiments to keep the same executable across treatments.
+The package tests exercise the components separately.
+
+```sh
+set -e
+GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH) CGO_ENABLED=1 python3 build_reserve.py "$XRAY_SOURCE" --race --pacing --meter --cohort
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 python3 build_reserve.py "$XRAY_SOURCE" "$OUT/paired" --pacing --meter --cohort
+```
+
+Keep the fixture-only executable outside service directories. The
+Pulse results use the standalone pacing build, without this option.

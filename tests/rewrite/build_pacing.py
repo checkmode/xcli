@@ -44,15 +44,22 @@ def render(raw):
     return text + Path(__file__).with_name("pacing.go.inc").read_text()
 
 
+def overlay_files(source, root, *, race):
+    package = source / PACKAGE
+    path = root / "brutal.go"
+    path.write_text(render((package / path.name).read_bytes()))
+    subprocess.run(["gofmt", "-w", path], check=True)
+    files = {str(package / path.name): str(path)}
+    if race:
+        files[str(package / "pacing_test.go")] = str(Path(__file__).resolve().with_name("pacing_test.go.inc"))
+    return files
+
+
 def build(source, output):
     source = source.resolve(strict=True)
-    package = source / PACKAGE
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
-        path = root / "brutal.go"
-        path.write_text(render((package / path.name).read_bytes()))
-        subprocess.run(["gofmt", "-w", path], check=True)
-        files = {str(package / path.name): str(path)}
+        files = overlay_files(source, root, race=not output)
         overlay = root / "overlay.json"
         if not output:
             files[str(package / "pacing_test.go")] = str(Path(__file__).resolve().with_name("pacing_test.go.inc"))
