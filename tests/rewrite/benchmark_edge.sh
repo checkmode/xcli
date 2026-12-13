@@ -48,7 +48,7 @@ run_case() {
         streams=$1 layer=$2 mux=$3 loss=$4 soak=$5
         systemd-run --expand-environment=no --quiet --wait --collect --pipe \
             --setenv="XRAY=${XRAY:-/usr/local/lib/xcli/xray}" \
-            --setenv="BENCH_PROBE_EVENTS=${probe_events:-0}" --setenv="BENCH_UPLOAD_MIB=${upload_mib:-0}" \
+            --setenv="BENCH_ALL_CUT=${all_cut:-0}" --setenv="BENCH_PROBE_EVENTS=${probe_events:-0}" --setenv="BENCH_UPLOAD_MIB=${upload_mib:-0}" \
             --setenv="BENCH_PROBE_US=${probe_us:-62500}" --setenv="BENCH_PATH_PAIR=${path_pair:-0}" --setenv="BENCH_FACTOR=${factor:-0}" --setenv="BENCH_STAGGER=${stagger:-0}" --setenv="BENCH_SPLIT_EXIT=${split_exit:-0}" --setenv="BENCH_LIGHT_PEER=${light_peer:-0}" --setenv="BENCH_SHARE=${share:-0}" --setenv="BENCH_RESTORE=${restore:-100}" --setenv="BENCH_WINDOWS=${windows:-1}" --setenv="BENCH_WAVE=${wave:-0}" \
             --setenv="BENCH_COMPENSATION=${compensation:-1}" --setenv="BENCH_CONTROL=${control:-off}" --setenv="BENCH_STEP=${step:-0}" \
             --setenv="BENCH_FLOW_CAP=${flow_cap:-0}" --setenv="BENCH_BRUTAL_MBPS=${flow_rate:-60}" \
@@ -234,6 +234,17 @@ case "${1:-baseline}" in
         for arm in $arms; do
             control=${arm%-*} reserve=${arm#*-} group=off meter=stock
             if [ "$reserve" = warm ]; then group=recovery meter=mapped; fi
+            run_case 1 hysteria 0 "$loss" 0
+        done ;;
+    dial-hy2-guard-cut|dial-hy2-guard-clean|dial-hy2-guard-down)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        flow=3 flow_cap=100 exit_edge=1 exit_delay=20 loss=0% step=1 wave=1 share=1
+        plain_path=1 rollover=4 split_exit=1 control=bounded light_peer=1 meter=mapped reserve=cut
+        case "$1" in
+            *-clean) reserve=warm ;;
+            *-down) all_cut=1 ;;
+        esac
+        for group in recovery guard guard recovery recovery guard; do
             run_case 1 hysteria 0 "$loss" 0
         done ;;
     dial-hy2-split-step|dial-hy2-split-weak|dial-hy2-split-steady|dial-hy2-split-cut|dial-hy2-split-bulk)

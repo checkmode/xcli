@@ -241,3 +241,23 @@ func TestSparseAndSimultaneousArrivals(t *testing.T) {
 		}
 	}
 }
+
+func TestSpareBudget(t *testing.T) {
+	var b spareBudget
+	start := time.Unix(1, 0)
+	for i := 0; i < 50; i++ {
+		hit := i != 1 && i != 4
+		got := b.allow(start.Add(time.Duration(i)*125*time.Millisecond), i == 1, hit)
+		if got != (hit && i > 1 && i < 17) {
+			t.Fatalf("unexpected admission at %d", i)
+		}
+	}
+	for i := 50; i < 100; i++ {
+		if b.allow(start.Add(time.Duration(i)*125*time.Millisecond), true, false) {
+			t.Fatal("retry on failure")
+		}
+	}
+	if b.allow(start.Add(13*time.Second), false, true) {
+		t.Fatal("idle demand retained")
+	}
+}

@@ -8,6 +8,7 @@ from check_flow import resources, check, latency, trial, LONG_VOLUME
 from check_wave import SECOND, opens, recovery
 
 SLOPE = ("slope", "slope-step", "slope-weak")
+GUARD = ("guard-cut", "guard-clean", "guard-down")
 SPLIT = ("split-step", "split-weak", "split-steady", "split-cut", "split-bulk")
 LIGHT = ("light", "light-step", "light-weak")
 SLOPE_ORDER = ("bounded", "slope", "slope", "bounded", "bounded", "slope")
@@ -156,10 +157,14 @@ def split_trial(data, profile, digest, arm):
           and [a-u for a, u in zip(listeners, unused)] == expected, "wrong fixed exit counts")
     out = data["outbound"]
     stats = out["stats"]
+    guarded = profile in GUARD
+    policy = ("warm" if profile == "guard-clean" else "cut") if guarded else arm
+    group = arm if guarded else ("recovery" if arm != "stock" else None)
+    check(out.get("all_cut", False) is (profile == "guard-down"), "wrong fault injection")
     check(out["digest"] == digest and out["layer"] == "hysteria" and out["direct"] is False
           and out["brutal_mbps"] == 60 and out["exit_rtt_ms"] == 40 and out["soak"] == 0
-          and out["reserve"] == arm and out["meter"] == ("stock" if arm == "stock" else "mapped")
-          and out.get("group") == (None if arm == "stock" else "recovery"), "wrong preparation mode")
+          and out["reserve"] == policy and out["meter"] == ("stock" if arm == "stock" else "mapped")
+          and out.get("group") == group, "wrong preparation mode")
     if arm == "stock":
         check(stats == {} and sum(unused) == 0, "unexpected preparation")
     else:
@@ -170,8 +175,12 @@ def split_trial(data, profile, digest, arm):
               and stats["stale"] == sum(unused), "unaccounted preparation")
         # Each of the eight independent slots cuts every tenth prepared socket.
         cut = stats["cut"]
-        check(0 < cut <= stats["stale"] and 0 <= stats["prepared"]-10*cut <= 72
-              if arm == "cut" else cut == 0, "wrong fault count")
+        if profile == "guard-down":
+            check(0 < cut == stats["stale"] == stats["prepared"] <= 32 and stats["hit"] == 0,
+                  "unbounded or missing shutdown")
+        else:
+            check(0 < cut <= stats["stale"] and 0 <= stats["prepared"]-10*cut <= 72
+                  if policy == "cut" else cut == 0, "wrong fault count")
     samples = {f"peer{i}": [round((b-a)/1e6, 3) for a, b in r["fresh"]]
                for i, r in enumerate(data["peers"])}
     if bulk:
@@ -190,6 +199,8 @@ def split_trial(data, profile, digest, arm):
 
 def split_comparison(rows, profile, digest):
     a, b = ("warm", "cut") if profile == "split-cut" else ("stock", "warm")
+    if profile in GUARD:
+        a, b = "recovery", "guard"
     runs = [split_trial(row, profile, digest, arm) for row, arm in zip(rows, (a, b, b, a, a, b))]
     arms, gains = [], []
     for arm in (a, b):
@@ -216,9 +227,9 @@ def split_comparison(rows, profile, digest):
 
 
 def compare(rows, profile, digest):
-    check(profile in PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT+SPLIT and len(rows) == 6, "expected a complete series")
+    check(profile in PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT+SPLIT+GUARD and len(rows) == 6, "expected a complete series")
     check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad digest")
-    if profile in SPLIT:
+    if profile in SPLIT+GUARD:
         return split_comparison(rows, profile, digest)
     check(all(not {"listeners", "unused", "outbound"}.intersection(row) for row in rows),
           "unexpected split exits")
@@ -292,7 +303,7 @@ def before_drop(rows):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT+SPLIT)
+    parser.add_argument("profile", choices=PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT+SPLIT+GUARD)
     parser.add_argument("path", type=Path)
     parser.add_argument("digest")
     args = parser.parse_args()

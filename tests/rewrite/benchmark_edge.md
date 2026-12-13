@@ -2172,3 +2172,39 @@ In the report peer0 and peer1 refer to fresh opens during download.
 The interactive user also opens requests during the upload phase.
 Read upload_active and upload_idle separately. Aggregate rates in
 split-bulk use both transfers and the last completion per direction.
+
+## Second spare after intermittent idle shutdown
+
+Use the independent fixed exits setup above, with stepped capacity,
+one interactive user and one bulk user. Keep method preparation
+enabled throughout. Compare recovery and guard in AB, BA, AB
+order using the same core and client.
+
+```sh
+set -eu
+OUT=$(mktemp -d)
+GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH) CGO_ENABLED=1 \
+    python3 build_reserve.py "$XRAY_SOURCE" --race --pacing --meter --cohort --split-exit
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+    python3 build_reserve.py "$XRAY_SOURCE" "$OUT/trial" --pacing --meter --cohort --split-exit
+sha=$(shasum -a 256 "$OUT/trial" | cut -d ' ' -f1)
+for mode in guard-clean guard-cut guard-down; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-$mode" --trial-server "$OUT/trial" > "$OUT/$mode.jsonl"
+    python3 check_share.py "$mode" "$OUT/$mode.jsonl" "$sha" > "$OUT/$mode.json"
+done
+```
+
+Clean has no forced close. Cut closes every tenth fresh preparation
+in each slot. Down closes all preparations, while the ordinary
+on-demand path stays healthy. Inspect the recorded exposure counts
+because opening a second slot can change both cut timing and count.
+The checker requires zero hits and at most 32 preparations in each
+40 s down run. This is a workload-specific regression threshold.
+
+On finding a closed idle socket, guard remembers the event for
+two seconds. A busy route can replace one consumed socket with
+two if no other slot is active, the previous request was less than
+500 ms ago and the recovery policy admits the fills. An idle gap
+clears this permission. Neither failure nor timer expiry triggers
+an autonomous dial. The additional slot requires a successful
+checkout. No authenticated connection is retained.

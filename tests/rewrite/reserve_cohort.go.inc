@@ -100,7 +100,24 @@ func (b *recoveryBudget) admit(now time.Time, hit, closed bool) int {
     return b.limit
 }
 
+// A dead idle socket followed by a successful checkout is evidence
+// of intermittent loss. Allow one additional spare on a busy route.
+// No timer dials, no refill on a miss and no cross-route state.
+type spareBudget struct {
+    until time.Time
+    last time.Time
+}
+
+func (b *spareBudget) allow(now time.Time, closed, hit bool) bool {
+    busy := !b.last.IsZero() && now.Sub(b.last) < 500*time.Millisecond
+    b.last = now
+    if !busy { b.until = time.Time{} }
+    if closed { b.until = now.Add(2*time.Second) }
+    return busy && hit && now.Before(b.until)
+}
+
 type groupReserve struct {
+    guard spareBudget
     mu sync.Mutex
     slots [4]singleReserve
     budget groupBudget
@@ -166,8 +183,19 @@ func (g *groupReserve) take(dialer internet.Dialer, dest net.Destination, mode s
         limit = g.second.admit(&g.recovery, time.Now(), conn != nil, closed)
     } else if groupMode == "cadence" {
         limit = g.cadence.admit(&g.recovery, time.Now(), g.lastSetup, conn != nil, closed)
-    } else if groupMode == "recovery" || groupMode == "join" {
+    } else if groupMode == "recovery" || groupMode == "join" || groupMode == "guard" {
         limit = g.recovery.admit(time.Now(), conn != nil, closed)
+    }
+    if groupMode == "guard" && g.guard.allow(time.Now(), closed, conn != nil) && active == 0 && limit >= 2 {
+        for i := range g.slots {
+            extra := &g.slots[i]
+            if extra != free && !extra.filling && extra.spare == nil {
+                extra.filling = true
+                active++
+                go extra.fill(dialer, dest, mode)
+                break
+            }
+        }
     }
     if conn == nil { markReserve('M') } else { markReserve('H') }
     if free != nil && active < limit {

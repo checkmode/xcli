@@ -166,7 +166,7 @@ DEMAND = os.getenv("BENCH_DEMAND", "off")
 PATTERN = int(os.getenv("BENCH_PATTERN", "0"))
 GROUP = os.getenv("BENCH_GROUP", "off")
 if GROUP != "off" and (
-    GROUP not in ("single", "eager", "adaptive", "observed", "recovery", "rebound", "join", "cadence") or DEMAND != "off" or METER != "mapped"
+    GROUP not in ("single", "eager", "adaptive", "observed", "recovery", "rebound", "join", "cadence", "guard") or DEMAND != "off" or METER != "mapped"
     or PATTERN not in (0, 17, 43, 77) or (SOAK and (PATTERN or GROUP == "eager"))
 ):
     raise ValueError("requires the grouped arrival fixture")
@@ -181,7 +181,7 @@ if METER != "off" and (
     or (METER == "stock") != (os.getenv("BENCH_RESERVE") == "stock")
 ):
     raise ValueError("requires Hysteria2 meter comparison")
-GROUP_CUT = GROUP in ("single", "adaptive", "observed", "recovery") and not PATTERN and not SOAK and os.getenv("BENCH_RESERVE") == "cut"
+GROUP_CUT = GROUP in ("single", "adaptive", "observed", "recovery", "guard") and not PATTERN and not SOAK and os.getenv("BENCH_RESERVE") == "cut"
 HTTP_CONTROL = HTTP_EXIT and LAYER == "hysteria" and os.getenv("BENCH_PATH_PAIR") == "3"
 if PLAIN_PATH and (
     not TRIAL_SERVER or not PROFILE or ROLLOVER != 4 or MUX or EARLY or BURST or MIXED
@@ -213,10 +213,14 @@ WAVE = os.getenv("BENCH_WAVE") == "1"
 WINDOWS = int(os.getenv("BENCH_WINDOWS", "1"))
 SHARE = os.getenv("BENCH_SHARE") == "1"
 SPLIT_EXIT = os.getenv("BENCH_SPLIT_EXIT") == "1"
+ALL_CUT = os.getenv("BENCH_ALL_CUT") == "1"
+if (GROUP == "guard" or ALL_CUT) and not (SPLIT_EXIT and (not ALL_CUT or RESERVE == "cut")):
+    raise ValueError("guard requires split exits")
 if SPLIT_EXIT and not (SHARE and PLAIN_PATH and CONTROL == "bounded" and not PATTERN
                        and os.getenv("BENCH_COMPENSATION") == "1" and os.getenv("BENCH_RESTORE") == "100"
                        and (RESERVE, GROUP, METER) in (("stock", "off", "stock"),
-                           ("warm", "recovery", "mapped"), ("cut", "recovery", "mapped"))):
+                           ("warm", "recovery", "mapped"), ("cut", "recovery", "mapped"),
+                           ("warm", "guard", "mapped"), ("cut", "guard", "mapped"))):
     raise ValueError("invalid split exit trial")
 FACTOR = int(os.getenv("BENCH_FACTOR", "0"))
 PROBE_US = int(os.getenv("BENCH_PROBE_US", "62500"))
@@ -792,6 +796,8 @@ def reserve_metrics(bridge, start_cpu):
             extra.update(meter=METER)
         if GROUP != "off":
             extra.update(group=GROUP)
+        if ALL_CUT:
+            extra.update(all_cut=True)
         mapped = Path("reserve.counts")
         keys = ("hit", "miss", "stale", "prepared", "failed", "cut")
         if PATH_PAIR:
@@ -2530,7 +2536,7 @@ def run():
             if (Path("/proc/self/ns/net").readlink().as_posix() == os.environ["BENCH_PARENT_NET"]
                     or digest.hexdigest() != os.environ["BENCH_NATIVE_DIGEST"]):
                 raise RuntimeError("requires a private namespace and verified trial server")
-            server_env = dict(env, XCLI_PACING_TRACE="1" if FACTOR == 6 else "0", XCLI_PACING_FIXTURE=CONTROL, XCLI_RESERVE_FIXTURE=RESERVE, XCLI_RESERVE_METER=METER,
+            server_env = dict(env, XCLI_CUT_ALL="1" if ALL_CUT else "0", XCLI_PACING_TRACE="1" if FACTOR == 6 else "0", XCLI_PACING_FIXTURE=CONTROL, XCLI_RESERVE_FIXTURE=RESERVE, XCLI_RESERVE_METER=METER,
                               XCLI_RESERVE_DEMAND=DEMAND, XCLI_RESERVE_GROUP=GROUP)
         if UPLOAD_MIB:
             server_env.update(XCLI_UPLOAD_TRACE="1")

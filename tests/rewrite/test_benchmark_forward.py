@@ -298,6 +298,7 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-catchup", "dial-hy2-catchup-step", "dial-hy2-catchup-weak", "dial-hy2-catchup-late",
                 "dial-hy2-balance", "dial-hy2-balance-step", "dial-hy2-balance-weak",
                 "dial-hy2-balance-fixed", "dial-hy2-balance-late",
+                *(f"dial-hy2-guard-{suffix}" for suffix in ("clean", "down", "cut")),
                 *(f"dial-hy2-split-{suffix}" for suffix in ("steady", "step", "weak", "cut", "bulk")),
                 *(f"dial-hy2-{kind}{suffix}" for kind in ("slope", "light") for suffix in ("", "-weak", "-step")),
                 "dial-hy2-share", "dial-hy2-share-step", "dial-hy2-share-weak", "dial-hy2-share-fixed",
@@ -408,6 +409,14 @@ class EdgeModes(unittest.TestCase):
                                              ("recovery", "mapped") if r["RESERVE"] == "warm" else ("off", "stock"))
                         continue
                     self.assertTrue(all(r["FACTOR"] == "0" for r in rows))
+                    if mode.startswith("dial-hy2-guard-"):
+                        self.assertEqual([r["GROUP"] for r in rows], "recovery guard guard recovery recovery guard".split())
+                        for r in rows:
+                            self.assertEqual(r["ALL_CUT"], str(int(mode.endswith("-down"))))
+                            self.assertEqual(r["RESERVE"], "warm" if mode.endswith("-clean") else "cut")
+                            self.assertEqual((r["SPLIT_EXIT"], r["SHARE"], r["CONTROL"]), ("1", "1", "bounded"))
+                            self.assertEqual((r["STEP"], r["LIGHT_PEER"], r["METER"]), ("1", "1", "mapped"))
+                        continue
                     if mode.startswith("dial-hy2-split-"):
                         a, b = ("warm", "cut") if mode.endswith("-cut") else ("stock", "warm")
                         self.assertEqual([r["RESERVE"] for r in rows], [a, b, b, a, a, b])

@@ -76,7 +76,7 @@ func (r *singleReserve) fill(dialer internet.Dialer, dest net.Destination, mode 
     }
     r.prepared++
     markReserve('P')
-    if mode == "cut" && r.prepared%10 == 0 { idleSocket(conn, true) }
+    if mode == "cut" && (r.prepared%10 == 0 || os.Getenv("XCLI_CUT_ALL") == "1") { idleSocket(conn, true) }
     r.spare = conn
     r.expires = time.Now().Add(time.Second)
     r.timer = time.AfterFunc(time.Second, func() {

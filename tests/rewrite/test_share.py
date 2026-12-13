@@ -137,6 +137,36 @@ class Shared(unittest.TestCase):
             stream[:] = [0, 1]+[i*17_500_000 for i in range(1,257)]+[4_500_000_000]
         return rows
 
+    def test_guard_fault_budget(self):
+        for mode in ("guard-down", "guard-cut", "guard-clean"):
+            rows = self.light_rows(["bounded"]*6)
+            for row, group in zip(rows, "recovery guard guard recovery recovery guard".split()):
+                row["changes"] = sample("rapid")["changes"]
+                down = mode == "guard-down"
+                unused = [6, 12] if down else [8, 12]
+                row.update(unused=unused, listeners=[75+unused[0], 145+unused[1]])
+                stats = dict(hit=0 if down else 200, miss=220 if down else 20,
+                             prepared=18 if down else 220, stale=sum(unused), failed=0,
+                             cut=18 if down else 20 if mode == "guard-cut" else 0)
+                row["outbound"] = dict(digest="a"*64, layer="hysteria", direct=False, soak=0,
+                    brutal_mbps=60, exit_rtt_ms=40, group=group, all_cut=down,
+                    reserve="warm" if mode == "guard-clean" else "cut", stats=stats, meter="mapped")
+            result = compare(rows, mode, "a"*64)
+            self.assertEqual([a["arm"] for a in result["arms"]], ["recovery", "guard"])
+            rows[1]["outbound"]["group"] = "recovery"
+            with self.assertRaises(ValueError):
+                compare(rows, mode, "a"*64)
+            rows[1]["outbound"]["group"] = "guard"
+            if down:
+                rows[1]["unused"][0] += 15
+                rows[1]["listeners"][0] += 15
+                rows[1]["outbound"]["stats"].update(prepared=33, stale=33, cut=33)
+                with self.assertRaises(ValueError):
+                    compare(rows, mode, "a"*64)
+            else:
+                with self.assertRaises(ValueError):
+                    compare(rows, "guard-down", "a"*64)
+
     def test_split_accounting(self):
         for mode in ("split-step", "split-cut", "split-bulk", "split-weak", "split-steady"):
             bulk = mode == "split-bulk"
