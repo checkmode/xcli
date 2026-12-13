@@ -42,8 +42,8 @@ def attach(windows, phases, trace):
             w["lead"].append(round(sent - hello, 3))
 
 
-def check(text, rep):
-    result = read(text, rep, False, attach, policies=POLICIES, verify=verify)
+def check(text, rep, *, client="cubic", verifier=verify):
+    result = read(text, rep, False, attach, policies=POLICIES, verify=verifier, client=client)
     for p, arm in result.items():
         early = sum(t > 0 for w in arm["windows"] for t in w["lead"])
         require(early <= arm["counts"]["H"], "unexpected early greeting")

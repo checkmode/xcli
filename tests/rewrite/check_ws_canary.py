@@ -40,12 +40,12 @@ def render(driver, public_port, account, uid, scope):
     return reply["yaml"], proxy
 
 
-async def connect(proc, p):
+async def connect(proc, p, host=HOST):
     for _ in range(100):
         if proc.poll() is not None:
             raise RuntimeError("local process exited")
         try:
-            return await asyncio.open_connection(HOST, p)
+            return await asyncio.open_connection(host, p)
         except ConnectionRefusedError:
             await asyncio.sleep(0.05)
     raise RuntimeError("listener unavailable")

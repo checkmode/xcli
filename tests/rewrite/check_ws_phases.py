@@ -30,8 +30,8 @@ def diagnostic_order(rep):
     return ("clean-on", "loss-on") if rep % 2 == 0 else ("loss-on", "clean-on")
 
 
-def verify_cc(record, name):
-    require(record == {"server_cc": name, "client_cc": "cubic"}, "connection algorithms")
+def verify_cc(record, name, client="cubic"):
+    require(record == {"server_cc": name, "client_cc": client}, "connection algorithms")
 
 
 def read(text, rep, diagnostic=False, listener=None):

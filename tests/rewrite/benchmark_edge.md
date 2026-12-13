@@ -4322,3 +4322,46 @@ A simultaneous bulk transfer can take the only spare. Keep the first
 two short requests in each window separate from later requests. Never
 feed these logs to the ordinary trace parser, which assumes accept is
 after client send. Revert by using the stock lab binary and experiment=fixed.
+
+### Fixed WS upload phases and client congestion control
+
+Use the [single-use exit setup](#one-shot-exit-preparation-with-ws-early-data)
+with the burst build in all eight fresh offline ARM64 guests. Include
+the full Debian iproute2 6.1.0-3 arm64 /bin/ip as /ipfull alongside the
+existing libraries. Use experiment=reserve, rep=0 to 3 and set sender=cubic
+in four guests and sender=bbr in another four before sourcing
+bench_ws_duplex_guest.sh from the disposable init. Capture serial logs
+with the indicated prefixes. Do not apply the route outside the VM.
+
+```sh
+python3.13 -B -m unittest discover -p 'test_ws_*.py'
+python3.13 -B check_ws_upload.py cubic upcubic[0123].log --compare-bbr upbbr[0123].log
+python3.13 -B check_ws_upload.py bbr upbbr[0123].log
+```
+
+The guest pins congestion control on a host route for 127.0.0.3 only,
+with source 127.0.0.1. The selected temporary proxy and Nginx TLS listener
+use .3, retaining certificate pinning. Both simulations use this route.
+The Nginx listener stays on BBR. The Xray and authenticated SOCKS exit
+continue on .1 with no change to the default congestion control.
+The existing ss check observes both sides of the established heartbeat
+in every arm. It does not sample every one of the bulk sockets.
+
+Use one extra byte after the synthetic upload marker to identify its
+window. The fixture rejects any corrupted block. Retain all 64 block
+completion times per upload. Join on the window number, including late
+transfers, and require the final confirmation timestamp to equal the
+existing elapsed time. All measurements use guest monotonic time.
+
+For each transfer subtract dispatch lag, then split elapsed time at
+marker receipt, completion of the first 64 KiB and completion of the
+last block. This captures the full access and exit setup together with
+the marker, time to the first block, time for the remaining 63 blocks
+and final acknowledgement. Sender drain is concurrent and must not be
+added. The longest gap uses adjacent block timestamps after block one.
+Rate divides aggregate payload bits by aggregate active seconds. Only
+arithmetic means of these four phases can be added to recover the mean
+total. Keep both single-direction and simultaneous transfers.
+
+Without sender the original experiment, upload format and .1 endpoint
+remain available. Powering off the diskless VM removes the route.

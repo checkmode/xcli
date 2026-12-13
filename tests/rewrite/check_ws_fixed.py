@@ -29,7 +29,7 @@ def verify_exit(row, policy, support, *, unused=0):
     require(end["bytes"] - start["bytes"] >= 64 * 2**20, "insufficient exit traffic")
 
 
-def read(text, rep, support, trace_check=None, *, policies=POLICIES, verify=verify_exit):
+def read(text, rep, support, trace_check=None, *, policies=POLICIES, verify=verify_exit, client="cubic"):
     lines = text.splitlines()
     require(lines.count("mtu 1500") == lines.count("FINISHED") == 1
             and "Traceback" not in text and "exception was never retrieved" not in text, "guest failure")
@@ -40,7 +40,7 @@ def read(text, rep, support, trace_check=None, *, policies=POLICIES, verify=veri
         group = rows[152*index:152*(index+1)]
         exit_row = group.pop()
         evidence = verify(exit_row, policy, support)
-        verify_cc(group.pop(2), "bbr")
+        verify_cc(group.pop(2), "bbr", client)
         ext = group.pop(-2)["recovery"]
         require(len(ext) == 16 and ext["TCPDelivered"] > 0 and
                 all(type(n) is int and n >= 0 for n in ext.values()), "invalid TCP counters")

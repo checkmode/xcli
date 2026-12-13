@@ -18,6 +18,7 @@ import uuid
 from check_ws_canary import HOST, PATH, connect, pipe, render
 
 PUBLIC = 18443
+UPLOAD_HOST = "127.0.0.3"
 UPSTREAM = 18081
 COUNT = 32
 UID = "a" * 32
@@ -36,7 +37,7 @@ def prepare(driver, root):
         (root / (name + ".yaml")).write_text(yaml)
 
 
-def local_copy(yaml, fingerprint):
+def local_copy(yaml, fingerprint, host=HOST):
     lines = yaml.splitlines()
     selected = []
     for i, line in enumerate(lines):
@@ -45,6 +46,7 @@ def local_copy(yaml, fingerprint):
         item = json.loads(line[4:])
         if item.get("ws-opts", {}).get("path") == PATH:
             item["fingerprint"] = fingerprint
+            item["server"] = host
             selected.append(item)
         elif item.get("type") == "fallback":
             item = dict(name=item["name"], type="select", proxies=item["proxies"])
@@ -70,7 +72,7 @@ def process(*command, **kwargs):
                 proc.kill()
 
 
-def edge_config(root, bounded=False):
+def edge_config(root, bounded=False, host=HOST):
     limits = {False: "", True: " sndbuf=384k rcvbuf=384k",
               "send": " sndbuf=640k", "receive": " rcvbuf=768k",
               "wide": " sndbuf=640k rcvbuf=768k"}[bounded]
@@ -85,7 +87,7 @@ http {{
     log_format flags '$status $sent $received';
     access_log {root}/flags flags;
     server {{
-        listen {HOST}:{PUBLIC} ssl{limits};
+        listen {host}:{PUBLIC} ssl{limits};
         ssl_certificate {root}/cert;
         ssl_certificate_key {root}/key;
         location = {PATH} {{
@@ -192,8 +194,9 @@ async def trial(lab, root, name, enabled, cold=None, batch=None):
     if cold is None:
         subprocess.run([lab / "mihomo", "-d", home, "-t"], check=True, stdout=subprocess.DEVNULL, timeout=12)
     fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert((root / "cert").read_text())).hexdigest()
-    text, account = local_copy(config.read_text(), fingerprint)
     fixed = getattr(batch, "fixed_exit", None)
+    host = UPLOAD_HOST if getattr(fixed, "sender", None) else HOST
+    text, account = local_copy(config.read_text(), fingerprint, host)
     reserve = getattr(fixed, "reserve", None)
     if reserve is not None:
         text = text.replace("IP-CIDR,127.0.0.1/32,", "IP-CIDR,192.0.2.1/32,", 1)
@@ -293,7 +296,7 @@ async def steady(client, request, response):
 
 
 @contextmanager
-def nginx(root, conf, cc):
+def nginx(root, conf, cc, host=HOST):
     command = ("nginx", "-p", root, "-c", conf)
     if cc is None:
         with process(*command) as proc:
@@ -304,7 +307,7 @@ def nginx(root, conf, cc):
     with socket.socket() as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, cc.encode())
-        sock.bind((HOST, PUBLIC))
+        sock.bind((host, PUBLIC))
         sock.listen(511)
         fd = sock.fileno()
         with process(*command, pass_fds=(fd,), env=dict(os.environ, NGINX=f"{fd};")) as proc:
@@ -312,14 +315,14 @@ def nginx(root, conf, cc):
             yield proc
 
 
-async def replay(lab, root, rounds, probe, benchmark=None, bounded=False, cc=None):
+async def replay(lab, root, rounds, probe, benchmark=None, bounded=False, cc=None, host=HOST):
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                     "-subj", "/CN=panel.example.com", "-addext", "subjectAltName=DNS:panel.example.com",
                     "-keyout", root / "key", "-out", root / "cert"], check=True, stderr=subprocess.DEVNULL)
     conf = root / "nginx.conf"
-    conf.write_text(edge_config(root, bounded))
-    with nginx(root, conf, cc) as edge:
-        _, ready = await connect(edge, PUBLIC)
+    conf.write_text(edge_config(root, bounded, host))
+    with nginx(root, conf, cc, host) as edge:
+        _, ready = await connect(edge, PUBLIC, host)
         ready.close()
         if benchmark is not None:
             await benchmark(lab, root)

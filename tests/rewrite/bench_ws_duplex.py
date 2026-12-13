@@ -9,6 +9,7 @@ from time import monotonic as now
 
 from bench_ws_direction import Direction, emit, until
 from bench_ws_tail import counters
+from bench_ws_soak import BLOCKS, send
 from check_ws_nginx import PUBLIC, replay, trial
 
 
@@ -43,6 +44,17 @@ class Phases(Duplex):
         self.timings = {}
 
     async def respond(self, reader, writer, kind):
+        if kind == b"T" and getattr(self.fixed_exit, "sender", None):
+            seq = (await reader.readexactly(1))[0]
+            marks = [now()]
+            for block in BLOCKS:
+                if await reader.readexactly(len(block)) != block:
+                    raise ValueError("upload mismatch")
+                marks.append(now())
+            self.fixed_exit.upload_received(writer, seq, marks)
+            writer.write(b"K")
+            await writer.drain()
+            return
         if kind != b"S":
             return await super().respond(reader, writer, kind)
         payload = await reader.readexactly(8)
@@ -56,6 +68,23 @@ class Phases(Duplex):
         await writer.drain()
 
     async def exchange(self, due, seq, kind):
+        if kind == b"U" and getattr(self.fixed_exit, "sender", None):
+            await until(due)
+            start = now()
+            async with asyncio.timeout(15):
+                reader, writer = await self.open(b"T")
+                try:
+                    sent = now()
+                    writer.write(bytes([seq]))
+                    await send(writer)
+                    flushed = now()
+                    if await reader.readexactly(1) != b"K":
+                        raise ValueError("upload confirmation")
+                    end = now()
+                    self.fixed_exit.upload_finished(seq, due, sent, flushed, end)
+                    return [round(1000 * (x - due), 3) for x in (start, end)]
+                finally:
+                    writer.close()
         if kind != b"E":
             return await super().exchange(due, seq, kind)
         await until(due)
@@ -93,7 +122,7 @@ def observed_cc(direction):
 class Congestion(Phases):
     async def schedule(self, start, reader, writer):
         server, client = observed_cc("sport"), observed_cc("dport")
-        if server != self.cc or client != "cubic":
+        if server != self.cc or client != (getattr(self.fixed_exit, "sender", None) or "cubic"):
             raise RuntimeError("unexpected test connection algorithms")
         emit(server_cc=server, client_cc=client)
         return await super().schedule(now(), reader, writer)

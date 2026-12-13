@@ -9,11 +9,19 @@ recovery=
 bands=3
 if [ "${experiment:-}" = reserve ]; then
     fallback=--reserve
+    case "${sender:-}" in
+        "") ;;
+        cubic|bbr) fallback="--reserve --sender $sender" ;;
+        *) exit 2 ;;
+    esac
 fi
 if [ "${experiment:-}" = fixed ] || [ "${experiment:-}" = reserve ]; then
     for module in inet_diag tcp_diag tcp_bbr; do insmod "/$module.ko"; done
     echo 3 > /proc/sys/net/ipv4/tcp_fastopen
     bands=4
+    if [ "${experiment:-}" = reserve ] && [ -n "${sender:-}" ]; then
+        /ipfull route add local 127.0.0.3/32 dev lo table local src 127.0.0.1 congctl lock "$sender"
+    fi
 fi
 if [ "${experiment:-queues}" = cc ] || [ "${experiment:-queues}" = bbr ]; then
     for module in inet_diag tcp_diag tcp_bbr; do insmod "/$module.ko"; done

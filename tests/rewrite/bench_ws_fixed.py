@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 from time import monotonic as now
 
+from check_ws_nginx import HOST, UPLOAD_HOST
 from bench_ws_duplex import PUBLIC, emit, recovery_stats, replay, run
 
 
@@ -87,9 +88,19 @@ class FixedExit:
 
 
 class ReserveExit(FixedExit):
+    def upload_received(self, writer, seq, marks):
+        if seq in self.uploads:
+            raise ValueError("duplicate upload")
+        self.uploads[seq] = self.active.pop(writer) + marks
+
+    def upload_finished(self, seq, due, sent, flushed, end):
+        self.uploads[seq] = [round(1000 * (t - due), 3)
+                             for t in [sent, flushed, end, *self.uploads[seq]]]
+
     def __init__(self, enabled):
         super().__init__(False, False)
         self.reserve = enabled
+        self.uploads = {}
         self.expired = 0
 
     def options(self, home):
@@ -115,11 +126,14 @@ async def experiment(lab, root, args):
     fixed = FixedExit(args.policy.startswith("fast"), not args.fallback)
     if args.reserve:
         fixed = ReserveExit(args.policy.startswith("warm"))
+        fixed.sender = args.sender
     before = link()
     await run(lab, root, args.rep, args.policy, args.smoke, True, "bbr", fixed)
     if fixed.handles or fixed.polls or fixed.active or len(fixed.traces) != (20 if args.smoke else 160):
         raise ValueError("incomplete SOCKS trace")
     extra = dict(counts=fixed.counts(), expired=fixed.expired) if args.reserve else {}
+    if args.sender:
+        extra["uploads"] = fixed.uploads
     emit(**extra, trace=[fixed.traces[i] for i in range(len(fixed.traces))], tfo=fixed.enabled, support=fixed.support, auth=fixed.auth, syn=sum(fixed.syn),
          first=fixed.syn[0], accepted=len(fixed.syn), start=before, end=link())
 
@@ -129,13 +143,17 @@ if __name__ == "__main__":
     parser.add_argument("lab", type=Path)
     parser.add_argument("rep", type=int, choices=range(4))
     parser.add_argument("policy", choices=("base-off", "base-on", "fast-off", "fast-on", "warm-on", "warm-off"))
+    parser.add_argument("--sender", choices=("cubic", "bbr"))
     parser.add_argument("--reserve", action="store_true")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--fallback", action="store_true")
     args = parser.parse_args()
+    if args.sender and not args.reserve:
+        parser.error("sender requires reserve experiment")
     if (args.policy.startswith("warm") and not args.reserve) or (
             args.reserve and (args.fallback or args.policy.startswith("fast"))):
         parser.error("inconsistent reserve mode")
     with tempfile.TemporaryDirectory() as tmp:
         asyncio.run(replay(args.lab.resolve(), Path(tmp), 0, False,
-                           lambda lab, root: experiment(lab, root, args), cc="bbr"))
+                           lambda lab, root: experiment(lab, root, args), cc="bbr",
+                           host=UPLOAD_HOST if args.sender else HOST))
