@@ -20,7 +20,7 @@ def bad_pairs(rows):
     )
 
 
-def retry(rows, replacements, *more):
+def replace_timing_pairs(rows, replacements, keys):
     bad = bad_pairs(rows)
     require(len(replacements) == 2 * len(bad) and len(bad) > 0)
     result = rows.copy()
@@ -29,11 +29,18 @@ def retry(rows, replacements, *more):
         for offset in range(2):
             old = rows[start + offset]
             new = replacements[2 * index + offset]
-            require(all(old[k] == new[k] for k in ("role", "mode", "bulk", "fair", "identity", "wait")))
+            require(all(old[k] == new[k] for k in keys))
             require(old["marks"] != new["marks"])
             result[start + offset] = new
-    if more:
-        return retry(result, *more)
+    return result
+
+
+def retry(rows, replacements, *more):
+    result = rows
+    for group in (replacements, *more):
+        result = replace_timing_pairs(
+            result, group, ("role", "mode", "bulk", "fair", "identity", "wait")
+        )
     check(result)
     return result
 

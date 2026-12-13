@@ -3376,3 +3376,42 @@ digests, and applies all original thresholds again. Keep both files.
 For another timing rejection, repeat only the remaining failing pairs
 and append another --retry in chronological order. Each retry must replace
 all and only the remaining timing failures before the final validation.
+
+### Recovery with a remembered delivery rate
+
+Use the same offline Linux arm64 dual-listener setup as the interactive
+test. Only one user downloads. Both use Bounded. The access queue stays
+FIFO. Build from the same pinned module with a native race toolchain.
+The earlier baseline directory must exist. Use fresh variant directories.
+
+```sh
+set -eu
+for variant in recall confirm; do
+    python3 -B tests/rewrite/build_hy2_fair.py "$XRAY_SOURCE" "$OUT/$variant" --arch arm64 "--$variant"
+    cmp "$OUT/$variant/stock" "$OUT/baseline/stock"
+    python3 -B tests/rewrite/hy2_recovery_pair.py "$OUT/baseline/stock" "$OUT/baseline/candidate" \
+        "$OUT/$variant/candidate" > "$OUT/$variant.jsonl"
+    python3 -B tests/rewrite/check_hy2_recovery_pair.py "$OUT/$variant.jsonl"
+done
+```
+
+The early and late profiles drop from 40 to 16 Mbps at second 1 and
+restore 40 at second 2.5 or 4. Hold stays at 16 through the transfer.
+Steady stays at 40. Each mode uses three independent alternating pairs.
+The downloading user swaps ports across repeats. Each transfer delivers
+192 indexed chunks of 64 KiB. Both users schedule 40 checked echoes
+from 0 through 4.875 s. All enter the latency summary, including any
+after download completion. The first percentile triple corresponds
+to the downloading user, the second to the other user. Compare byte
+counts by elapsed time at restoration and in the next 250 ms. No
+trigger receives the link schedule or a topology hint.
+
+The additional window and controller race tests run before building.
+Only experiment binaries log probe counts, at most once per second
+per active controller during continuous traffic. Counts cover both
+connections, without identifiers. The existing 5 ms shaper and 50 ms
+dispatch thresholds still apply. Use --pair N on the runner to
+repeat both arms of each timing rejection. Pass additional JSONL
+files to the checker in retry order. Each must cover precisely all
+then-failing pairs in ascending order. Each profile order is checked
+against the same server and stock client hashes.

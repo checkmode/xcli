@@ -55,7 +55,8 @@ class Exit(socketserver.BaseRequestHandler):
 class Link:
     """One FIFO per direction, 20 ms each way, tail drop above 105 ms of queued service."""
 
-    def __init__(self, stack, ports, scheduler=None):
+    def __init__(self, stack, ports, scheduler=None, restore=4):
+        self.restore = restore
         self.scheduler = scheduler
         self.routes = {}
         self.origin = None
@@ -113,7 +114,7 @@ class Link:
                     dest = self.front[i], self.peer[i]
                     self.down[i] += 1
                 elapsed = t - self.origin if self.origin else 0
-                mbps = 16 if direction and 1 <= elapsed < 4 else 40
+                mbps = 16 if direction and 1 <= elapsed < self.restore else 40
                 cost = (len(data) + 28) * 8 / (mbps * 1e6)
                 if direction and self.scheduler:
                     for victim in self.scheduler.offer(t, i, cost, (*dest, data), self.queues[1]):
@@ -193,7 +194,7 @@ def resources(processes):
     return stats
 
 
-def trial(stock, candidate, mode, wait, *, bulk=None, scheduler=None):
+def trial(stock, candidate, mode, wait, *, bulk=None, scheduler=None, restore=4, trace=None):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         target = stack.enter_context(socketserver.ThreadingTCPServer((HOST, 0), Exit))
@@ -203,7 +204,7 @@ def trial(stock, candidate, mode, wait, *, bulk=None, scheduler=None):
         threading.Thread(target=target.serve_forever, daemon=True).start()
         stack.callback(target.shutdown)
         srv, clients, udp, tcp = profiles(root, target.server_address[1])
-        link = Link(stack, udp, scheduler)
+        link = Link(stack, udp, scheduler, restore)
         selected = [mode == "both" or mode == str(i) for i in range(2)]
         env = {
             "off": "",
@@ -252,6 +253,8 @@ def trial(stock, candidate, mode, wait, *, bulk=None, scheduler=None):
             ("bounded" if flag else "stock", str(p)) for flag, p in zip(selected, udp)
         ):
             raise RuntimeError("unexpected sender")
+        if trace is not None:
+            trace(log.read_text())
         link.close()
         missing = [
             [n for n in range(40) if bytes([i, n]) + bytes(14) not in target.replied] for i in range(2)

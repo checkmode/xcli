@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "rewrite/core"))
 import build
 
 
-def verify_window(src, tmp, spec, floor):
+def verify_window(src, tmp, spec, floor, expect_recall):
     test = tmp / "bounded_test.go"
     cases = """
 type queuedRTT struct {
@@ -69,11 +69,13 @@ func TestSharedWindow(t *testing.T) {
     )
     print(result.stdout)
     result.check_returncode()
+    if expect_recall and "--- PASS: TestRecall " not in result.stdout:
+        raise ValueError("missing recovery test")
     if "--- PASS: TestSharedWindow " not in result.stdout:
         raise ValueError("window test did not execute")
 
 
-def pair(source, out, arch, floor):
+def pair(source, out, arch, floor, recall=False, confirm=False):
     build.verify(source)
     env = dict(
         os.environ,
@@ -95,6 +97,10 @@ def pair(source, out, arch, floor):
         src = Path(shutil.copytree(source, tmp / "core", symlinks=True))
         build.verify(src)
         spec = build.overlay(src, tmp)
+        if recall or confirm:
+            import hy2_recall
+
+            hy2_recall.patch(tmp, confirm)
         if floor:
             path = tmp / "brutal.go"
             anchor = "if cwnd < b.maxDatagramSize"
@@ -112,7 +118,7 @@ def pair(source, out, arch, floor):
                 )
             )
             subprocess.run(["gofmt", "-w", path], check=True)
-        verify_window(src, tmp, spec, floor)
+        verify_window(src, tmp, spec, floor, recall or confirm)
         for name, flags in (("stock", []), ("candidate", ["-overlay", spec])):
             binary = out.resolve() / name
             subprocess.run(
@@ -142,6 +148,9 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--arch", choices=("amd64", "arm64"), required=True)
-    parser.add_argument("--floor", action="store_true")
+    variants = parser.add_mutually_exclusive_group()
+    variants.add_argument("--floor", action="store_true")
+    variants.add_argument("--recall", action="store_true")
+    variants.add_argument("--confirm", action="store_true")
     args = parser.parse_args()
-    pair(args.source, args.out, args.arch, args.floor)
+    pair(args.source, args.out, args.arch, args.floor, args.recall, args.confirm)
