@@ -41,14 +41,46 @@ def candidate(core, tag):
     return result
 
 
+def summary(core):
+    """Count structurally eligible exits without emitting identifiers or endpoints."""
+    outbounds = core["outbounds"]
+    if not isinstance(outbounds, list) or not all(isinstance(o, dict) for o in outbounds):
+        raise ValueError("invalid outbound list")
+    result = dict(socks=0, eligible=0, eligible_with_users=0, excluded=0)
+    for outbound in outbounds:
+        if outbound.get("protocol") != "socks":
+            continue
+        result["socks"] += 1
+        tag = outbound.get("tag")
+        try:
+            if not isinstance(tag, str):
+                raise ValueError("invalid tag")
+            # Include colliding tags, but never copy unrelated configuration.
+            candidate({"outbounds": [o for o in outbounds if o.get("tag") == tag]}, tag)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            result["excluded"] += 1
+            continue
+        result["eligible"] += 1
+        if outbound["settings"]["servers"][0].get("users"):
+            result["eligible_with_users"] += 1
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
-    parser.add_argument("destination", type=Path)
-    parser.add_argument("--tag", required=True)
+    parser.add_argument("destination", type=Path, nargs="?")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--tag")
+    mode.add_argument("--summary", action="store_true", help="print counts only, without writing a candidate")
     args = parser.parse_args()
+    if args.summary != (args.destination is None):
+        parser.error("provide a destination only with --tag")
     try:
         core = json.loads(args.source.read_text(encoding="utf-8"))
+        if args.summary:
+            print(json.dumps(summary(core), sort_keys=True))
+            return
         data = json.dumps(candidate(core, args.tag), allow_nan=False, indent=2)
     except (AttributeError, ValueError, KeyError, TypeError, OSError):
         parser.error("expected a unique fixed SOCKS tag with no existing dial policy")

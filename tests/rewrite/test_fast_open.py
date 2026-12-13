@@ -30,6 +30,24 @@ def fixture():
 
 
 class FastOpen(unittest.TestCase):
+    def test_summary(self):
+        core = fixture()
+        core["outbounds"].append(dict(protocol="socks",tag="other"))
+        core["outbounds"].append(dict(protocol="socks",tag="broken",settings=None))
+        expected = dict(socks=3,eligible=1,eligible_with_users=1,excluded=2)
+        self.assertEqual(fast_open.summary(core),expected)
+        with tempfile.TemporaryDirectory() as folder:
+            src = Path(folder)/"input.json"
+            src.write_text(json.dumps(core))
+            cmd = [sys.executable,str(DEPLOY/"fast_open.py"),str(src),"--summary"]
+            result = subprocess.run(cmd,capture_output=True,check=True)
+            self.assertEqual(json.loads(result.stdout),expected)
+            self.assertEqual(result.stderr,b"")
+            self.assertEqual(list(Path(folder).iterdir()),[src])
+            self.assertEqual(json.loads(src.read_text()),core)
+        core["outbounds"][0]["tag"]="chosen"
+        self.assertEqual(fast_open.summary(core)["eligible"],0)
+
     def test_scope(self):
         original = fixture()
         result = fast_open.candidate(original, "chosen")
