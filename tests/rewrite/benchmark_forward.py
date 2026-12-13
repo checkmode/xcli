@@ -273,9 +273,10 @@ if LIGHT_PEER and not (SHARE and CONTROL in ("bounded", "slope")):
 if CONTROL == "slope" and not SHARE:
     raise ValueError("requires shared queue")
 CORE_BUILD = os.getenv("BENCH_CORE_BUILD") == "1"
-if CONTROL == "ceiling" and (not CORE_BUILD or WINDOWS != 1):
+GRID = ("grid00", "grid01", "grid10", "grid11")
+if CONTROL in ("ceiling", *GRID) and (not CORE_BUILD or WINDOWS != 1):
     raise ValueError("requires standalone short trial")
-if CORE_BUILD and not (CONTROL in ("stock", "bounded", "ceiling") and WAVE and WINDOWS in (1, 45)
+if CORE_BUILD and not (CONTROL in ("stock", "bounded", "ceiling", *GRID) and WAVE and WINDOWS in (1, 45)
         and not SHARE and not FACTOR and not PLAIN_PATH and RESERVE == "off"
         and os.getenv("BENCH_COMPENSATION") == "1" and os.getenv("BENCH_EXIT_DELAY") == "20"):
     raise ValueError("invalid standalone core trial")
@@ -329,7 +330,7 @@ elif WINDOWS != 1 and not ((WINDOWS == 45 or FACTOR == 5) and WAVE and CONTROL i
     raise ValueError("invalid stability trial")
 if (WAVE and CONTROL == "off") or (not WAVE and CONTROL in ("flight", "rapid", "credit", "carry", "balance", "catchup", "pulse")):
     raise ValueError("invalid wave profile")
-if CONTROL != "off" and (CONTROL not in ("stock", "adaptive", "flight", "rapid", "credit", "carry", "balance", "catchup", "pulse", "ledger", "bounded", "slope", "ceiling") or not TRIAL_SERVER
+if CONTROL != "off" and (CONTROL not in ("stock", "adaptive", "flight", "rapid", "credit", "carry", "balance", "catchup", "pulse", "ledger", "bounded", "slope", "ceiling", *GRID) or not TRIAL_SERVER
         or (not FACTOR and not SPLIT_EXIT and (RESERVE != "off" or ROLLOVER)) or os.getenv("BENCH_FLOW") != "3" or os.getenv("BENCH_FLOW_CAP") != "100"
         or RATE != 60 or os.getenv("BENCH_STEP") not in ("0", "1")):
     raise ValueError("invalid controller profile")
@@ -1277,6 +1278,16 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
             extra.update(compensation=True)
         if CORE_BUILD:
             extra.update(core_build=True)
+            if CONTROL in GRID:
+                meter = []
+                for line in Path("grid.trace").read_text().splitlines():
+                    name, index, size, peak = line.split()
+                    if name != CONTROL or int(index) != len(meter):
+                        raise RuntimeError("unexpected pacing mode or sample")
+                    meter.append([int(size), int(peak)])
+                if len(meter) != 150:
+                    raise RuntimeError("incomplete sender samples")
+                extra.update(meter=meter)
         extra.update(control=CONTROL, digest=os.environ["BENCH_NATIVE_DIGEST"])
     if FLOW_CAP:
         queues = json.loads(subprocess.check_output(["tc", "-s", "-j", "qdisc", "show", "dev", "lo"]))
@@ -2728,7 +2739,7 @@ def run():
         if CORE_BUILD:
             server_env = env.copy()
             server_env.pop("XCLI_HY2_PACING", None)
-            if CONTROL in ("bounded", "ceiling"):
+            if CONTROL in ("bounded", "ceiling", *GRID):
                 server_env["XCLI_HY2_PACING"] = CONTROL
         if RX_MODE != "off":
             server_env.update(XCLI_CREDIT_RX=RX_MODE, XCLI_RX_DETAIL="1" if RX_DETAIL else "0")

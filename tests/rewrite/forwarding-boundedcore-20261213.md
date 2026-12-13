@@ -6,7 +6,9 @@ Project baseline 7504db7. The [initial inventory](forwarding-results-20261212.md
 recorded dmit-la release rust-user-connections-7faiuhqa. A read-only
 recheck found xray-gateway-core active with Xray 26.10.21 1b1647c,
 Go 1.27.3 and a matching config path. On disk, one Hysteria inbound
-has force-brutal at 60 Mbps and loss compensation enabled by default.
+has force-brutal at `60 mbps` and loss compensation enabled by default.
+The [sender meter](benchmark_edge.md#independent-pacing-ceiling-and-recovery-step)
+confirmed a decimal target of 62.91456 Mbps for that setting.
 Thirteen WebSocket and one TCP inbound do not use this code path.
 Counts of listeners say nothing about their traffic shares. No public
 path, production account, provider connection or live performance

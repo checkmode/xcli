@@ -66,8 +66,10 @@ weak | ceiling | 270.752 | 266.257 | 307.862 | 287.81 | 242.991
 
 The second 25 Mbps interval accounts for the clearest tail regression,
 even though the first recovery P95 improved. Both steady arms delivered
-roughly 59.14 Mbps over the full transfer. Even the capped arm can
-deliver a buffered 8 MiB faster than 60 Mbps. These client timestamps
+roughly 59.14 Mbps over the full transfer. The [sender meter](benchmark_edge.md#independent-pacing-ceiling-and-recovery-step)
+confirmed that Xray parses `60 mbps` as 62.91456 decimal Mbps.
+The weak capped arm delivered its fastest 8 MiB at a median
+63.872 Mbps. These client timestamps
 do not measure wire pacing. A hard limit requires a defined averaging
 interval and server-side byte counters. No rollout or rollback is needed.
 Use the unchanged standalone binary to omit this trial.

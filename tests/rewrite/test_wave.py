@@ -157,3 +157,38 @@ class Ceiling(unittest.TestCase):
                          ("core_build",False), ("compensation",False), ("digest","b"*64)):
             with self.assertRaises(ValueError):
                 audit([rows[0],dict(rows[1],**{key:bad})]+rows[2:], "step", "a"*64)
+
+
+class Grid(unittest.TestCase):
+    def test_balanced_modes(self):
+        from check_grid import ORDER, MODES, RATE, audit
+        blocks = [ORDER[i:i+4] for i in range(0,16,4)]
+        for b in [*blocks, *zip(*blocks)]:
+            self.assertEqual(set(b), set(MODES))
+        self.assertEqual(len({pair for b in blocks for pair in zip(b,b[1:])}),12)
+        rows = [dict(sample(c), core_build=True, compensation=True,
+                     meter=[[RATE//10, RATE]]*100+[[0,0]]*50) for c in ORDER]
+        for i, r in enumerate(rows):
+            r["fresh"][0][1] += i
+        report = audit(rows, "step", "a"*64)
+        self.assertEqual(report["arms"]["grid01"]["sender"]["peak_1s"],62.9146)
+        self.assertEqual(len(report["pairs"]),4)
+        for key, bad in (("control","grid10"), ("fresh",rows[1]["fresh"]), ("window",0),
+                         ("core_build",False), ("compensation",False), ("digest","b"*64)):
+            with self.assertRaises(ValueError):
+                audit([dict(rows[0],**{key:bad})]+rows[1:], "step", "a"*64)
+
+    def test_sender_bins(self):
+        from check_grid import RATE, sender
+        samples = [[RATE//10,RATE]]*150
+        samples[5:15] = [[RATE//8,RATE*5//4]]*10
+        data = sender(samples,False)
+        self.assertEqual(data["excess_bytes"], RATE//4)
+        self.assertEqual(data["peak_1s"], 78.6432)
+        self.assertEqual(data["boost_bins"],10)
+        with self.assertRaises(ValueError):
+            sender(samples,True)
+        for bad in (samples[1:], [[750000,7500000]]*150, [[0,0]]*150,
+                    [[1,RATE]]*150, [[-1,RATE]]*150):
+            with self.assertRaises(ValueError):
+                sender(bad,False)

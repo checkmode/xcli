@@ -445,6 +445,7 @@ case "${1:-baseline}" in
         for control in "$a" "$b" "$b" "$a" "$a" "$b"; do
             run_case 1 hysteria 0 "$loss" 0
         done ;;
+    dial-hy2-grid-step|dial-hy2-grid-weak|dial-hy2-grid-steady|\
     dial-hy2-ceiling-step|dial-hy2-ceiling-weak|dial-hy2-ceiling-steady|\
     dial-hy2-core-step|dial-hy2-core-weak|dial-hy2-core-steady|dial-hy2-core-stock|dial-hy2-core-bounded)
         test -n "${BENCH_TRIAL_SERVER:-}"
@@ -456,6 +457,10 @@ case "${1:-baseline}" in
             *-stock|*-bounded) windows=45 order=${1##*-} ;;
         esac
         case "$1" in
+            dial-hy2-grid-*) order="grid00 grid01 grid11 grid10
+                                    grid01 grid10 grid00 grid11
+                                    grid10 grid11 grid01 grid00
+                                    grid11 grid00 grid10 grid01" ;;
             dial-hy2-ceiling-*) order="bounded ceiling ceiling bounded bounded ceiling" ;;
         esac
         for control in $order; do

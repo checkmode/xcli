@@ -2878,10 +2878,54 @@ done
 
 Set lab to an authorized isolated test host with the stock client. Each
 profile runs six independent 40 s trials in AB BA AB order. Both policies
-use a 60 Mbps nominal downstream rate. Ceiling suppresses recovery credit
+use the Xray setting `60 mbps` (62.91456 decimal Mbps). Ceiling suppresses recovery credit
 and probes at least half the remaining gap after two clean intervals.
 It limits the pacer's target. Token bucket bursts and buffered application
 reads can still exceed that rate over short intervals. Compare median
 fastest contiguous 8 MiB delivery and the number of completed 256 KiB
 chunks in each first second after capacity returns. The first chunk
 may have been partially received before restoration.
+
+### Independent pacing ceiling and recovery step
+
+Use the same pristine source, toolchain and dedicated lab prerequisites
+as the capped recovery experiment. These modes require a separate lab
+binary. Build on a host with a native C compiler for race tests.
+
+```sh
+set -eu
+python3 -B tests/rewrite/build_grid.py "$src"
+python3 -B tests/rewrite/build_grid.py "$src" ./grid-trial
+digest=$(sha256sum ./grid-trial | cut -d' ' -f1)
+for profile in step weak steady; do
+    python3 -B tests/rewrite/run_edge_remote.py "$lab" "dial-hy2-grid-$profile" \
+        --trial-server ./grid-trial > "$profile.jsonl"
+    python3 -B tests/rewrite/check_grid.py "$profile" "$profile.jsonl" "$digest"
+done
+```
+
+Each series has four blocks of four new processes. Within a block all
+four combinations occur once. Across the series each combination occurs
+once per position and follows each other combination once within blocks.
+The first digit in gridXY suppresses credit and thus excess pacing when
+set. The second selects the accelerated clean step when set. The arms
+00 and 11 correspond to the previous Bounded and Ceiling modes with
+measurement added. Keep the stock client and synthetic exit unchanged.
+
+The server records the bytes passed to BrutalSender.OnPacketSent
+and highest target in each complete 100 ms bin for 15 seconds from
+the first packet. Empty bins are explicit. The checker verifies the
+initial target, rejects duplicate request series, checks full-volume
+coverage and evaluates windows with a 100 ms stride. The largest excess
+is the maximum over contiguous complete bins of sent bytes minus
+nominal budget. This does not bound bursts shorter than a bin.
+QUIC callback bytes include retransmissions and exclude lower-layer
+headers. These values describe sender scheduling and can differ from
+physical interface counters and in-order application delivery.
+
+For this pinned Xray, infra/conf/transport_method.go Bandwidth.Bps
+parses `60 mbps` as 60 × 1,048,576 / 8 = 7,864,320 bytes/s.
+Decimal Mbps are used for the measured results. The nominal sender
+target is 62.91456 Mbps and the 125% target is 78.6432 Mbps.
+This unit conversion applies to the Xray setting only. Linux netem
+and measured application Mbps are still decimal.
