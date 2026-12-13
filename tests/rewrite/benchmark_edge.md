@@ -4625,3 +4625,32 @@ limits are unchanged. For a companion loaded metric compare only the
 first floor(8 * shortest download seconds) requests, capped at 40, in
 each of the nine runs of that scenario. This uses scheduled start times.
 Retain all 40 requests in the full statistics and include any errors.
+
+### HY2 stock, Bounded and Ceiling under identical load
+
+Use the single-listener build and guest setup above. Use the unmodified
+stock binary as both client and stock server. Copy the default candidate
+to /binlab/bounded and the --ceiling candidate to /binlab/ceiling.
+Run one line per fresh guest for rep values 0, 1, 2. Record serial logs
+as dual0.log through dual2.log, then solo0.log through solo2.log.
+
+```sh
+python3 -B /tests/rewrite/hy2_shared.py --baseline /binlab "$rep"
+python3 -B /tests/rewrite/hy2_shared.py --baseline --single /binlab "$rep"
+```
+
+Verify on the host from tests/rewrite.
+
+```sh
+python3.13 -B check_hy2_shared.py --baseline dual[012].log
+python3.13 -B check_hy2_shared.py --baseline --single solo[012].log
+```
+
+In each scenario use the same prefix across both users and all nine
+trials. Stop before any actual probe dispatch reaches the earliest
+download completion across the nine trials, using logged millisecond
+dispatch offsets. Report per-run P95 from the planned start and count
+failed probes separately. Responses may arrive after completion.
+The earlier single-user scheduled-window statistic and five-second
+totals are also retained. A change in the mix of active and idle
+requests can otherwise affect comparisons between different senders.

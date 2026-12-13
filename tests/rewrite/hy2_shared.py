@@ -15,6 +15,7 @@ SCENARIOS = {
 ARMS = ("stock", "bounded", "reserve")
 
 
+BASELINE = ("stock", "bounded", "ceiling")
 CADENCE = ("ceiling", "half-step", "cadence")
 SINGLE = {
     "far": ((100, 100), 0),
@@ -40,8 +41,14 @@ if __name__ == "__main__":
     kinds.add_argument("--ceilings", action="store_true")
     kinds.add_argument("--cadence", action="store_true")
     kinds.add_argument("--single", action="store_true")
+    parser.add_argument("--baseline", action="store_true",
+                        help="compare stock, bounded and ceiling, optionally with --single")
     args = parser.parse_args()
+    if args.baseline and (args.cadence or args.ceilings):
+        parser.error("--baseline only supports --single")
     arms = CADENCE if args.cadence or args.single else CEILINGS if args.ceilings else ARMS
+    if args.baseline:
+        arms = BASELINE
     scenarios = SINGLE if args.single else SCENARIOS
     paths = {k: args.root.resolve() / k for k in set(arms) | {"stock"}}
     hashes = {k: hashlib.sha256(v.read_bytes()).hexdigest() for k,v in paths.items()}
@@ -53,7 +60,7 @@ if __name__ == "__main__":
                     False, single=True, rtt=rtt, loss=loss, seed=seed,
                     bulk=0 if args.single else None, restore=restore,
                     active_only=args.single)
-        if args.single or args.cadence:
+        if args.single or args.cadence or args.baseline:
             row.update(restore=restore, clients=1 if args.single else 2)
         print(json.dumps(dict(rep=args.rep, arm=arm, profile=name, rtt=rtt, loss=loss,
                               seed=seed, hashes=hashes, **row)), flush=True)

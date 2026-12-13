@@ -5,7 +5,7 @@ import random
 import re
 from pathlib import Path
 from check_hy2_fair import checked_probes, measure, pct, require
-from hy2_shared import ARMS, CADENCE, SINGLE, CEILINGS, SCENARIOS, plan
+from hy2_shared import ARMS, BASELINE, CADENCE, SINGLE, CEILINGS, SCENARIOS, plan
 
 
 def single_metrics(row):
@@ -27,7 +27,7 @@ def load(log, rep, arms=ARMS, scenarios=SCENARIOS):
         require((tuple(r["rtt"]), r["loss"]) == scenarios[scenario])
         require(r["listeners"] == 1 and r["wait"] is False and r["seed"] == 20261214 + rep)
         require(r["mode"] == ("off" if arm == "stock" else "both"))
-        if arms == CADENCE:
+        if arms in (CADENCE, BASELINE):
             require(r["restore"] == (0 if scenario == "steady" else 4))
             require(r["clients"] == (1 if scenarios is SINGLE else 2))
         if r["loss"]:
@@ -42,6 +42,34 @@ def load(log, rep, arms=ARMS, scenarios=SCENARIOS):
     return rows
 
 
+def delivery_phase(marks):
+    """Count complete in-order 64 KiB blocks, including blocks at the boundary."""
+    return [sum(t <= cut for t in marks) / 16 for cut in (1, 4, 4.5)] + [marks[-1]]
+
+
+def active_prefix(rows):
+    """Every included dispatch precedes the first completion in every trial."""
+    stop = min(5, *(m[-1] for r in rows for m in r["marks"] if m))
+    for i in range(40):
+        if any(i / 8 + p[i][0] / 1000 >= stop for r in rows for p in r["probes"]):
+            return i
+    return 40
+
+
+def matched(rows, scenario, index):
+    subset = [r for r in rows if r["profile"] == scenario]
+    n = active_prefix(subset)
+    require(n > 0)
+    series = {}
+    for arm in BASELINE:
+        selected = [r for r in subset if r["arm"] == arm]
+        require([r["rep"] for r in selected] == [0, 1, 2])
+        values = [r["probes"][index][:n] for r in selected]
+        series[arm] = [(pct([d+t for d,t,_ in v if not isinstance(t,str)], 95),
+                        sum(isinstance(t,str) for _,t,_ in v)) for v in values]
+    return n, series
+
+
 def report(rows, arms=ARMS, scenarios=SCENARIOS):
     hashes = rows[0]["hashes"]
     require(set(hashes) == (set(arms) | {"stock"}) and len(set(hashes.values())) == len(hashes))
@@ -53,6 +81,15 @@ def report(rows, arms=ARMS, scenarios=SCENARIOS):
           "max dispatch", max(t[0] for r in rows for user in r["probes"] for t in user))
     for scenario, (rtt, _) in scenarios.items():
         near = int(rtt[0] > rtt[1])
+        if arms == BASELINE:
+            for index in ((0,) if scenarios is SINGLE else (near, 1-near)):
+                n, series = matched(rows, scenario, index)
+                print(scenario, index, "active starts", n, "P95 and failures", series)
+                for candidate in BASELINE[1:]:
+                    paired = zip(series["stock"], series[candidate], strict=True)
+                    reduction = [round(100*(1-b/a), 2) if not (x or y) else None
+                                 for (a,x), (b,y) in paired]
+                    print(scenario, index, candidate, "P95 reduction %", reduction)
         for arm in arms:
             group = [r for r in rows if r["profile"] == scenario and r["arm"] == arm]
             require([r["rep"] for r in group] == [0, 1, 2])
@@ -64,8 +101,12 @@ def report(rows, arms=ARMS, scenarios=SCENARIOS):
                   "stall ms", round(1000*max(m["stall"] for m in metrics), 1),
                   "cpu", round(sum(m["cpu"] for m in metrics), 2),
                   "rss", round(max(m["rss"] for m in metrics), 2), "drops", sum(m["drops"] for m in metrics))
-            if arms == CADENCE:
+            if arms in (CADENCE, BASELINE):
                 print("rates", [round(v, 3) for v in rates])
+            if arms == BASELINE and scenarios is SINGLE and scenario != "steady":
+                phases = [delivery_phase(r["marks"][0]) for r in group]
+                print("delivered MiB at 1/4/4.5 s and finish s", phases,
+                      "mean", [round(sum(v)/3, 4) for v in zip(*phases)])
             if scenarios is SINGLE:
                 # Same fixed time range across strategies. Avoid counting idle
                 # probes after a fast download as loaded requests.
@@ -89,7 +130,13 @@ if __name__ == "__main__":
     kinds.add_argument("--ceilings", action="store_true")
     kinds.add_argument("--cadence", action="store_true")
     kinds.add_argument("--single", action="store_true")
+    parser.add_argument("--baseline", action="store_true",
+                        help="compare stock, bounded and ceiling, optionally with --single")
     args = parser.parse_args()
+    if args.baseline and (args.cadence or args.ceilings):
+        parser.error("--baseline only supports --single")
     arms = CADENCE if args.cadence or args.single else CEILINGS if args.ceilings else ARMS
+    if args.baseline:
+        arms = BASELINE
     scenarios = SINGLE if args.single else SCENARIOS
     report([r for i,p in enumerate(args.logs) for r in load(p.read_text(), i, arms, scenarios)], arms, scenarios)
