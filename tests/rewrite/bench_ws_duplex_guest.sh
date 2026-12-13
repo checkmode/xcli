@@ -5,20 +5,31 @@ test "$$" = 1 && test "$(ls /sys/class/net)" = lo || exit 2
 insmod /sch_tbf.ko
 ip link set lo mtu 1500
 echo "mtu $(cat /sys/class/net/lo/mtu)"
-case "$rep" in
-    0) order="fifo down fair both" ;;
-    1) order="down both fifo fair" ;;
-    2) order="both fair down fifo" ;;
-    3) order="fair fifo both down" ;;
+recovery=
+case "${experiment:-queues}-$rep" in
+    recovery-0|recovery-2) order="clean-on loss-on"; recovery=--recovery ;;
+    recovery-1|recovery-3) order="loss-on clean-on"; recovery=--recovery ;;
+    phases-0) order="clean-off clean-on loss-on loss-off" ;;
+    phases-1) order="clean-on loss-off clean-off loss-on" ;;
+    phases-2) order="loss-off loss-on clean-on clean-off" ;;
+    phases-3) order="loss-on clean-off loss-off clean-on" ;;
+    queues-0) order="fifo down fair both" ;;
+    queues-1) order="down both fifo fair" ;;
+    queues-2) order="both fair down fifo" ;;
+    queues-3) order="fair fifo both down" ;;
     *) exit 2 ;;
 esac
 for policy in $order; do
+    case "$policy" in
+        clean-*) loss=0% ;;
+        *) loss=0.25% ;;
+    esac
     /sbin/tc qdisc add dev lo root handle 1: prio bands 3 priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
     for lane in 2 3; do
         field=dport
         if [ "$lane" = 3 ]; then field=sport; fi
         /sbin/tc filter add dev lo parent 1: protocol ip prio "$lane" u32 match ip "$field" 18443 0xffff flowid 1:"$lane"
-        /sbin/tc qdisc add dev lo parent 1:"$lane" handle "${lane}0:" netem delay 20ms loss 0.25%
+        /sbin/tc qdisc add dev lo parent 1:"$lane" handle "${lane}0:" netem delay 20ms loss "$loss"
         /sbin/tc qdisc add dev lo parent "${lane}0:1" handle "${lane}1:" tbf rate 100mbit burst 96kb limit 4194304
         case "$policy-$lane" in
             fair-*) set -- fq_codel limit 1000 flows 1024 target 5ms interval 10s noecn ;;
@@ -27,7 +38,7 @@ for policy in $order; do
         esac
         /sbin/tc qdisc add dev lo parent "${lane}1:1" handle "${lane}2:" "$@"
     done
-    python3 -B /bench_ws_duplex.py /lab "$rep" "$policy" ${smoke:-}
+    python3 -B /bench_ws_duplex.py /lab "$rep" "$policy" ${smoke:-} $recovery
     /sbin/tc qdisc del dev lo root handle 1:
 done
 echo FINISHED

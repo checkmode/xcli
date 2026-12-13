@@ -33,8 +33,64 @@ class Duplex(Direction):
                     backlog={k: q["backlog"] for k, q in counts.items()})
 
 
-async def run(lab, root, rep, mode, smoke):
-    batch = Duplex(rep)
+class Phases(Duplex):
+    """Use the guest monotonic clock at both ends of each synthetic request."""
+
+    def __init__(self, rep):
+        super().__init__(rep)
+        self.arrivals = {}
+        self.timings = {}
+
+    async def respond(self, reader, writer, kind):
+        if kind != b"S":
+            return await super().respond(reader, writer, kind)
+        payload = await reader.readexactly(8)
+        seq = int.from_bytes(payload, "big")
+        if seq in self.arrivals:
+            raise ValueError("duplicate short request")
+        self.arrivals[seq] = now()
+        writer.write(payload)
+        await writer.drain()
+
+    async def exchange(self, due, seq, kind):
+        if kind != b"E":
+            return await super().exchange(due, seq, kind)
+        await until(due)
+        start = now()
+        async with asyncio.timeout(15):
+            reader, writer = await self.open(b"S")
+            try:
+                payload = seq.to_bytes(8, "big")
+                sent = now()
+                writer.write(payload)
+                first = await reader.readexactly(1)
+                end = now()
+                if first + await reader.readexactly(7) != payload:
+                    raise ValueError("short echo")
+                arrived = self.arrivals[seq]
+                self.timings[seq] = [round(1000 * (x - due), 3) for x in (sent, arrived)]
+                return [round(1000 * (x - due), 3) for x in (start, end)]
+            finally:
+                writer.close()
+
+
+FACTORS = ("clean-off", "clean-on", "loss-off", "loss-on")
+
+
+def recovery_stats():
+    names = ("TCPTimeouts", "TCPFastRetrans", "TCPLostRetransmit", "TCPDSACKRecv",
+             "TCPDSACKUndo", "TCPSpuriousRTOs", "TCPLossProbes", "TCPLossProbeRecovery",
+             "TCPSynRetrans", "TCPRetransFail", "TCPBacklogDrop", "TCPRcvQDrop",
+             "TCPSpuriousRtxHostQueues", "TCPDelivered", "TCPOFOQueue", "TCPDSACKIgnoredNoUndo")
+    rows = [line.split() for line in Path("/proc/net/netstat").read_text().splitlines()
+            if line.startswith("TcpExt:")]
+    fields = dict(zip(*rows, strict=True))
+    return {name: int(fields[name]) for name in names}
+
+
+async def run(lab, root, rep, mode, smoke, recovery=False):
+    batch = Phases(rep) if mode in FACTORS else Duplex(rep)
+    early = not mode.endswith("-off")
     if mode in ('shared', 'separate'):
         batch.period = 5
         batch.seconds = len(batch.modes) * batch.period
@@ -42,9 +98,15 @@ async def run(lab, root, rep, mode, smoke):
         batch.modes = ["DU", "D"]
         batch.seconds = 2 * batch.period
         batch.count = 24
+    if recovery:
+        initial = recovery_stats()
     before = counters()
     emit(rep=rep, policy=mode, before=stats())
-    await asyncio.wait_for(trial(lab, root, "selected", True, batch=batch), batch.seconds + 40)
+    await asyncio.wait_for(trial(lab, root, "selected" if early else "control", early, batch=batch), batch.seconds + 40)
+    if mode in FACTORS:
+        emit(early=early, phases=[batch.timings[i] for i in range(10 * len(batch.modes))])
+    if recovery:
+        emit(recovery={k: v - initial[k] for k, v in recovery_stats().items()})
     emit(verified=batch.count, after=stats(), retrans=counters()["retrans"] - before["retrans"])
 
 
@@ -52,9 +114,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lab", type=Path)
     parser.add_argument("rep", type=int, choices=range(4))
-    parser.add_argument("policy", choices=("fifo", "down", "both", "fair", "shared", "separate"))
+    parser.add_argument("policy", choices=("fifo", "down", "both", "fair", "shared", "separate", *FACTORS))
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--recovery", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         asyncio.run(replay(args.lab.resolve(), Path(tmp), 0, False,
-                           lambda lab, root: run(lab, root, args.rep, args.policy, args.smoke)))
+                           lambda lab, root: run(lab, root, args.rep, args.policy, args.smoke, args.recovery)))

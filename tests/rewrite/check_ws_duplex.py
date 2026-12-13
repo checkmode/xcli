@@ -15,7 +15,7 @@ ORDERS = (("fifo", "down", "fair", "both"), ("down", "both", "fifo", "fair"),
 TOPOLOGIES = (("shared", "separate"), ("separate", "shared")) * 2
 
 
-def links(stats, policy):
+def links(stats, policy, loss=.0025):
     if policy in TOPOLOGIES[0]:
         require(set(stats) == ({"20:"} if policy == "shared" else {"20:", "30:"}), "netem lanes")
         for handle, q in stats.items():
@@ -29,7 +29,7 @@ def links(stats, policy):
         delay, shaper, leaf = (stats[prefix + str(n) + ":"] for n in range(3))
         opts = delay["options"]
         require(delay["kind"] == "netem" and delay["parent"] == "1:" + prefix and
-                opts["delay"]["delay"] == .02 and opts["loss-random"]["loss"] == .0025,
+                opts["delay"]["delay"] == .02 and opts.get("loss-random", {}).get("loss", 0) == loss,
                 "wrong delay or loss")
         require(shaper["kind"] == "tbf" and shaper["parent"] == prefix + "0:1" and
                 shaper["options"]["rate"] == 12500000 and
@@ -45,14 +45,14 @@ def links(stats, policy):
                     opts["quantum"] == 1514, "wrong FQ settings")
 
 
-def arm(rows, rep, policy):
+def arm(rows, rep, policy, *, queue_policy=None, loss=.0025):
     head, first, *body, last, tail = rows
     require(head["rep"] == rep and head["policy"] == policy, "order")
     topology = policy in TOPOLOGIES[0]
     duration = 80 if topology else 128
     require(tail["verified"] == 177 and duration <= last["elapsed"] < duration + 40, "completion")
-    links(head["before"], policy)
-    links(tail["after"], policy)
+    links(head["before"], queue_policy or policy, loss)
+    links(tail["after"], queue_policy or policy, loss)
 
     def diff(key, field):
         return tail["after"][key][field] - head["before"][key][field]

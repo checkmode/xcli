@@ -4119,3 +4119,46 @@ python3.13 -B tests/rewrite/test_ws_duplex.py
 python3.13 -B tests/rewrite/check_ws_duplex.py duplex[0123].log
 python3.13 -B tests/rewrite/check_ws_duplex.py --topology topology[0123].log
 ```
+
+### WebSocket loss and handshake timing
+
+Use the four independent-direction queue guests described above. In each
+fresh guest set experiment=phases before sourcing /bench_ws_duplex_guest.sh
+as PID 1, with rep set to 0, 1, 2 or 3. Leave smoke unset. Include the
+updated runner and its imports in the guest. No host networking is used.
+Save the four complete console logs as phases0.log through phases3.log.
+
+The four treatments are the cross product of Early Data off/on and netem
+random loss 0/0.25% per direction. All use MTU 1500, independent 20 ms
+one-way delays, 100 Mbps token buckets and 1000-packet FIFO leaves. The
+orders balance both position and immediate predecessor. Guest loopback
+may still use segmentation offloads. The netem probability is not a
+measurement of public Internet loss. Full trials use sixteen 8 s windows
+per arm. Ten scheduled short requests occupy the first five seconds of
+each window, with the original four transfer patterns. Stop and inspect
+any incomplete series before comparing results.
+
+```sh
+python3.13 -B tests/rewrite/test_ws_phases.py
+python3.13 -B tests/rewrite/check_ws_phases.py phases[0123].log
+```
+
+The short request begins with a synthetic marker and eight-byte sequence.
+For each request, the guest monotonic clock measures the scheduled time,
+actual dispatch, writing the sequence after the local SOCKS reply, the
+synthetic exit reading all eight bytes and the client receiving the first
+echo byte. The checker reports local setup, time from sequence write to
+exit, time from exit to first echo byte and end-to-end time from schedule.
+The last value includes dispatch lag. Percentiles of individual stages
+must not be added. The outbound stage includes connection establishment,
+proxy forwarding and queueing. Retransmission counts are guest-wide and
+cannot assign individual stalls to TCP. Transfer rates include connection
+setup and completion confirmation as in the direction trial.
+
+For a separate diagnostic paired series use experiment=recovery instead,
+with four fresh guests. This keeps Early Data on, alternates the loss
+setting and additionally reads TcpExt counters from /proc/net/netstat
+at arm boundaries. Save as tcpdiag0.log through tcpdiag3.log. Run
+`python3.13 -B tests/rewrite/check_ws_phases.py --diagnostic tcpdiag[0123].log`.
+These counters cover all guest connections and can overlap. Do not
+sum different categories as if they represented disjoint loss events.

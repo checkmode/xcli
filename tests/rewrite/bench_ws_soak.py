@@ -53,6 +53,9 @@ class Soak:
 
     async def serve(self, reader, writer):
         kind = await reader.readexactly(1)
+        await self.respond(reader, writer, kind)
+
+    async def respond(self, reader, writer, kind):
         if kind == b"D":
             await send(writer)
             if await reader.readexactly(1) != b"K":
