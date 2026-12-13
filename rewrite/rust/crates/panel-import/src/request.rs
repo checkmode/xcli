@@ -152,8 +152,7 @@ pub fn prepare(
                 .get("operation")
                 .and_then(Value::as_str)
                 .ok_or_else(invalid)?;
-            let allowed = ["edit", "enable", "disable", "delete", "restore"];
-            if !allowed.contains(&operation) {
+            if !MANAGE_OPERATIONS.contains(&operation) {
                 return Err(invalid());
             }
             let bulk_delete = operation == "delete" && input.get("tags").is_some();
@@ -308,6 +307,10 @@ pub fn prepare(
     Ok(Prepared { id, encrypted })
 }
 
+pub(crate) const MANAGE_OPERATIONS: &[&str] = &[
+    "edit", "enable", "disable", "delete", "restore", "tfo_on", "tfo_off",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,6 +441,12 @@ mod tests {
         let edit = json!({"action":"manage","operation":"edit","tag":"residential-27","changes":{
             "label":"fixture","address":"8.8.8.8","port":80,"protocol":"http","password":"synthetic-secret"}});
         assert!(prepare(&edit, 100, &key, 0).is_ok());
+        for action in ["tfo_on", "tfo_off"] {
+            let mut request = json!({"action":"manage","operation":action,"tag":"residential-27"});
+            assert!(prepare(&request, 100, &key, 0).is_ok());
+            request["changes"] = json!({"port":81});
+            assert!(prepare(&request, 100, &key, 0).is_err());
+        }
         assert!(prepare(&json!({"action":"brutal_rate","mbps":60}), 100, &key, 0).is_ok());
         for rate in [json!(0), json!(1001), json!(1.5), json!("40")] {
             assert!(prepare(&json!({"action":"brutal_rate","mbps":rate}), 100, &key, 0).is_err());

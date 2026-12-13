@@ -110,7 +110,7 @@ fn audit(value: &Value) -> Result<AuditRecord> {
         Some("manage") => {
             let action = value["operation"]
                 .as_str()
-                .filter(|s| ["edit", "enable", "disable", "delete", "restore"].contains(s))
+                .filter(|s| crate::request::MANAGE_OPERATIONS.contains(s))
                 .ok_or(PublishError::Invalid)?;
             if action == "delete" && value.get("tags").is_some() {
                 let tags = value["tags"]

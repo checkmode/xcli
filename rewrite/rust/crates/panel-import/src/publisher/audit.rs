@@ -72,7 +72,7 @@ fn detail_allowed(detail: &str) -> bool {
     let Some((action, tag)) = tail.split_once(' ') else {
         return false;
     };
-    ["edit", "enable", "disable", "delete", "restore"].contains(&action)
+    crate::request::MANAGE_OPERATIONS.contains(&action)
         && tag.len() == 14
         && tag.starts_with("residential-")
         && tag[12..].bytes().all(|b| b.is_ascii_digit())
@@ -132,6 +132,12 @@ mod tests {
             self.0.record(event)?;
             Err(PublishError::Unavailable)
         }
+    }
+    #[test]
+    fn fast_open_audit_accepts_only_single_tag_details() {
+        assert!(detail_allowed("请求管理代理 tfo_on residential-27"));
+        assert!(detail_allowed("请求管理代理 tfo_off residential-27"));
+        assert!(!detail_allowed("请求管理代理 tfo_on residential-27 extra"));
     }
     #[test]
     fn batch_delete_is_audited_and_published_as_one_request() {

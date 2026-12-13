@@ -3,10 +3,10 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue';
 import ProxyProbeList from './ProxyProbeList.vue';
 import { probeReasons, probeStates, type ProxyPreviewRow as Row } from './proxy-probe';
 
-type ProxyItem = { tag: string; protocol: string; address: string; port: number; label: string; client_name?: string; country: string; exit_ip: string; enabled: boolean; deleted_at: number;
+type ProxyItem = { tcp_fast_open?: boolean; tag: string; protocol: string; address: string; port: number; label: string; client_name?: string; country: string; exit_ip: string; enabled: boolean; deleted_at: number;
   network?: string; security?: string; server_name?: string; host?: string; path?: string; alpn?: string; fingerprint?: string; tls?: boolean };
 type Report = { status: string; id?: string; updated?: number; expires?: number; rows?: Row[]; available?: number; reason?: string; apply_enabled?: boolean; items?: ProxyItem[] | null };
-type Operation = 'import' | 'edit' | 'delete' | 'enable' | 'disable' | 'restore' | 'other';
+type Operation = 'import' | 'edit' | 'delete' | 'enable' | 'disable' | 'restore' | 'tfo_on' | 'tfo_off' | 'other';
 type Current = { kind: Operation; name: string; tags: string[]; phase: 'preview' | 'apply' | 'done' };
 const props = defineProps<{ csrf: string }>();
 const emit = defineEmits<{ expired: [] }>();
@@ -48,7 +48,7 @@ const confirming = computed(() => report.value?.status === 'ready' && !waiting.v
 const blocked = computed(() => busy.value || waiting.value || !report.value ||
   ['unavailable', 'verifying', 'applying'].includes(report.value.status));
 const locked = computed(() => blocked.value || confirming.value);
-const actionName: Record<Operation, string> = { import:'导入', edit:'保存修改', delete:'删除', enable:'启用', disable:'停用', restore:'找回', other:'应用' };
+const actionName: Record<Operation, string> = { import:'导入', edit:'保存修改', delete:'删除', enable:'启用', disable:'停用', restore:'找回', tfo_on:'开启 TCP Fast Open', tfo_off:'关闭 TCP Fast Open', other:'应用' };
 const applying = computed(() => applyingRequest.value || current.value?.phase === 'apply');
 const importStage = computed<'input' | 'detecting' | 'ready' | 'applying' | 'done'>(() => {
   if (panel.value !== 'import' || current.value?.kind !== 'import') return 'input';
@@ -81,6 +81,7 @@ function parse(value: unknown): Report {
       !data.items.every(item => item && typeof item === 'object' &&
         ['tag', 'protocol', 'address', 'label', 'country', 'exit_ip'].every(key => typeof item[key as keyof ProxyItem] === 'string') &&
         ['client_name', 'network', 'security', 'server_name', 'host', 'path', 'alpn', 'fingerprint'].every(key => item[key as keyof ProxyItem] === undefined || typeof item[key as keyof ProxyItem] === 'string') &&
+        (item.tcp_fast_open === undefined || (item.protocol === 'socks' && typeof item.tcp_fast_open === 'boolean')) &&
         (item.tls === undefined || typeof item.tls === 'boolean') &&
         Number.isSafeInteger(item.port) && item.port > 0 && item.port <= 65535 && typeof item.enabled === 'boolean' &&
         Number.isSafeInteger(item.deleted_at) && item.deleted_at >= 0))) throw new Error('invalid catalog');
@@ -206,7 +207,7 @@ function startEdit(item: ProxyItem) {
     host:item.host || '', path:item.path || '', alpn:item.alpn || '', fingerprint:item.fingerprint || '' });
   scrollPanel();
 }
-function manage(item: ProxyItem, operation: 'enable' | 'disable' | 'restore' | 'edit') {
+function manage(item: ProxyItem, operation: 'enable' | 'disable' | 'restore' | 'tfo_on' | 'tfo_off' | 'edit') {
   if (!report.value?.apply_enabled) return;
   const changes = operation === 'edit' ? {
     label:edit.label, address:edit.address, port:edit.port, protocol:edit.protocol,
@@ -301,6 +302,7 @@ onUnmounted(() => { if (timer) clearInterval(timer); closePanel(); });
       <div v-if="showConfirmation" ref="confirmationElement" class="proxy-confirmation" role="region" aria-label="确认代理变更">
         <div><h3>{{ applyUncertain ? '变更结果待确认' : applying ? '正在应用代理变更' : previewTitle }}</h3><p v-if="applying && !applyUncertain" role="status">正在应用，完成后会自动更新列表，请稍候。</p>
           <p v-else-if="applyUncertain">请刷新状态，或返回列表查看当前结果。</p>
+          <p v-else-if="current?.kind === 'tfo_on' || current?.kind === 'tfo_off'">仅修改所选 SOCKS5 出口。请先确认上游支持 TCP Fast Open，否则建连可能变慢或失败。此操作不会检测上游，应用时现有连接可能短暂中断。</p>
           <p v-else-if="current?.kind === 'delete'">删除后会移入回收站，可随时找回。应用时现有连接可能短暂中断。</p>
           <p v-else>变更尚未应用。应用时现有连接可能短暂中断。</p></div>
         <ul v-if="shownRows.length" class="proxy-preview-list"><li v-for="(row, index) in shownRows" :key="row.tag || index">
@@ -328,10 +330,12 @@ onUnmounted(() => { if (timer) clearInterval(timer); closePanel(); });
             <span v-else class="proxy-select" aria-hidden="true"></span>
             <div class="proxy-identity"><div><strong>{{ item.client_name || item.label }}</strong><span v-if="recent.includes(item.tag)" class="proxy-new">新导入</span></div>
               <small v-if="item.client_name && item.label !== item.client_name">备注 {{ item.label }}</small>
-              <small>{{ item.address }}:{{ item.port }} · {{ item.protocol.toUpperCase() }}</small><small>出口 {{ item.exit_ip || '—' }}<template v-if="item.country"> · {{ item.country }}</template></small></div>
+              <small>{{ item.address }}:{{ item.port }} · {{ item.protocol.toUpperCase() }}<template v-if="item.tcp_fast_open"> · TFO 已配置</template></small><small>出口 {{ item.exit_ip || '—' }}<template v-if="item.country"> · {{ item.country }}</template></small></div>
             <span class="status-badge" :class="{ active:item.enabled && !item.deleted_at }">{{ item.deleted_at ? '回收站' : item.enabled ? '已启用' : '已停用' }}</span>
             <div v-if="report.apply_enabled" class="proxy-row-actions"><button v-if="item.deleted_at" type="button" :disabled="locked" @click="manage(item, 'restore')">找回</button>
-              <template v-else><button type="button" :disabled="locked" @click="startEdit(item)">编辑</button><button type="button" :disabled="locked" @click="manage(item, item.enabled ? 'disable' : 'enable')">{{ item.enabled ? '停用' : '启用' }}</button>
+              <template v-else>
+                <button v-if="item.tcp_fast_open !== undefined" type="button" :disabled="locked" title="TCP Fast Open" @click="manage(item, item.tcp_fast_open ? 'tfo_off' : 'tfo_on')">{{ item.tcp_fast_open ? '关闭 TFO' : '开启 TFO' }}</button>
+                <button type="button" :disabled="locked" @click="startEdit(item)">编辑</button><button type="button" :disabled="locked" @click="manage(item, item.enabled ? 'disable' : 'enable')">{{ item.enabled ? '停用' : '启用' }}</button>
                 <button type="button" class="danger" :disabled="locked" @click="remove([item.tag])">删除</button></template></div>
           </li></ul>
           <p v-if="filter === 'trash' && counts.trash" class="proxy-hint">找回的代理默认处于停用状态，可在列表中重新启用。</p>

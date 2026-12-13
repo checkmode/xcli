@@ -426,6 +426,13 @@ pub enum Entrance<'a> {
     ResidentialHysteria { tag: &'a str },
     AllResidentialHysteria,
 }
+pub(crate) fn fast_open(store: &Store, tag: &str, enabled: bool) -> Result<Ready, PreviewError> {
+    let (files, snapshot) = store.load()?;
+    let (files, entries) =
+        crate::config::fast_open(files, tag, enabled).map_err(|_| PreviewError::Invalid)?;
+    ready(store, snapshot, files, entries)
+}
+
 pub fn entrance(store: &Store, operation: Entrance<'_>) -> Result<Ready, PreviewError> {
     let (files, snapshot) = store.load()?;
     let (files, entries) = match operation {
@@ -612,6 +619,31 @@ esac
             saved["outbounds"][2]["settings"]["servers"][0]["users"][0]["pass"],
             "synthetic-one"
         );
+        let read = |file: &str| -> Value {
+            serde_json::from_slice(&fs::read(etc.join(file)).unwrap()).unwrap()
+        };
+        let before_pool = read("pool");
+        let toggle = |enabled| {
+            let prepared = fast_open(&store, "residential-27", enabled).unwrap();
+            let id = prepared.id().to_owned();
+            prepared.confirm(&id, &store, &mut HooksFixture).unwrap();
+            assert!(fast_open(&store, "residential-27", enabled).is_err());
+            let catalog = crate::config::catalog(store.load().unwrap().0).unwrap();
+            assert_eq!(catalog[0]["tcp_fast_open"], enabled);
+        };
+        let pending = fast_open(&store, "residential-27", true).unwrap();
+        assert_eq!(read("core"), saved);
+        assert_eq!(read("pool"), before_pool);
+        toggle(true);
+        let mut expected = saved.clone();
+        expected["outbounds"][2]["streamSettings"] = json!({"sockopt":{"tcpFastOpen":true}});
+        assert_eq!(read("core"), expected);
+        let id = pending.id().to_owned();
+        assert!(pending.confirm(&id, &store, &mut HooksFixture).is_err());
+        toggle(false);
+        assert_eq!(read("core"), saved);
+        assert_eq!(read("pool"), before_pool);
+        toggle(true);
         let changes = json!({"password":"synthetic-two","label":"edited"});
         let edit = manage(
             &store,
@@ -624,6 +656,18 @@ esac
         edit.confirm(&id, &store, &mut HooksFixture).unwrap();
         let pool: Value = serde_json::from_slice(&fs::read(etc.join("pool")).unwrap()).unwrap();
         assert_eq!(pool["proxies"][0]["password"], "synthetic-two");
+        assert_eq!(pool["proxies"][0]["tcp_fast_open"], true);
+        let configured = || {
+            read("core")["outbounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| {
+                    o["tag"] == "residential-27-exit"
+                        && o["streamSettings"]["sockopt"]["tcpFastOpen"] == true
+                })
+        };
+        assert!(configured());
         for operation in [
             Operation::Disable,
             Operation::Enable,
@@ -634,7 +678,14 @@ esac
             let prepared = manage(&store, &launcher, "residential-27", operation).unwrap();
             let id = prepared.id().to_owned();
             prepared.confirm(&id, &store, &mut HooksFixture).unwrap();
+            if read("pool")["proxies"][0]["enabled"] == true {
+                assert_eq!(
+                    configured(),
+                    read("pool")["proxies"][0]["tcp_fast_open"] == true
+                );
+            }
         }
+        assert!(!configured());
         let pool: Value = serde_json::from_slice(&fs::read(etc.join("pool")).unwrap()).unwrap();
         assert_eq!(pool["proxies"][0]["enabled"], true);
         assert_eq!(pool["proxies"][0]["deleted_at"], 0);

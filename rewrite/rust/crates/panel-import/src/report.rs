@@ -134,6 +134,12 @@ fn catalog_entries(items: &[Value]) -> Result<Vec<Value>> {
                     row.insert(key.into(), json!(value));
                 }
             }
+            if let Some(flag) = item.get("tcp_fast_open") {
+                if item["protocol"] != "socks" || !flag.is_boolean() {
+                    return Err(ReportError::Invalid);
+                }
+                row.insert("tcp_fast_open".into(), flag.clone());
+            }
             if let Some(tls) = item.get("tls").and_then(Value::as_bool) {
                 row.insert("tls".into(), json!(tls));
             }
@@ -580,6 +586,18 @@ impl ReportChannel {
 mod tests {
     use super::*;
     use std::os::unix::fs::{symlink, PermissionsExt};
+    #[test]
+    fn catalog_only_passes_boolean_socks_policy() {
+        let mut row = json!({"tag":"residential-27","label":"fixture","address":"1.1.1.1","port":80,"country":"US","exit_ip":"8.8.8.8","enabled":true,"deleted_at":0,"protocol":"socks","tcp_fast_open":true,"password":"synthetic"});
+        let public = catalog_entries(&[row.clone()]).unwrap();
+        assert_eq!(public[0]["tcp_fast_open"], true);
+        assert!(public[0].get("password").is_none());
+        row["protocol"] = json!("http");
+        assert!(catalog_entries(&[row.clone()]).is_err());
+        row["protocol"] = json!("socks");
+        row["tcp_fast_open"] = json!("true");
+        assert!(catalog_entries(&[row]).is_err());
+    }
     fn fixture() -> (tempfile::TempDir, PathBuf, u32, u32) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("report");

@@ -222,6 +222,13 @@ impl Coordinator {
                 if !valid_shape {
                     return Err(PreviewError::Invalid);
                 }
+                if matches!(operation, "tfo_on" | "tfo_off") {
+                    let tag = input["tag"].as_str().ok_or(PreviewError::Invalid)?;
+                    return Ok(self.remember(
+                        request.id(),
+                        preview::fast_open(store, tag, operation == "tfo_on")?,
+                    ));
+                }
                 let operation = match operation {
                     "disable" => Operation::Disable,
                     "delete" if now > 0 => Operation::Delete { now: now as u64 },

@@ -769,6 +769,91 @@ fn normalize_management_pool(files: &mut Files) -> Result<(), ImportError> {
     Ok(())
 }
 
+fn fast_open_stream() -> Value {
+    json!({"sockopt":{"tcpFastOpen":true}})
+}
+
+// Only manage the exact socket policy written here. Leave operator settings alone.
+fn fast_open_state<'a>(files: &'a Files, proxy: &Value) -> Option<(usize, bool, &'a Value)> {
+    let tag = proxy.get("tag")?.as_str()?;
+    if !residential_tag(tag)
+        || proxy["protocol"] != "socks"
+        || proxy.get("enabled").is_some_and(|v| v != true)
+        || proxy.get("deleted_at").is_some_and(|v| v != 0)
+    {
+        return None;
+    }
+    let mut entries = files.settings()["residential_exits"]
+        .as_array()?
+        .iter()
+        .filter(|e| e["tag"] == tag);
+    let entry = entries.next()?;
+    if entries.next().is_some()
+        || entry["dynamic"] == true
+        || proxy
+            .get("entry")
+            .is_some_and(|v| v["tag"] != tag || v["dynamic"] == true)
+    {
+        return None;
+    }
+    let exit = format!("{tag}-exit");
+    let mut matches = files.core()["outbounds"]
+        .as_array()?
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o["tag"] == exit);
+    let (index, outbound) = matches.next()?;
+    let [server] = outbound["settings"]["servers"].as_array()?.as_slice() else {
+        return None;
+    };
+    if matches.next().is_some()
+        || outbound["protocol"] != "socks"
+        || outbound.get("mux").is_some()
+        || outbound.get("proxySettings").is_some()
+        || peer(server)? != peer(proxy)?
+    {
+        return None;
+    }
+    let enabled = match (proxy.get("tcp_fast_open"), outbound.get("streamSettings")) {
+        (None, None) => false,
+        (Some(Value::Bool(true)), Some(stream)) if stream == &fast_open_stream() => true,
+        _ => return None,
+    };
+    Some((index, enabled, entry))
+}
+
+pub(crate) fn fast_open(
+    mut files: Files,
+    tag: &str,
+    enabled: bool,
+) -> Result<(Files, Vec<Value>), ImportError> {
+    let invalid = || ImportError("代理状态已变化或不支持 TCP Fast Open");
+    let mut proxies = array(files.pool(), "proxies")?
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p["tag"] == tag);
+    let (index, proxy) = proxies.next().ok_or_else(invalid)?;
+    let (out, current, entry) = fast_open_state(&files, proxy).ok_or_else(invalid)?;
+    if proxies.next().is_some() || current == enabled {
+        return Err(invalid());
+    }
+    let entries = vec![entry.clone()];
+    let proxy = files.pool.value_mut()["proxies"][index]
+        .as_object_mut()
+        .ok_or_else(invalid)?;
+    let outbound = files.core.value_mut()["outbounds"][out]
+        .as_object_mut()
+        .ok_or_else(invalid)?;
+    if enabled {
+        proxy.insert("tcp_fast_open".into(), json!(true));
+        outbound.insert("streamSettings".into(), fast_open_stream());
+    } else {
+        proxy.remove("tcp_fast_open");
+        outbound.remove("streamSettings");
+    }
+    Ok((files, entries))
+}
+
 /// Public catalog for the administrator. Authentication material stays in
 /// the private pool and is never copied into the worker's status channel.
 pub fn catalog(mut files: Files) -> Result<Vec<Value>, ImportError> {
@@ -799,6 +884,9 @@ pub fn catalog(mut files: Files) -> Result<Vec<Value>, ImportError> {
                 return Err(ImportError("代理记录无效"));
             }
             item.insert(key.into(), json!(value));
+        }
+        if let Some((_, enabled, _)) = fast_open_state(&files, proxy) {
+            item.insert("tcp_fast_open".into(), json!(enabled));
         }
         if proxy["protocol"] == "vmess" {
             for key in [
@@ -1179,6 +1267,19 @@ pub fn manage(
         _ => return Err(ImportError("代理协议无效")),
     };
     let upstream = peer(target.as_value()).ok_or(ImportError("代理地址或端口无效"))?;
+    if protocol != "socks"
+        || original_protocol != "socks"
+        || peer(&pool[index]).as_ref() != Some(&upstream)
+        || matches!(action, Manage::Delete { .. })
+    {
+        target
+            .value_mut()
+            .as_object_mut()
+            .ok_or(ImportError("代理记录无效"))?
+            .remove("tcp_fast_open");
+    } else if target.as_value()["tcp_fast_open"] == true {
+        outbound.value_mut()["streamSettings"] = fast_open_stream();
+    }
     if pool
         .iter()
         .enumerate()
@@ -1316,6 +1417,91 @@ pub fn manage(
 mod tests {
     use super::*;
     use crate::parse_fixed;
+    #[test]
+    fn fast_open_tracks_only_the_verified_endpoint() {
+        let tag = "residential-27";
+        let result = ProbeResult {
+            exit_ip: "8.8.8.8".parse().unwrap(),
+            country: "US".into(),
+            https_ms: 1,
+            doh_ms: 1,
+        };
+        let proxies = parse_fixed("1.1.1.1:80:fixture:synthetic-password").unwrap();
+        let fixture = || {
+            let files = Files::new(
+                json!({"public_ip":"8.8.8.8","ws_path":"/connect/fixture","residential_exits":[]}),
+                json!({"inbounds":[],"outbounds":[],"routing":{"rules":[]}}),
+                json!({"residential_exits":[]}),
+                "server { location = /connect/fixture {} }".into(),
+                None,
+                None,
+            )
+            .unwrap();
+            add_fixed(
+                files,
+                &[Verified {
+                    proxy: &proxies[0],
+                    protocol: Protocol::Socks,
+                    result: &result,
+                }],
+                "fixture",
+            )
+            .unwrap()
+            .0
+        };
+        assert_eq!(catalog(fixture()).unwrap()[0]["tcp_fast_open"], false);
+        for changes in [
+            json!({"port":81}),
+            json!({"address":"9.9.9.9"}),
+            json!({"protocol":"http"}),
+            json!({"label":"renamed"}),
+        ] {
+            let (files, _) = fast_open(fixture(), tag, true).unwrap();
+            let (files, _) = manage(
+                files,
+                tag,
+                Manage::Edit {
+                    changes: &changes,
+                    result: &result,
+                    server_ip: None,
+                },
+            )
+            .unwrap();
+            let kept = changes.get("label").is_some();
+            assert_eq!(files.pool()["proxies"][0]["tcp_fast_open"] == true, kept);
+            assert_eq!(
+                files.core()["outbounds"][0]["streamSettings"]["sockopt"]["tcpFastOpen"] == true,
+                kept
+            );
+        }
+        for key in ["streamSettings", "mux", "proxySettings"] {
+            let mut files = fixture();
+            files.core.value_mut()["outbounds"][0][key] = json!({});
+            assert!(fast_open(files, tag, true).is_err());
+        }
+        let mut files = fixture();
+        files.core.value_mut()["outbounds"][0]["settings"]["servers"][0]["port"] = json!(81);
+        assert!(fast_open(files, tag, true).is_err());
+        let mut files = fixture();
+        let duplicate = files.core()["outbounds"][0].clone();
+        files.core.value_mut()["outbounds"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
+        assert!(fast_open(files, tag, true).is_err());
+        let (files, _) = fast_open(fixture(), tag, true).unwrap();
+        let (files, _) = manage(files, tag, Manage::Disable).unwrap();
+        let (files, _) = manage(
+            files,
+            tag,
+            Manage::Enable {
+                result: &result,
+                server_ip: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(catalog(files).unwrap()[0]["tcp_fast_open"], true);
+    }
     #[test]
     fn catalog_exposes_editable_vmess_fields_without_credentials() {
         let files = Files::new(json!({}), json!({}), json!({}), String::new(), None,
