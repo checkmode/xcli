@@ -75,7 +75,7 @@ func TestSharedWindow(t *testing.T) {
         raise ValueError("window test did not execute")
 
 
-def pair(source, out, arch, floor, recall=False, confirm=False):
+def pair(source, out, arch, floor, recall=False, confirm=False, trace=False):
     build.verify(source)
     env = dict(
         os.environ,
@@ -97,6 +97,21 @@ def pair(source, out, arch, floor, recall=False, confirm=False):
         src = Path(shutil.copytree(source, tmp / "core", symlinks=True))
         build.verify(src)
         spec = build.overlay(src, tmp)
+        if trace:
+            path = tmp / "brutal.go"
+            body = build.replace(path.read_text(), "import (", 'import (\n "golang.org/x/sys/unix"')
+            anchor = "delay := smooth - base"
+            body = build.replace(body, anchor, anchor + """
+    old := d.rate
+    defer func() {
+        var ts unix.Timespec
+        if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err != nil { panic(err) }
+        fmt.Printf("LAB_RATE %d %d %d %d %d %d %d\\n",
+            ts.Nano(), elapsed, base, smooth, old, delivered, d.rate)
+    }()
+""")
+            path.write_text(body)
+            subprocess.run(["gofmt", "-w", path], check=True)
         if recall or confirm:
             import hy2_recall
 
@@ -152,5 +167,6 @@ if __name__ == "__main__":
     variants.add_argument("--floor", action="store_true")
     variants.add_argument("--recall", action="store_true")
     variants.add_argument("--confirm", action="store_true")
+    variants.add_argument("--trace-rate", action="store_true")
     args = parser.parse_args()
-    pair(args.source, args.out, args.arch, args.floor, args.recall, args.confirm)
+    pair(args.source, args.out, args.arch, args.floor, args.recall, args.confirm, args.trace_rate)

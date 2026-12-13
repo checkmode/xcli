@@ -3534,3 +3534,46 @@ The reported due time extrapolates the last pre-upload reset only.
 Later samples can invalidate that projection. Read intervals directly
 for observed transitions. Minimum events come from the diagnostic
 client only. Neither debug logging nor this overlay is for deployment.
+
+### Randomized upload pairs and server recovery
+
+Use three separate offline arm64 Linux containers on a local host.
+In each, run one group (0, 1 or 2) with the original client, scoped
+candidate and no debug flags. Save stdout to random-0.jsonl through
+random-2.jsonl. Python 3.13, seed 20261214. The schedule shuffles
+one offset per group from each of 7–9, 10–12 and 13–15 seconds, then
+shuffles order within groups. Each offset gets one fresh matched pair,
+alternating which mode starts. Upload probes follow the upload. The
+other load is unchanged from the continuous runner. Each trial lasts
+30 seconds and requires a new session, final echo and policy check.
+
+```sh
+python3 -B tests/rewrite/hy2_offset_pairs.py /lab/stock /lab/candidate 20261214 "$group"
+python3 -B tests/rewrite/check_hy2_offset_pairs.py 20261214 random-0.jsonl random-1.jsonl random-2.jsonl
+python3 -B tests/rewrite/test_hy2_offset_pairs.py
+```
+
+Paired rows always list stock then Bounded. Blocks count completed 64 KiB
+reads at seconds 1, 2, 3, 4, 4.25 and 4.5. The checker retains all pairs
+and separately shows those meeting both timing limits. The sign count
+enumerates flips of the measured upload completion differences in
+microseconds. These are descriptive because groups share a host and
+the starting mode alternates deterministically.
+
+For decision traces, build a separate diagnostic server from the same
+verified source. In a fourth offline container use its stock and
+candidate binaries. Keep these three windows separate from paired data.
+
+```sh
+python3 -B tests/rewrite/build_hy2_fair.py "$src" ./rate --arch arm64 --trace-rate
+python3 -B tests/rewrite/hy2_scoped_soak.py /lab/stock /lab/candidate bounded --trace-windows 3 > rate-control.jsonl
+python3 -B tests/rewrite/check_hy2_rate.py rate-control.jsonl
+```
+
+The trace records window-relative monotonic seconds, ACK observation
+duration, minimum and smoothed RTT in ns, old rate, acknowledged rate
+and new base rate in bytes/s for intervals passing the controller's
+minimum-volume check. Threshold times are ms since simulated recovery
+at second 4, restricted to observations before the last download read.
+Null means no such observation. Delivery counts QUIC-acknowledged bytes
+and differs from application payload. Diagnostic logging adds overhead.

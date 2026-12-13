@@ -71,6 +71,17 @@ def watch_bbr(log, start, done):
             time.sleep(0.005)
 
 
+def rate_events(path, origin):
+    events = []
+    for line in path.read_bytes().splitlines():
+        if line.startswith(b"LAB_RATE "):
+            stamp, elapsed, base, smooth, old, delivered, rate = map(int, line.split()[1:])
+            t = stamp / 1e9 - origin
+            if t >= 0:
+                events.append([round(t, 6), elapsed, base, smooth, old, delivered, rate])
+    return events
+
+
 def minimum_events(path, origin, first):
     events = []
     for line in path.read_bytes().splitlines():
@@ -202,6 +213,7 @@ def run(stock, server, mode, count, offset=10):
                         elapsed=now() - started,
                         marks=marks,
                         up=seconds,
+                        rates=rate_events(log, origin),
                         minimum=minimum_events(root / "client.log", origin, index == 0),
                         bbr=monitor.result(timeout=1) if monitor else None,
                         sent=relative(sent),
