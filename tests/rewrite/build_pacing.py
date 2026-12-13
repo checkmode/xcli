@@ -16,8 +16,9 @@ def render(raw):
     text = raw.decode().replace("type BrutalSender struct {", """type BrutalSender struct {
         trial *deliveryControl""").replace("bs.pacer = ", """
     mode := os.Getenv("XCLI_PACING_FIXTURE")
-    if mode == "adaptive" || mode == "flight" || mode == "rapid" {
-        bs.trial = &deliveryControl{rate: bs.bps, flightOnly: mode == "flight", rapid: mode == "rapid"}
+    if mode == "adaptive" || mode == "flight" || mode == "rapid" || mode == "credit" {
+        bs.trial = &deliveryControl{rate: bs.bps, flightOnly: mode == "flight", rapid: mode == "rapid" || mode == "credit",
+            compensate: mode == "credit" && !disableLossCompensation}
     }
     bs.pacer = """).replace("return congestion.ByteCount(float64(bs.bps)", """
         if bs.trial != nil && !bs.trial.flightOnly { return bs.trial.rate }
@@ -25,7 +26,12 @@ def render(raw):
     if b.trial != nil && b.rttStats.MinRTT() > 0 {
         cwnd = congestion.ByteCount(float64(b.trial.rate) * b.rttStats.MinRTT().Seconds() * 1.25)
     }
-    if cwnd < b.maxDatagramSize""").replace("b.updateAckRate(currentTimestamp)", """
+    if cwnd < b.maxDatagramSize""").replace("b.pacer.SentPacket(sentTime, bytes)", """
+    if b.trial != nil && b.trial.compensate {
+        b.trial.expire(time.Duration(sentTime), b.bps)
+    }
+    b.pacer.SentPacket(sentTime, bytes)
+    """).replace("b.updateAckRate(currentTimestamp)", """
     b.updateAckRate(currentTimestamp)
     if b.trial != nil && b.rttStats != nil {
         b.trial.observe(time.Duration(eventTime), b.rttStats.MinRTT(), b.rttStats.SmoothedRTT(),

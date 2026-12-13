@@ -48,7 +48,7 @@ run_case() {
         streams=$1 layer=$2 mux=$3 loss=$4 soak=$5
         systemd-run --expand-environment=no --quiet --wait --collect --pipe \
             --setenv="XRAY=${XRAY:-/usr/local/lib/xcli/xray}" \
-            --setenv="BENCH_WINDOWS=${windows:-1}" --setenv="BENCH_WAVE=${wave:-0}" \
+            --setenv="BENCH_RESTORE=${restore:-100}" --setenv="BENCH_WINDOWS=${windows:-1}" --setenv="BENCH_WAVE=${wave:-0}" \
             --setenv="BENCH_COMPENSATION=${compensation:-1}" --setenv="BENCH_CONTROL=${control:-off}" --setenv="BENCH_STEP=${step:-0}" \
             --setenv="BENCH_FLOW_CAP=${flow_cap:-0}" --setenv="BENCH_BRUTAL_MBPS=${flow_rate:-60}" \
             --setenv="BENCH_FLOW=${flow:-0}" --setenv="BENCH_GROUP=${group:-off}" --setenv="BENCH_PATTERN=${pattern:-0}" --setenv="BENCH_DEMAND=${demand:-off}" --setenv="BENCH_METER=${meter:-off}" --setenv="BENCH_PLAIN_PATH=${plain_path:-0}" --setenv="BENCH_RESERVE_BURST=${reserve_burst:-0}" --setenv="BENCH_TRIAL_SERVER=${BENCH_TRIAL_SERVER:-}" \
@@ -142,17 +142,21 @@ case "${1:-baseline}" in
         flow=3 flow_cap=100 exit_edge=1 exit_delay=20 step=1 wave=1 compensation=0 windows=45
         control=${1##*-}
         run_case 1 hysteria 0 0% 0 ;;
-    dial-hy2-wave-adaptive|dial-hy2-wave-flight|dial-hy2-wave-rapid|dial-hy2-wave-rapid-weak|dial-hy2-wave-rapid-steady|dial-hy2-wave-rapid-fixed)
+    dial-hy2-wave-credit-pair|dial-hy2-wave-credit-narrow|dial-hy2-wave-credit|dial-hy2-wave-credit-weak|dial-hy2-wave-credit-steady|dial-hy2-wave-credit-fixed|\
+dial-hy2-wave-adaptive|dial-hy2-wave-flight|dial-hy2-wave-rapid|dial-hy2-wave-rapid-weak|dial-hy2-wave-rapid-steady|dial-hy2-wave-rapid-fixed)
         test -n "${BENCH_TRIAL_SERVER:-}"
         flow=3 flow_cap=100 exit_edge=1 exit_delay=20 loss=0% step=1 wave=1
+        baseline=stock
         candidate=${1#dial-hy2-wave-}
         candidate=${candidate%%-*}
         case "$1" in
             *-weak) loss=0.25% ;;
             *-steady) step=0 ;;
+            *-narrow) restore=65 ;;
+            *-pair) baseline=rapid ;;
             *-fixed) compensation=0 ;;
         esac
-        for control in stock "$candidate" "$candidate" stock stock "$candidate"; do
+        for control in "$baseline" "$candidate" "$candidate" "$baseline" "$baseline" "$candidate"; do
             run_case 1 hysteria 0 "$loss" 0
         done ;;
     dial-hy2-step|dial-hy2-step-weak|dial-hy2-steady|dial-hy2-fixed|dial-hy2-fixed-weak)

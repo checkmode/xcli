@@ -128,7 +128,8 @@ def trial(row, loss, mode, width, rate, exit_rtt=40, digest=None, arm=None):
                 **{op: event(r, width, op, chain, sustained) for op, r in zip("du", row["events"])})
 
 
-def compare(rows, loss, digest=None, exit_rtt=40, mode="short", *, controller=False):
+def compare(rows, loss, digest=None, exit_rtt=40, mode="short", *, controller=False, baseline="stock"):
+    check(baseline == "stock" or (baseline == "rapid" and controller == "credit"), "wrong baseline")
     check(not controller or mode == "cap", "pacing trial must be capped")
     check(mode in ("short", "long", "cc", "cap", "paced"), "unknown comparison")
     sustained = mode != "short"
@@ -145,8 +146,8 @@ def compare(rows, loss, digest=None, exit_rtt=40, mode="short", *, controller=Fa
         order = (60, 85, 85, 60, 60, 85)
     if controller:
         candidate = "adaptive" if controller is True else controller
-        check(candidate in ("adaptive", "flight", "rapid"), "unknown controller")
-        order = ("stock", candidate, candidate, "stock", "stock", candidate)
+        check(candidate in ("adaptive", "flight", "rapid", "credit"), "unknown controller")
+        order = (baseline, candidate, candidate, baseline, baseline, candidate)
     for row, arm in zip(rows, order):
         width = 1 if chain or cc else arm
         rate = arm if cc and not controller else 60

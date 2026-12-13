@@ -31,6 +31,27 @@ class Wave(unittest.TestCase):
             with self.assertRaises(ValueError):
                 audit(rows, mode, "a"*64)
 
+    def test_credit_profiles_do_not_mix(self):
+        rows = [sample(c) for c in "rapid credit credit rapid rapid credit".split()]
+        for r in rows:
+            if r["control"] == "rapid":
+                for a in r["fresh"]:
+                    a[1] += 250_000_000
+        report = audit(rows, "credit-pair", "a"*64)
+        self.assertEqual(report["arms"][0]["control"], "rapid")
+        self.assertEqual([p["p95_reduction"] for p in report["gain_pct"]], [50]*3)
+        with self.assertRaises(ValueError):
+            audit(rows, "credit", "a"*64)
+        for r in rows:
+            if r["control"] == "rapid":
+                r["control"] = "stock"
+            for i in (1, 3):
+                r["changes"][i][0] = 65
+        audit(rows, "credit-narrow", "a"*64)
+        for mode in ("credit", "credit-steady", "credit-pair"):
+            with self.assertRaises(ValueError):
+                audit(rows, mode, "a"*64)
+
     def test_missing_or_late(self):
         for key in ("fresh", "changes"):
             r = sample("rapid")

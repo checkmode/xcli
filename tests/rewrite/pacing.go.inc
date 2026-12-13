@@ -3,15 +3,42 @@
 // from tiny application-limited ACK bursts or count idle time as delivery.
 type deliveryControl struct {
     flightOnly, rapid bool
-    clean bool
+    clean, compensate bool
+    allowance, until, idleAt time.Duration
     rate, delivered congestion.ByteCount
     start, last time.Duration
+}
+
+// Express unused nominal pacing time as duration at a 25% premium.
+// The deadline is checked on sends as well as ACKs, including after silence.
+func (d *deliveryControl) expire(now time.Duration, ceiling congestion.ByteCount) {
+    if d.idleAt != 0 && now >= d.idleAt {
+        d.cancel(ceiling)
+        d.idleAt = 0
+        return
+    }
+    if d.until != 0 && now >= d.until {
+        d.until = 0
+        d.rate = min(d.rate, ceiling)
+        d.clean = false
+    }
+}
+
+func (d *deliveryControl) cancel(ceiling congestion.ByteCount) {
+    d.allowance, d.until = 0, 0
+    d.rate = min(d.rate, ceiling)
+    d.clean = false
 }
 
 func (d *deliveryControl) observe(now, base, smooth time.Duration, ceiling congestion.ByteCount, packets []congestion.AckedPacketInfo) {
     if base <= 0 || smooth <= 0 || len(packets) == 0 { return }
     interval := max(80*time.Millisecond, 2*base)
+    if d.compensate {
+        d.expire(now, ceiling)
+        d.idleAt = now+3*interval
+    }
     if d.last == 0 || now < d.last || now-d.last > 3*interval {
+        if d.compensate { d.cancel(ceiling) }
         d.start, d.delivered, d.clean = now, 0, false
     }
     d.last = now
@@ -21,9 +48,25 @@ func (d *deliveryControl) observe(now, base, smooth time.Duration, ceiling conge
     defer func() { d.start, d.delivered = now, 0 }()
     previous := d.clean
     d.clean = false
-    if d.delivered < 16*1024 { return }
+    if d.delivered < 16*1024 {
+        if d.compensate { d.cancel(ceiling) }
+        return
+    }
     delivered := congestion.ByteCount(float64(d.delivered) / elapsed.Seconds())
     delay := smooth-base
+    if d.compensate {
+        loaded := delivered >= d.rate*7/10
+        if !loaded || elapsed > 2*interval {
+            d.cancel(ceiling)
+        } else if d.rate < ceiling {
+            saved := time.Duration(float64(elapsed) * (1-float64(d.rate)/float64(ceiling)))
+            d.allowance = min(4*time.Second, d.allowance+4*saved)
+        }
+        if d.until != 0 {
+            if loaded && delay < max(3*time.Millisecond, base/12) { return }
+            d.cancel(ceiling)
+        }
+    }
     switch {
     case delay > max(8*time.Millisecond, base/5):
         // Drain the backlog but limit damage from a single delayed ACK batch.
@@ -34,5 +77,9 @@ func (d *deliveryControl) observe(now, base, smooth time.Duration, ceiling conge
         step := d.rate/16
         if previous && d.clean { step = d.rate/4 }
         d.rate = min(ceiling, d.rate+step)
+        if d.compensate && previous && d.clean && d.rate == ceiling && d.allowance >= interval {
+            d.rate = ceiling + ceiling/4
+            d.until, d.allowance = now+d.allowance, 0
+        }
     }
 }

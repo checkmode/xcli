@@ -10,7 +10,7 @@ def main():
     if (not parent or parent == os.readlink("/proc/self/ns/net")
             or os.listdir("/sys/class/net") != ["lo"]
             or os.getenv("BENCH_FLOW_CAP") != "100"
-            or os.getenv("BENCH_CONTROL") not in ("stock", "adaptive", "flight", "rapid")):
+            or os.getenv("BENCH_CONTROL") not in ("stock", "adaptive", "flight", "rapid", "credit")):
         raise RuntimeError("private pacing fixture required")
     loss = os.environ["BENCH_LOSS"]
     if loss not in ("0%", "0.25%"):
@@ -32,7 +32,10 @@ def main():
             if os.environ["BENCH_STEP"] == "1":
                 schedule = ((2, 35), (6, 100))
                 if os.getenv("BENCH_WAVE") == "1":
-                    schedule = ((2, 35), (4, 100), (6, 25), (8, 100))
+                    restore = int(os.getenv("BENCH_RESTORE", "100"))
+                    if restore not in (65, 100):
+                        raise ValueError("unexpected downstream rate")
+                    schedule = ((2, 35), (4, restore), (6, 25), (8, restore))
                 for offset, rate in schedule:
                     time.sleep(max(0, offset-(time.monotonic_ns()-origin)/1e9))
                     start = time.monotonic_ns()-origin

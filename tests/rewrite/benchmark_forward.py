@@ -204,9 +204,9 @@ WINDOWS = int(os.getenv("BENCH_WINDOWS", "1"))
 if WINDOWS != 1 and not (WINDOWS == 45 and WAVE and CONTROL in ("stock", "rapid")
                           and os.getenv("BENCH_COMPENSATION") == "0" and os.getenv("BENCH_STEP") == "1"):
     raise ValueError("invalid stability trial")
-if (WAVE and CONTROL == "off") or (not WAVE and CONTROL in ("flight", "rapid")):
+if (WAVE and CONTROL == "off") or (not WAVE and CONTROL in ("flight", "rapid", "credit")):
     raise ValueError("invalid wave profile")
-if CONTROL != "off" and (CONTROL not in ("stock", "adaptive", "flight", "rapid") or not TRIAL_SERVER
+if CONTROL != "off" and (CONTROL not in ("stock", "adaptive", "flight", "rapid", "credit") or not TRIAL_SERVER
         or RESERVE != "off" or os.getenv("BENCH_FLOW") != "3" or os.getenv("BENCH_FLOW_CAP") != "100"
         or RATE != 60 or ROLLOVER or os.getenv("BENCH_STEP") not in ("0", "1")):
     raise ValueError("invalid controller profile")

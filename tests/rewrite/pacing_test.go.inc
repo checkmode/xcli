@@ -126,3 +126,75 @@ func TestRapidRequiresTwoLoadedSamples(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoveryAllowance(t *testing.T) {
+	const ceiling = 7500000
+	const base = 40 * time.Millisecond
+	const window = 2 * base
+	t.Setenv("XCLI_PACING_FIXTURE", "credit")
+	for _, off := range []bool{false, true} {
+		s := NewBrutalSender(ceiling, off)
+		s.SetRTTStatsProvider(pacingRTT{})
+		d := s.trial
+		if d == nil || d.compensate == off {
+			t.Fatal("compensation selection")
+		}
+		now := time.Second
+		feed := func(n congestion.ByteCount, delay time.Duration) {
+			d.observe(now, base, base+delay, ceiling, []congestion.AckedPacketInfo{{BytesAcked: n}})
+			if d.rate > ceiling*5/4 || d.rate < ceiling/10 {
+				t.Fatal("bounds", d.rate)
+			}
+			now += window
+		}
+		for range 8 {
+			feed(600000, 0)
+		}
+		if d.rate != ceiling || d.allowance != 0 {
+			t.Fatal("unearned credit")
+		}
+		feed(300000, 20*time.Millisecond)
+		for range 40 {
+			feed(330000, 5*time.Millisecond)
+		}
+		if !off && d.allowance != 4*time.Second {
+			t.Fatal("credit cap", d.allowance)
+		}
+		for range 5 {
+			feed(600000, 0)
+		}
+		if off {
+			if d.rate != ceiling || d.allowance != 0 || d.until != 0 {
+				t.Fatal("disabled compensation must respect ceiling")
+			}
+			continue
+		}
+		if d.rate != ceiling*5/4 || d.until == 0 || d.allowance != 0 {
+			t.Fatal("missing recovery", *d)
+		}
+		active := *d
+		feed(750000, 5*time.Millisecond)
+		if d.rate != ceiling || d.until != 0 {
+			t.Fatal("queue did not cancel boost")
+		}
+		*d = active
+		feed(1000, 0)
+		if d.rate != ceiling || d.until != 0 {
+			t.Fatal("sparse sample did not cancel boost")
+		}
+		*d = active
+		s.OnPacketSent(monotime.Time(d.idleAt), 0, 0, 100, true)
+		if d.rate != ceiling || d.until != 0 {
+			t.Fatal("idle expiry")
+		}
+		*d = active
+		until := d.until
+		for now < until {
+			feed(750000, 0)
+		}
+		s.OnPacketSent(monotime.Time(until), 0, 0, 100, true)
+		if d.rate != ceiling || d.until != 0 {
+			t.Fatal("deadline expiry")
+		}
+	}
+}

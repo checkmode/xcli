@@ -6,15 +6,16 @@ from statistics import median
 
 from check_flow import compare, check, latency, trial, resources, summarize
 
-MODES = ("adaptive", "flight", "rapid", "rapid-weak", "rapid-steady", "rapid-fixed")
+MODES = ("adaptive", "flight", "rapid", "rapid-weak", "rapid-steady", "rapid-fixed",
+         "credit", "credit-weak", "credit-steady", "credit-fixed", "credit-narrow", "credit-pair")
 SECOND = 10**9
 WINDOWS = {"initial": (0, 2), "drop1": (2, 4), "restore1": (4, 6),
            "drop2": (6, 8), "restore2": (8, 9)}
 
 
-def opens(row, steady, *, reused=False):
+def opens(row, steady, *, reused=False, restore=100):
     changes = row["changes"]
-    expected = () if steady else ((2, 35), (4, 100), (6, 25), (8, 100))
+    expected = () if steady else ((2, 35), (4, restore), (6, 25), (8, restore))
     check(len(changes) == len(expected), "wrong change count")
     for (rate, start, end), (offset, target) in zip(changes, expected):
         check(rate == target and type(start) is int and type(end) is int
@@ -75,14 +76,17 @@ def audit(rows, mode, digest):
     check(mode in MODES and all("window" not in r for r in rows), "wrong wave mode")
     check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)
           and all(r["digest"] == digest for r in rows), "wrong trial executable")
-    check(all(r.get("compensation", True) is (mode != "rapid-fixed") for r in rows),
+    check(all(r.get("compensation", True) is (not mode.endswith("-fixed")) for r in rows),
           "wrong compensation")
     candidate = mode.split("-")[0]
-    report = compare(rows, "0.25%" if mode.endswith("-weak") else "0%", mode="cap", controller=candidate)
+    baseline = "rapid" if mode.endswith("-pair") else "stock"
+    report = compare(rows, "0.25%" if mode.endswith("-weak") else "0%", mode="cap",
+                     controller=candidate, baseline=baseline)
     report.update(profile=mode, digest=digest)
     for row, result in zip(rows, report["results"]):
-        result.update(control=row["control"], **opens(row, mode.endswith("-steady")))
-    for name, arm in zip(("stock", candidate), report["arms"]):
+        restore = 65 if mode.endswith("-narrow") else 100
+        result.update(control=row["control"], **opens(row, mode.endswith("-steady"), restore=restore))
+    for name, arm in zip((baseline, candidate), report["arms"]):
         group = [r for r in report["results"] if r["control"] == name]
         arm.update(control=name, max_lag_ms=max(r["max_lag_ms"] for r in group))
         windows = {}
@@ -95,7 +99,7 @@ def audit(rows, mode, digest):
         arm.update(first_ms=latency(all_times), windows=windows, above_500=sum(t > 500 for t in all_times))
     for i, pair in enumerate(report["gain_pct"]):
         arms = {r["control"]: r["first_ms"]["p95"] for r in report["results"][2*i:2*i+2]}
-        pair["p95_reduction"] = round(100*(1-arms[candidate]/arms["stock"]), 2)
+        pair["p95_reduction"] = round(100*(1-arms[candidate]/arms[baseline]), 2)
     return report
 
 
