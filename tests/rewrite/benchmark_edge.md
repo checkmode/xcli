@@ -2761,3 +2761,38 @@ The last measured process sample precedes this drain. Include the
 first upload in all-window results and separate the later three
 uploads to expose learning cost. Report the entire prefix as well
 as first opens. No real provider should be used for these modes.
+
+### Forecast under shifting idle intervals
+
+Build the same split-exit server as the Forecast comparison.
+Use the four modes below in isolated units on a synthetic test host.
+Each invocation holds two connections across all 45 windows.
+
+```sh
+set -eu
+digest=$(shasum -a 256 "$trial" | cut -d' ' -f1)
+for profile in clean weak; do
+    for arm in cadence forecast; do
+        python3 run_edge_remote.py "$host" "dial-hy2-idle-$profile-$arm" \
+            --trial-server "$trial" > "$profile-$arm.jsonl"
+    done
+    python3 check_forecastsoak.py "$profile" "$profile-cadence.jsonl" \
+        "$profile-forecast.jsonl" "$digest" > "$profile.json"
+done
+```
+
+The first 15 windows follow the regular schedule. Before windows
+16–30 add 100, 300 and 480 ms cyclically to the quiet interval
+before the next pair of persistent checks. The last 15 windows
+return to regular timing. This changes demand timing without
+moving scheduled probes inside either active phase. The total
+additional quiet time is 4.4 s. The same synthetic users and
+processes span all blocks. The blocks are dependent observations.
+
+Reconcile every carried pre-authentication socket with raw listener
+counts and the mapped counter. Inspect process descriptors again
+after the final 1.5 s drain with both persistent connections still
+open. The checker rejects missing or extra windows, misplaced
+or out-of-range idle delays, unmatched request series, a final
+outstanding spare and an unexpected receive overlay. Use --partial
+only for diagnostics with equal prefixes.

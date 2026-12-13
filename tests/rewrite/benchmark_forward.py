@@ -219,7 +219,7 @@ LEASE = os.getenv("BENCH_LEASE") in ("1", "2")
 LIMITS = ("base", "elastic", "revoke", "lease") if CROSS_WINDOW else ("base", "lease" if LEASE else "trim")
 DUAL_HISTORY = (WINDOWS in (4, 45) and CROSS_WINDOW and MARGIN == "lease" and SHARE and SPLIT_EXIT
                 and GROUP in ("join", "cadence", "follow", "forecast"))
-if GROUP in ("follow", "forecast") and not (DUAL_HISTORY and WINDOWS == 4 and os.getenv("BENCH_PROBE_US") == "30000"):
+if GROUP == "follow" and not (DUAL_HISTORY and WINDOWS == 4 and os.getenv("BENCH_PROBE_US") == "30000"):
     raise ValueError("history policy requires the early repeat comparison")
 FLIGHT_TRACE = os.getenv("BENCH_FLIGHT_TRACE") == "1"
 if (MARGIN != "off" or FLIGHT_TRACE or LEASE) and not (SPLIT_EXIT and MARGIN in LIMITS
@@ -246,7 +246,9 @@ if UPLOAD_MIB and not (UPLOAD_MIB in (2, 8) and FACTOR == 6 and CONTROL == "boun
                        and os.getenv("BENCH_RESTORE") == "100" and os.getenv("BENCH_COMPENSATION") == "1"):
     raise ValueError("invalid upload timing profile")
 ARRIVAL = FACTOR == 6 and CONTROL == "bounded" and GROUP in ("recovery", "join")
-ENDURANCE = (WINDOWS == 45 and DUAL_HISTORY and GROUP == "cadence" and PROBE_US == 30000
+TRACE_OPEN = os.getenv("BENCH_TRACE_OPEN") == "1"
+IDLE_TEST = TRACE_OPEN and WINDOWS == 45 and DUAL_HISTORY and GROUP in ("cadence", "forecast") and PROBE_US == 30000
+ENDURANCE = IDLE_TEST or (WINDOWS == 45 and DUAL_HISTORY and GROUP == "cadence" and PROBE_US == 30000
              and os.getenv("BENCH_RX_DETAIL") == "1" and os.getenv("BENCH_RX_MODE") in ("base", "glide")
              and os.getenv("BENCH_STREAM_KIB") == "8192")
 if PROBE_US != 62500 and not ENDURANCE and not ((ARRIVAL or (DUAL_HISTORY and WINDOWS == 4)) and PROBE_US in (30000, 95000)):
@@ -298,8 +300,7 @@ if (RX_DETAIL and RX_MODE not in ("base", "adaptive", "early", "glide", "restore
     raise ValueError("invalid early receive comparison")
 if RX_MODE != "off" and (RX_MODE, STREAM_KIB) not in (("base", 8192), ("fixed", 704), ("adaptive", 704), ("early", 704), ("glide", 8192), ("restore", 8192)):
     raise ValueError("invalid receive mode")
-TRACE_OPEN = os.getenv("BENCH_TRACE_OPEN") == "1"
-if (TRACE_OPEN or GROUP == "forecast") and not (TRACE_OPEN and DUAL_REPEAT and WINDOWS == 4
+if (TRACE_OPEN or GROUP == "forecast") and not (TRACE_OPEN and DUAL_REPEAT and DUAL_RUN
         and GROUP in ("forecast", "cadence") and PROBE_US == 30000 and not STREAM_KIB):
     raise ValueError("invalid forecast comparison")
 if SHARE and not (WAVE and (WINDOWS == 1 or DUAL_RUN) and CONTROL in ("stock", "rapid", "balance", "catchup", "pulse", "bounded", "slope")):
@@ -1032,6 +1033,13 @@ def sustained_peers(ports, target, processes, gate, start_cpu):
     with contextlib.ExitStack() as stack, ThreadPoolExecutor(max_workers=2) as pool:
         sockets = [stack.enter_context(peer_socket(port, i)) for i, port in enumerate(ports)]
         for index in range(WINDOWS):
+            if IDLE_TEST:
+                # Shift the next burst without changing any active transfer clocks.
+                idle_ms = (100, 300, 480)[index % 3] if 15 <= index < 30 else 0
+                before_idle = time.monotonic_ns()
+                if idle_ms:
+                    time.sleep(idle_ms/1000)
+                idle_ns = time.monotonic_ns()-before_idle
             def actor(i):
                 def connect():
                     return peer_socket(ports[i], i)
@@ -1059,6 +1067,10 @@ def sustained_peers(ports, target, processes, gate, start_cpu):
                 if len(heads) != 2:
                     raise RuntimeError("missing peer head")
                 opening.update(raw_listeners=raw, carried=carried, heads=heads)
+                if IDLE_TEST:
+                    opening.update(idle_ms=idle_ms, idle_ns=idle_ns)
+                    if index == WINDOWS-1:
+                        opening["drained"] = counters(processes)
             if [p["accepts"] for p in peers] != expected or [a-u for a, u in zip(counts, unused)] != expected:
                 raise RuntimeError("unexpected exit or persistent reconnect")
             out = reserve_metrics(None, start_cpu)

@@ -33,7 +33,7 @@ def summarize(windows):
 
 
 def audit(rows, arm, digest, partial=False, *, repeat_us=None, weak=False, endurance=False):
-    check(not endurance or (repeat_us == 30000 and arm == "cadence"), "invalid endurance settings")
+    check(not endurance or (repeat_us == 30000 and arm in ("cadence", "forecast")), "invalid endurance settings")
     count = COUNT if repeat_us is None or endurance else 4
     check((repeat_us is None and not weak) or
           (repeat_us in (30000, 62500, 95000) and arm in ("join", "cadence", "follow", "forecast")), "bad repeat")

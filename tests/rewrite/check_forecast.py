@@ -11,14 +11,14 @@ from check_share import SECOND, check
 ORDER = ("cadence", "forecast", "forecast", "cadence", "cadence", "forecast")
 
 
-def openings(rows, arm):
+def openings(rows, arm, *, count=4):
     previous = [0, 0]
     result = []
     for i, row in enumerate(rows):
         raw, carried = row["raw_listeners"], row["carried"]
         check(len(raw) == len(carried) == 2 and all(type(n) is int and n >= 0 for n in raw+carried),
               "invalid raw exit counts")
-        check(carried == [0, 0] or (arm == "forecast" and i in (1, 2) and carried == [0, 1]),
+        check(carried == [0, 0] or (arm == "forecast" and 1 <= i < count-1 and carried == [0, 1]),
               "unexpected prediction balance")
         check([n+x-y for n, x, y in zip(raw, previous, carried)] == row["listeners"] and
               row["raw_prepared"] == row["cumulative"]["prepared"]+sum(carried), "unreconciled predictions")

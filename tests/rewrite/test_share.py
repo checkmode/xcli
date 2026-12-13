@@ -216,6 +216,39 @@ class Shared(unittest.TestCase):
             endurance(base[:-1], glide[:-1], "clean", "a"*64)
         with self.assertRaises(ValueError):
             endurance(base, glide, "weak", "a"*64)
+        from check_forecastsoak import compare as idle
+        cadence, forecast_rows = deepcopy(base), deepcopy(glide)
+        for name, group in (("cadence", cadence), ("forecast", forecast_rows)):
+            extra = 0
+            for i, row in enumerate(group):
+                for key in ("stream_kib", "rx_mode", "credit"):
+                    del row[key]
+                row["outbound"]["group"] = name
+                delay = (100, 300, 480)[i % 3] if 15 <= i < 30 else 0
+                extra += delay*10**6
+                row.update(raw_prepared=row["cumulative"]["prepared"], carried=[0, 0],
+                           raw_listeners=row["listeners"][:], idle_ms=delay, idle_ns=delay*10**6,
+                           heads=[[phase*20*10**9+j*10**6 for j in (80, 81, 120, 160, 200)] for phase in range(2)])
+                row["offset_ns"] += extra
+            group[-1]["drained"] = group[-1]["peers"][0]["resources"][-1]
+        forecast_rows[35]["carried"][1] = 1
+        forecast_rows[35]["raw_listeners"][1] += 1
+        forecast_rows[35]["raw_prepared"] += 1
+        forecast_rows[36]["raw_listeners"][1] -= 1
+        forecast_rows[36]["heads"][0][:2] = [-500000000, -499000000]
+        r = idle(cadence, forecast_rows, "clean", "a"*64)
+        self.assertTrue(r["complete"])
+        self.assertEqual(r["runs"]["forecast"]["blocks"][2]["download"]["prepared"], 1)
+        self.assertEqual(r["blocks"][1]["first40"]["reference"]["n"], 600)
+        self.assertFalse(idle(cadence[:2], forecast_rows[:2], "clean", "a"*64, partial=True)["complete"])
+        for i, field, bad in ((17, "idle_ms", 0), (22, "idle_ns", 0), (35, "raw_prepared", 0),
+                              (36, "carried", [0, 1]), (44, "drained", {}), (44, "carried", [0, 1])):
+            saved = forecast_rows[i][field]
+            forecast_rows[i][field] = bad
+            with self.assertRaises(ValueError):
+                idle(cadence, forecast_rows, "clean", "a"*64)
+            forecast_rows[i][field] = saved
+
         glide[0]["peers"][1]["fresh"] = base[0]["peers"][1]["fresh"]
         with self.assertRaises(ValueError):
             endurance(base, glide, "clean", "a"*64)
