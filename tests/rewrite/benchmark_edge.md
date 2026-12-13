@@ -4992,3 +4992,76 @@ Use the first growth event at or above rate times 12,500 bytes to locate
 when the receive window reached one nominal bandwidth-delay product
 at 100 ms. This diagnostic uses the configured simulator rate only after
 the run. It does not establish the rate available on a real path.
+
+### Reuse a rate estimate within one HY2 connection
+
+Use the preceding Rebound test build with TestConnectionHint. Verify the
+Go race test ran. The original QUIC connection and stream controller
+files are separately hash checked. Use only in isolated guests. Repeat
+three rotations with independent boots per second-cycle rate, in order
+80, 20, 40 Mbps. Use default (trace, 8192), burst (burst, 384) and
+hint (hint, 384) as arm names (policy, initial KiB). The first cycle
+always has 80 Mbps upstream. The guest runs
+
+```sh
+XCLI_LAB_CREDIT="$policy" python3 -B /tests/rewrite/hy2_scoped_soak.py \
+  /binlab/stock /binlab/rebound bounded --rtt 100 --trace-windows 2 \
+  --upstream-ms 105 --upstream-mbps 80 --next-rate "$next" \
+  --stream-kib "$initial" --max-kib 8192 > /lab.log
+/bin/busybox cat /lab.log
+echo FINISHED
+```
+
+Run this in tests/rewrite for each second-cycle rate, with logs named by
+rotation and arm. The verifier checks that the first cycle has no reuse
+and only the hint arm in the second cycle reports a seed, linked to the
+upload stream. The five fields are stream ID, age in ns, cached estimate,
+fresh estimate and seed in bytes. This verifier expects an eligible cached
+estimate and is not intended for expiration tests.
+
+```sh
+python3.13 -B check_hy2_upstream.py --adaptive --stream-rtt 100 \
+  --rate 80 --next-rate "$next" \
+  0default.log 0burst.log 0hint.log 1burst.log 1hint.log 1default.log \
+  2hint.log 2default.log 2burst.log
+```
+
+For idle expiry use three boots per command below, 100 ms RTT and
+80 Mbps upstream. The synthetic SOCKS read timeout is 90 seconds here.
+The first test with the 30 second fixture timeout is archived separately.
+Use the same echo stream across four 12 MiB uploads with application
+pauses of 2, 40 and 2 seconds. The relay rejects client UDP endpoint
+changes. A failure with "client transport replaced" indicates a change
+of source, not necessarily failure of a real reconnect. Keep raw logs,
+including failures. Print FINISHED only on successful exit.
+
+```sh
+export XCLI_LAB_CREDIT=hint
+idle=/tests/rewrite/hy2_hint_idle.py
+python3 -B "$idle" /binlab/stock /binlab/rebound
+python3 -B "$idle" /binlab/stock /binlab/rebound --keepalive
+python3 -B "$idle" /binlab/stock /binlab/stock --native
+python3 -B "$idle" /binlab/stock /binlab/stock --native --keepalive
+```
+
+Only --keepalive sets client keepAlivePeriod to 10 seconds. The native
+pair uses unmodified binaries and no window or sender changes. The
+experimental pair must have no hint on the first and third uploads,
+and a hint on the second and fourth. Check each successful record with
+check_idle(rows, native=native). Remove the temporary client field to
+restore the default. No public endpoints or production settings are used.
+
+For a direct stock stream survival measurement copy hy2_idle_echo.py
+to the guest instead of hy2_hint_idle.py. Do not start any further
+uploads or requests. Send two different echo tokens on one connection
+separated by 40 seconds with a synthetic target timeout of 90 seconds.
+Boot separately per command. Run in order off/on, on/off, off/on across
+three concurrent rotations.
+
+```sh
+python3 -B /tests/rewrite/hy2_idle_echo.py /binlab/stock
+python3 -B /tests/rewrite/hy2_idle_echo.py /binlab/stock --keepalive
+```
+
+FINISHED indicates a classified observation. Inspect failure and second
+in the JSON before counting any echo as a success.

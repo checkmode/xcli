@@ -153,7 +153,7 @@ def queue_snapshot(link):
     return [round(max(0, t-stamp)*1000, 3) for t in (up,down)]
 
 
-def run(stock, server, mode, count, offset=10, *, rtt=40, upstream_ms=None, stream_kib=None, max_kib=None, upstream_mbps=40):
+def run(stock, server, mode, count, offset=10, *, rtt=40, upstream_ms=None, stream_kib=None, max_kib=None, upstream_mbps=40, next_rate=None):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         target = stack.enter_context(socketserver.ThreadingTCPServer((HOST, 0), Exit))
@@ -192,6 +192,7 @@ def run(stock, server, mode, count, offset=10, *, rtt=40, upstream_ms=None, stre
                 dict(
                     mode=mode,
                     **({"credit_mode":os.environ["XCLI_LAB_CREDIT"]} if os.getenv("XCLI_LAB_CREDIT") else {}),
+                    **({"next_rate":next_rate} if next_rate else {}),
                     windows=count,
                     upload_offset=offset,
                     rtt_ms=rtt, upstream_mbps=upstream_mbps,
@@ -208,6 +209,8 @@ def run(stock, server, mode, count, offset=10, *, rtt=40, upstream_ms=None, stre
         for index in range(count):
             origin = started + PERIOD * index
             wait_until(origin)
+            if index == 1 and next_rate:
+                link.upstream_mbps = next_rate
             link.origin = origin
             link.lag = []
             before = resources(group)
@@ -249,6 +252,9 @@ def run(stock, server, mode, count, offset=10, *, rtt=40, upstream_ms=None, stre
             print(
                 json.dumps(
                     dict(
+                        **({"link_rate":link.upstream_mbps, "hints":[
+                            list(map(int,line.split()[1:])) for line in log.read_bytes().splitlines()
+                            if line.startswith(b"LAB_HINT ")]} if next_rate else {}),
                         index=index,
                         elapsed=now() - started,
                         marks=marks,
@@ -299,10 +305,13 @@ if __name__ == "__main__":
     parser.add_argument("--stream-kib", type=int, choices=(384, 640, 768, 8192))
     parser.add_argument("--max-kib", type=int, choices=(1024,8192))
     parser.add_argument("--upstream-mbps",type=int,choices=(20,40,80),default=40)
+    parser.add_argument("--next-rate",type=int,choices=(20,40,80))
     args = parser.parse_args()
+    if args.next_rate and args.trace_windows != 2:
+        parser.error("two cycles required for transition")
     if args.max_kib is not None and args.stream_kib is None:
         parser.error("--max-kib requires --stream-kib")
     if args.smoke and args.trace_windows:
         parser.error("select one duration")
     count = 1 if args.smoke else (args.trace_windows or WINDOWS)
-    run(args.stock.resolve(), args.server.resolve(), args.mode, count, args.upload_offset, rtt=args.rtt, upstream_ms=args.upstream_ms, stream_kib=args.stream_kib, max_kib=args.max_kib, upstream_mbps=args.upstream_mbps)
+    run(args.stock.resolve(), args.server.resolve(), args.mode, count, args.upload_offset, rtt=args.rtt, upstream_ms=args.upstream_ms, stream_kib=args.stream_kib, max_kib=args.max_kib, upstream_mbps=args.upstream_mbps, next_rate=args.next_rate)

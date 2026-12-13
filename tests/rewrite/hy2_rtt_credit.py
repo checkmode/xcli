@@ -19,28 +19,39 @@ def prepare(src, tmp):
     root = tmp/"quic"
     shutil.copytree(origin,root,ignore=shutil.ignore_patterns("*_test.go",name),copy_function=shutil.copyfile)
     root.chmod(0o700)
+    conn = root/"flow_controller_connection.go"
+    if hashlib.sha256(conn.read_bytes()).hexdigest() != "9217ede3b4adce79d31665acd066033a89270a415985c38efc520415e81d7c53":
+        raise ValueError("unexpected QUIC connection controller")
+    conn.write_text(build.replace(conn.read_text(), "type connectionFlowController struct {",
+        """type connectionFlowController struct {
+            labMu sync.Mutex
+            labWhen monotime.Time
+            labHint protocol.ByteCount"""))
     text = build.replace(raw.decode(), 'import (', '''import (
     "os"
     "time"
     "golang.org/x/sys/unix"''')
     text = build.replace(text, "type streamFlowController struct {", """type streamFlowController struct {
+        labSeed protocol.ByteCount
         labLast, labPrev protocol.ByteCount
         labStart monotime.Time
         labBytes protocol.ByteCount
         labLimit protocol.ByteCount""")
     text = build.replace(text, "offset := c.getWindowUpdate(now)", r"""
-    // Temporarily
-    // constrain native growth, never retract already advertised credit.
+    // Bound native growth without retracting advertised credit.
     originalMax := c.maxReceiveWindowSize
     if labCredit == "rtt" && originalMax == 8<<20 && oldWindowSize >= 640<<10 {
         c.maxReceiveWindowSize = labGrowthLimit(oldWindowSize, originalMax, c.rttStats.MinRTT())
     }
-    if (labCredit == "measured" || labCredit == "burst") && originalMax == 8<<20 && oldWindowSize >= 384<<10 && c.hasWindowUpdate() {
-        c.maxReceiveWindowSize = c.labMeasuredLimit(now,c.rttStats.MinRTT(),labCredit=="burst")
+    if (labCredit == "measured" || labCredit == "burst" || labCredit == "hint") && originalMax == 8<<20 && oldWindowSize >= 384<<10 && c.hasWindowUpdate() {
+        c.maxReceiveWindowSize = c.labMeasuredLimit(now,c.rttStats.MinRTT(),labCredit!="measured")
+        if labCredit=="hint" {
+            c.maxReceiveWindowSize=c.labApplyHint(now,c.maxReceiveWindowSize)
+        }
     }
     offset := c.getWindowUpdate(now)
     c.maxReceiveWindowSize = originalMax
-    if offset > 0 && (labCredit=="trace" || labCredit=="rtt" || labCredit=="measured" || labCredit=="burst") {
+    if offset > 0 && (labCredit=="trace" || labCredit=="rtt" || labCredit=="measured" || labCredit=="burst" || labCredit=="hint") {
         var ts unix.Timespec
         if err:=unix.ClockGettime(unix.CLOCK_MONOTONIC,&ts); err!=nil {panic(err)}
         fmt.Printf("LAB_CREDIT %d %d %d %d %d %d %d %d\n", ts.Nano(), c.streamID,
@@ -48,6 +59,31 @@ def prepare(src, tmp):
             c.rttStats.MinRTT(), c.rttStats.SmoothedRTT())
     }""")
     text += """
+// Limit reuse to the same connection and to the first 2 MiB of a new stream.
+// Require a fresh interval on that stream before trusting a cached estimate.
+func (c *streamFlowController) labApplyHint(now monotime.Time, limit protocol.ByteCount) protocol.ByteCount {
+    conn := c.connection
+    if c.bytesRead >= 4<<20 && c.labLimit > 0 {
+        conn.labMu.Lock()
+        if now > conn.labWhen {
+            conn.labWhen,conn.labHint = now,c.labLimit
+        }
+        conn.labMu.Unlock()
+    }
+    if c.bytesRead >= 2<<20 || c.labLast == 0 || c.labSeed < 0 {return limit}
+    if c.labSeed == 0 {
+        conn.labMu.Lock()
+        age,estimate := now.Sub(conn.labWhen),conn.labHint
+        conn.labMu.Unlock()
+        c.labSeed = -1
+        if age > 0 && age <= 35*time.Second && estimate > c.receiveWindowSize {
+            c.labSeed = min(estimate,c.labLast,2<<20)
+            fmt.Printf("LAB_HINT %d %d %d %d %d\\n",c.streamID,age,estimate,c.labLast,c.labSeed)
+        }
+    }
+    return max(limit,c.labSeed)
+}
+
 // Sample only consumption between grant decisions. Keep each stream independent.
 func (c *streamFlowController) labMeasuredLimit(now monotime.Time, base time.Duration, burst bool) protocol.ByteCount {
     current, maximum := c.receiveWindowSize,c.maxReceiveWindowSize
@@ -55,7 +91,7 @@ func (c *streamFlowController) labMeasuredLimit(now monotime.Time, base time.Dur
     elapsed := now.Sub(c.labStart)
     if c.labStart == 0 || elapsed <= 0 || elapsed > 4*base {
         c.labStart,c.labBytes,c.labLimit = now,c.bytesRead,current
-        c.labLast,c.labPrev = 0,0
+        c.labLast,c.labPrev,c.labSeed = 0,0,0
     } else if elapsed >= base*3/4 || (burst && elapsed >= base/16) {
         consumed := min(c.bytesRead-c.labBytes, 8<<20)
         // 60% margin for refill delay and the 25% update threshold.
@@ -97,6 +133,24 @@ func TestMeasuredLimit(t *testing.T) {
         if int64(got)!=row.want {t.Fatal(row,got)}
     }
 }
+func TestConnectionHint(t *testing.T) {
+    conn:=&connectionFlowController{}
+    old:=streamFlowController{connection:conn,labLimit:1500000}
+    old.bytesRead=5<<20
+    old.labApplyHint(monotime.Time(time.Second),1500000)
+    for _,row:=range []struct{sec int; last,want protocol.ByteCount; isolated bool}{
+        {30,1600000,1500000,false},{36,420000,420000,false},{37,1600000,393216,false},
+        {30,1600000,393216,true},{30,0,393216,false},{30,350000,393216,false},
+    }{
+        c:=streamFlowController{connection:conn,labLast:row.last}
+        c.receiveWindowSize=384<<10
+        if row.isolated {c.connection=&connectionFlowController{}}
+        now:=monotime.Time(row.sec)*monotime.Time(time.Second)
+        if got:=c.labApplyHint(now,393216);got!=row.want {t.Fatal(row,got)}
+        c.bytesRead=2<<20
+        if got:=c.labApplyHint(now,393216);got!=393216 {t.Fatal(got)}
+    }
+}
 func TestBurstLimit(t *testing.T) {
     c:=streamFlowController{}
     c.receiveWindowSize=384<<10
@@ -122,7 +176,7 @@ func TestLabGrowthLimit(t *testing.T) {
     }
 }
 """)
-    subprocess.run(["gofmt","-w",root/name,test],check=True)
+    subprocess.run(["gofmt","-w",root/name,conn,test],check=True)
     mod = tmp/"rtt.mod"
     shutil.copyfile(src/"go.mod",mod)
     shutil.copyfile(src/"go.sum",tmp/"rtt.sum")

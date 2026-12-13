@@ -150,7 +150,7 @@ def timing_ok(w):
 def check_pair(a, b):
     for key, default in (("rtt_ms", 40), ("upload_offset", 10), ("upstream_mbps", 40),
                          ("upstream_ms", 105), ("stream_kib", None), ("max_kib", None),
-                         ("credit_mode", None)):
+                         ("credit_mode", None), ("next_rate", None)):
         require(a.get(key, default) == b.get(key, default))
     require(a["hashes"] == b["hashes"])
 

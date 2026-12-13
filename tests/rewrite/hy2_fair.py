@@ -29,7 +29,7 @@ PAYLOAD = [i.to_bytes(4, "big") + bytes(65532) for i in range(COUNT)]
 
 class Exit(socketserver.BaseRequestHandler):
     def handle(self):
-        self.request.settimeout(30)
+        self.request.settimeout(getattr(self.server, "read_timeout", 30))
         with self.request.makefile("rb") as r:
             ver, count = r.read(2)
             if ver != 5 or 0 not in r.read(count):

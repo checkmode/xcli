@@ -145,6 +145,45 @@ class Upstream(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(data,stream_rtt=100,adaptive=True)
 
+    def test_connection_hint(self):
+        from check_hy2_upstream import validate_hint
+        row = [40, 28_000_000_000, 1500000, 390000, 390000]
+        w = dict(index=1,link_rate=20,credit=[[10.1,40]],hints=[row])
+        validate_hint(w,"hint",20)
+        for key,value in (("index",0),("link_rate",80),("hints",[]),("hints",[row,row])):
+            with self.assertRaises(ValueError):
+                validate_hint(dict(w,**{key:value}),"hint",20)
+        for index,value in ((0,44),(1,35_000_000_001),(2,300000),(4,1500000)):
+            bad = row.copy()
+            bad[index] = value
+            with self.assertRaises(ValueError):
+                validate_hint(dict(w,hints=[bad]),"hint",20)
+        with self.assertRaises(ValueError):
+            validate_hint(w,"burst",20)
+        for args in (dict(rate=40),dict(rate=80,burst=True),dict(rate=80,split=True)):
+            with self.assertRaises(ValueError):
+                verify(fixture(),adaptive=True,stream_rtt=100,next_rate=20,**args)
+
+    def test_old_stream_outcome(self):
+        from hy2_idle_echo import check_echo
+        result = dict(idle=40,first=100,second=110,same_peer=True,failure=None)
+        check_echo(result)
+        check_echo(dict(result, second=None, failure="EOFError"))
+        for key,value in (("same_peer",False),("idle",39),("second",None),("failure","EOFError")):
+            with self.assertRaises(ValueError):
+                check_echo(dict(result,**{key:value}))
+
+    def test_idle_expiry(self):
+        from hy2_hint_idle import check_idle
+        rows = [dict(idle=pause, elapsed=2, echo_ms=100, stream=4*i+4,
+                     window=1500000, grant=13<<20,
+                     hints=[[4*i+4, 2500000000, 1500000, 1400000, 1400000]] if i%2 else [])
+                for i,pause in enumerate((0,2,40,2))]
+        check_idle(rows)
+        for key,value in (("idle",34),("stream",8),("hints",[[12,41000000000,1500000,1400000,1400000]])):
+            with self.assertRaises(ValueError):
+                check_idle([*rows[:2],dict(rows[2],**{key:value}),rows[3]])
+
     def test_snapshot(self):
         with patch("hy2_scoped_soak.now",return_value=7.0):
             self.assertEqual(queue_snapshot(SimpleNamespace(tails=[7.012,6.9])),[12,0])
