@@ -542,3 +542,24 @@ func TestEarlyQueueGrowth(t *testing.T) {
 		if (d.rate < cap) != tc.reduce { t.Fatalf("%+v got rate %v", tc, d.rate) }
 	}
 }
+
+func TestFlightMargin(t *testing.T) {
+    const cap = 7500000
+    for _, tc := range []struct{mode, margin string; want congestion.ByteCount}{
+        {"bounded", "base", 375000}, {"bounded", "trim", 315000}, {"rapid", "trim", 375000},
+    } {
+        t.Setenv("XCLI_PACING_FIXTURE", tc.mode)
+        t.Setenv("XCLI_FLIGHT_LIMIT", tc.margin)
+        s := NewBrutalSender(cap, false)
+        s.SetRTTStatsProvider(pacingRTT{})
+        d := s.trial
+        if s.GetCongestionWindow() != tc.want || s.CanSend(tc.want+1) { t.Fatal(tc) }
+        if d.flightWindow(cap, 4*time.Millisecond) != 37500 { t.Fatal("short path") }
+        if tc.mode == "bounded" {
+            d.boost = true
+            if d.target(cap) != cap*5/4 || s.GetCongestionWindow() != tc.want { t.Fatal("boost") }
+            d.boost, d.rate = false, cap/2
+            if s.GetCongestionWindow() != tc.want/2 { t.Fatal("rate change") }
+        }
+    }
+}

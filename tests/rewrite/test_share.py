@@ -137,6 +137,32 @@ class Shared(unittest.TestCase):
             stream[:] = [0, 1]+[i*17_500_000 for i in range(1,257)]+[4_500_000_000]
         return rows
 
+    def test_margin_trace(self):
+        rows = self.light_rows(["bounded"]*6)
+        for row, arm in zip(rows, "base trim trim base base trim".split()):
+            window = 315000 if arm == "trim" else 375000
+            row.update(margin=arm, timing="normal", unused=[2, 2], listeners=[77, 147],
+                       changes=sample("rapid")["changes"], drift_ns=12,
+                       flight=[[i*10**6, i*1000, 200000, window, 7500000, 40000000, 46000000]
+                               for i in range(5500,6501,6)],
+                       backlog=[[i*10**6, i*10**6+1000000, 80000, 60, 0]
+                                for i in (5900,5960,5980,*range(6010,6301,10))])
+            row["outbound"] = dict(digest="a"*64, layer="hysteria", direct=False, soak=0,
+                brutal_mbps=60, exit_rtt_ms=40, group="recovery", reserve="warm", meter="mapped",
+                stats=dict(hit=214, miss=6, prepared=218, stale=4, failed=0, cut=0))
+        r = compare(rows, "margin-trace", "a"*64)
+        self.assertEqual(r["runs"][1]["evidence"]["window_bytes"], 315000)
+        for mode in ("timing-sham", "margin-step", "margin-far", "margin-weak", "margin-steady"):
+            with self.assertRaises(ValueError):
+                compare(rows, mode, "a"*64)
+        for d, k, v in ((rows[1], "margin", "base"), (rows[1]["flight"][5], 3, 375000),
+                        (rows[2], "backlog", []), (rows[3], "drift_ns", 5000000)):
+            old = d[k]
+            d[k] = v
+            with self.assertRaises(ValueError):
+                compare(rows, "margin-trace", "a"*64)
+            d[k] = old
+
     def test_shifted_capacity(self):
         from check_share import TIMING_PAIRS, SCHEDULES
         for mode, (a, b) in TIMING_PAIRS.items():

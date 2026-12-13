@@ -4,6 +4,9 @@
 type deliveryControl struct {
     flightOnly, rapid, pulse, balance, catchup bool
     ledger, boost, bounded, slope bool
+    trim, sampleFlight bool
+    lastFlight time.Duration
+    acknowledged congestion.ByteCount
     startDelay time.Duration
     bank, sentAt time.Duration
     progress congestion.ByteCount
@@ -228,4 +231,27 @@ func (t *sendTrace) record(b *BrutalSender, now time.Duration, size congestion.B
     if err != nil { panic(err) }
     if err := f.Close(); err != nil { panic(err) }
     t.peak = 0
+}
+
+// Limit the extra outstanding data to two milliseconds of the current
+// delivery estimate. Keep the original fraction on short-RTT paths.
+func (d *deliveryControl) flightWindow(ceiling congestion.ByteCount, base time.Duration) congestion.ByteCount {
+    span := base.Seconds()*1.25
+    if d.trim { span = min(span, base.Seconds()+0.002) }
+    return congestion.ByteCount(float64(d.flightRate(ceiling))*span)
+}
+
+// Only the bulk sender crosses this threshold in the two-user fixture.
+// Sample on ACK callbacks. A quiet interval has no synthetic samples.
+func (d *deliveryControl) snapshot(b *BrutalSender, now time.Duration, prior congestion.ByteCount, packets []congestion.AckedPacketInfo) {
+    for _, p := range packets { d.acknowledged += p.BytesAcked }
+    if d.acknowledged < 1024*1024 || now-d.lastFlight < 5*time.Millisecond { return }
+    d.lastFlight = now
+    stamp := time.Now().UnixNano()
+    f, err := os.OpenFile("flight.trace", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+    if err != nil { panic(err) }
+    _, err = fmt.Fprintln(f, stamp, d.acknowledged, prior, b.GetCongestionWindow(), d.rate,
+        b.rttStats.MinRTT().Nanoseconds(), b.rttStats.SmoothedRTT().Nanoseconds())
+    if err != nil { panic(err) }
+    if err := f.Close(); err != nil { panic(err) }
 }

@@ -298,6 +298,7 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-catchup", "dial-hy2-catchup-step", "dial-hy2-catchup-weak", "dial-hy2-catchup-late",
                 "dial-hy2-balance", "dial-hy2-balance-step", "dial-hy2-balance-weak",
                 "dial-hy2-balance-fixed", "dial-hy2-balance-late",
+                *(f"dial-hy2-margin-{suffix}" for suffix in ("steady", "step", "trace", "far", "weak")),
                 *(f"dial-hy2-timing-{suffix}" for suffix in ("shift", "phase", "sham")),
                 *(f"dial-hy2-guard-{suffix}" for suffix in ("clean", "down", "cut")),
                 *(f"dial-hy2-split-{suffix}" for suffix in ("steady", "step", "weak", "cut", "bulk")),
@@ -410,6 +411,17 @@ class EdgeModes(unittest.TestCase):
                                              ("recovery", "mapped") if r["RESERVE"] == "warm" else ("off", "stock"))
                         continue
                     self.assertTrue(all(r["FACTOR"] == "0" for r in rows))
+                    if mode.startswith("dial-hy2-margin-"):
+                        self.assertEqual([r["FLIGHT_LIMIT"] for r in rows], "base trim trim base base trim".split())
+                        for r in rows:
+                            self.assertEqual(r["FLIGHT_TRACE"], str(int(mode.endswith("trace"))))
+                            self.assertEqual(r["DROP_TEST"], "off" if mode.endswith("steady") else
+                                             "far" if mode.endswith("far") else "normal")
+                            self.assertEqual(r["LOSS"], "0.25%" if mode.endswith("weak") else "0%")
+                            self.assertEqual((r["GROUP"], r["RESERVE"], r["CONTROL"]), ("recovery", "warm", "bounded"))
+                            self.assertEqual((r["LIGHT_PEER"], r["SPLIT_EXIT"]), ("1", "1"))
+                        continue
+                    self.assertTrue(all(r["FLIGHT_LIMIT"] == "off" and r["FLIGHT_TRACE"] == "0" for r in rows))
                     if mode.startswith("dial-hy2-timing-"):
                         a, b = {"shift": ("early", "late"), "phase": ("near", "far"),
                                 "sham": ("normal", "sham")}[mode.split("-")[-1]]

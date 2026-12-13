@@ -20,12 +20,15 @@ def render(raw):
     if os.Getenv("XCLI_PACING_TRACE") == "1" { bs.trace = &sendTrace{} }
     slope := mode == "slope"
     ledger := mode == "ledger" || mode == "bounded" || slope
+    margin := os.Getenv("XCLI_FLIGHT_LIMIT")
     pulse := mode == "pulse"
     balance := mode == "balance" || mode == "catchup"
     credit := mode == "credit" || mode == "carry"
     if mode == "adaptive" || mode == "flight" || mode == "rapid" || credit || balance || pulse || ledger {
         bs.trial = &deliveryControl{rate: bs.bps, flightOnly: mode == "flight", rapid: mode == "rapid" || credit || balance || pulse || ledger, pulse: pulse,
             ledger: ledger && !disableLossCompensation, bounded: mode == "bounded" || slope, slope: slope,
+            trim: mode == "bounded" && margin == "trim",
+            sampleFlight: mode == "bounded" && os.Getenv("XCLI_FLIGHT_TRACE") == "1",
             balance: balance, catchup: mode == "catchup",
             compensate: credit && !disableLossCompensation, carry: mode == "carry"}
     }
@@ -33,7 +36,7 @@ def render(raw):
         if bs.trial != nil && !bs.trial.flightOnly { return bs.trial.target(bs.bps) }
         return congestion.ByteCount(float64(bs.bps)""").replace("if cwnd < b.maxDatagramSize", """
     if b.trial != nil && b.rttStats.MinRTT() > 0 {
-        cwnd = congestion.ByteCount(float64(b.trial.flightRate(b.bps)) * b.rttStats.MinRTT().Seconds() * 1.25)
+        cwnd = b.trial.flightWindow(b.bps, b.rttStats.MinRTT())
     }
     if cwnd < b.maxDatagramSize""").replace("b.pacer.SentPacket(sentTime, bytes)", """
     if b.trial != nil && b.trial.compensate {
@@ -49,6 +52,9 @@ def render(raw):
     if b.trial != nil && b.rttStats != nil {
         b.trial.observe(time.Duration(eventTime), b.rttStats.MinRTT(), b.rttStats.SmoothedRTT(),
                         b.bps, ackedPackets)
+        if b.trial.sampleFlight {
+            b.trial.snapshot(b, time.Duration(eventTime), priorInFlight, ackedPackets)
+        }
     }""")
     return text + Path(__file__).with_name("pacing.go.inc").read_text()
 

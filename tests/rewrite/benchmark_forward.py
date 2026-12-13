@@ -213,6 +213,11 @@ WAVE = os.getenv("BENCH_WAVE") == "1"
 WINDOWS = int(os.getenv("BENCH_WINDOWS", "1"))
 SHARE = os.getenv("BENCH_SHARE") == "1"
 SPLIT_EXIT = os.getenv("BENCH_SPLIT_EXIT") == "1"
+MARGIN = os.getenv("BENCH_FLIGHT_LIMIT", "off")
+FLIGHT_TRACE = os.getenv("BENCH_FLIGHT_TRACE") == "1"
+if (MARGIN != "off" or FLIGHT_TRACE) and not (SPLIT_EXIT and MARGIN in ("base", "trim")
+        and GROUP == "recovery" and RESERVE == "warm" and os.getenv("BENCH_LIGHT_PEER") == "1"):
+    raise ValueError("invalid flight margin experiment")
 ALL_CUT = os.getenv("BENCH_ALL_CUT") == "1"
 if (GROUP == "guard" or ALL_CUT) and not (SPLIT_EXIT and (not ALL_CUT or RESERVE == "cut")):
     raise ValueError("guard requires split exits")
@@ -971,6 +976,7 @@ def second_client(server, client, local):
 def shared_flow(ports, target, processes):
     from types import SimpleNamespace
     start_cpu = time.process_time()
+    clock_offset = time.time_ns()-time.monotonic_ns()
     target.peers = [SimpleNamespace(accepts=[], phases=[]) for _ in ports]
     if SPLIT_EXIT:
         target.secondary.peers = target.peers
@@ -1001,7 +1007,19 @@ def shared_flow(ports, target, processes):
         unused = [len(s.unused) for s in listeners]
         if [p["accepts"] for p in peers] != expected or [a-u for a, u in zip(accepts, unused)] != expected:
             raise RuntimeError("unaccounted split exit sockets")
-        print(json.dumps(dict(peers=peers, listeners=accepts, unused=unused,
+        extra = {}
+        if MARGIN != "off":
+            extra["margin"] = MARGIN
+        if FLIGHT_TRACE:
+            drift = time.time_ns()-time.monotonic_ns()-clock_offset
+            points = []
+            for line in Path("flight.trace").read_text().splitlines():
+                stamp, *values = map(int, line.split())
+                ns = stamp-clock_offset-target.origin
+                if 5_500_000_000 <= ns <= 6_500_000_000:
+                    points.append([ns, *values])
+            extra.update(flight=points, drift_ns=drift)
+        print(json.dumps(dict(peers=peers, listeners=accepts, unused=unused, **extra,
                               outbound=reserve_metrics(None, start_cpu))), flush=True)
         return
     if len(target.accepts) != sum(expected) or [p["accepts"] for p in peers] != expected:
@@ -2536,7 +2554,8 @@ def run():
             if (Path("/proc/self/ns/net").readlink().as_posix() == os.environ["BENCH_PARENT_NET"]
                     or digest.hexdigest() != os.environ["BENCH_NATIVE_DIGEST"]):
                 raise RuntimeError("requires a private namespace and verified trial server")
-            server_env = dict(env, XCLI_CUT_ALL="1" if ALL_CUT else "0", XCLI_PACING_TRACE="1" if FACTOR == 6 else "0", XCLI_PACING_FIXTURE=CONTROL, XCLI_RESERVE_FIXTURE=RESERVE, XCLI_RESERVE_METER=METER,
+            server_env = dict(env, XCLI_FLIGHT_LIMIT=MARGIN, XCLI_FLIGHT_TRACE="1" if FLIGHT_TRACE else "0",
+                              XCLI_CUT_ALL="1" if ALL_CUT else "0", XCLI_PACING_TRACE="1" if FACTOR == 6 else "0", XCLI_PACING_FIXTURE=CONTROL, XCLI_RESERVE_FIXTURE=RESERVE, XCLI_RESERVE_METER=METER,
                               XCLI_RESERVE_DEMAND=DEMAND, XCLI_RESERVE_GROUP=GROUP)
         if UPLOAD_MIB:
             server_env.update(XCLI_UPLOAD_TRACE="1")

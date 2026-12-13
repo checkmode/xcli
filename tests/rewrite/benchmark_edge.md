@@ -2252,3 +2252,48 @@ duration and rejects a start 50 ms or more from the operation.
 This echo does not require a new checkout. It follows a different
 schedule from fresh opens and is an independent check on whether
 a fresh handshake is needed to reproduce the delay.
+
+## Flight window margin under a sudden rate change
+
+Use the two-user setup above with the same trial binary on both
+sides of each comparison. Keep the Bounded pacing target and warm
+Recovery exits. Compare the existing flight cap with a reduced
+margin in base/trim, trim/base, base/trim order.
+
+```sh
+set -eu
+OUT=$(mktemp -d)
+GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH) CGO_ENABLED=1 \
+    python3 build_reserve.py "$XRAY_SOURCE" --race --pacing --meter --cohort --split-exit
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+    python3 build_reserve.py "$XRAY_SOURCE" "$OUT/trial" --pacing --meter --cohort --split-exit
+sha=$(shasum -a 256 "$OUT/trial" | cut -d ' ' -f1)
+for mode in margin-step margin-far margin-weak margin-steady margin-trace; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-$mode" --trial-server "$OUT/trial" > "$OUT/$mode.jsonl"
+    python3 check_share.py "$mode" "$OUT/$mode.jsonl" "$sha" > "$OUT/$mode.json"
+done
+```
+
+Both caps multiply the sender's current delivery rate by a time.
+Base allows 1.25 times the minimum RTT. Trim uses the smaller of
+that duration and minimum RTT plus 2 ms. The existing datagram
+floor and initialization behavior stay in force. The algorithm
+has no input from the schedule. Step uses the original reductions,
+far delays the second interval 31 ms, weak adds 0.25% loss and
+steady holds capacity at 100 Mbps.
+
+Trace repeats Step separately. Only this mode samples ACK events
+and the downstream netem queue. The sender starts recording after
+1 MiB acknowledged, restricting the trace to the bulk connection.
+It samples at most once per 5 ms on congestion callbacks. The
+fixture retains the second around the third queue change, relative
+to the application clock. Flight rows contain nanoseconds, cumulative
+ACK bytes, prior in-flight bytes, window bytes, current rate in
+bytes/s, minimum and smoothed RTT in ns. Queue rows contain start
+and finish ns, backlog bytes, packet count and cumulative drops.
+The checker recomputes the cap from each sample, checks clock drift
+and reports the median prior flight in the preceding 100 ms plus
+the sampled queue and smoothed RTT peaks over roughly 300 ms.
+Netem backlog includes packets held for the simulated delay.
+Sampled maxima can miss short peaks. Keep traced throughput results
+separate from uninstrumented comparisons.

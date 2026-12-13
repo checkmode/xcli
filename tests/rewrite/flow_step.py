@@ -21,7 +21,12 @@ def main():
         raise ValueError("unknown loss")
     timing = os.getenv("BENCH_DROP_TEST", "off")
     shifts = {"early": -250, "late": 250, "near": -31, "far": 31, "normal": 0, "sham": 0}
-    if timing != "off" and (timing not in shifts or loss != "0%" or any(
+    trace = os.getenv("BENCH_FLIGHT_TRACE") == "1"
+    margin = os.getenv("BENCH_FLIGHT_LIMIT", "off")
+    if trace and (margin not in ("base", "trim") or timing != "normal" or loss != "0%"):
+        raise ValueError("invalid queue trace")
+    weak = margin in ("base", "trim") and timing == "normal"
+    if timing != "off" and (timing not in shifts or (loss != "0%" and not weak) or any(
             os.getenv("BENCH_"+key) != value for key, value in
             dict(STEP="1", WAVE="1", CONTROL="bounded", GROUP="recovery", RESERVE="warm",
                  SPLIT_EXIT="1", LIGHT_PEER="1", RESTORE="100").items())):
@@ -40,6 +45,14 @@ def main():
             if not 0 <= time.monotonic_ns()-origin < 250_000_000:
                 raise RuntimeError("bad start clock")
             changes = []
+            backlog = []
+            def sample(ms):
+                time.sleep(max(0, (ms*1_000_000-(time.monotonic_ns()-origin))/1e9))
+                begin = time.monotonic_ns()-origin
+                queues = json.loads(subprocess.check_output(["tc", "-s", "-j", "qdisc", "show", "dev", "lo"]))
+                q, = [q for q in queues if q["handle"] == "40:"]
+                backlog.append([begin, time.monotonic_ns()-origin, q["backlog"], q["qlen"], q["drops"]])
+
             if os.environ["BENCH_STEP"] == "1":
                 schedule = ((2, 35), (6, 100))
                 if os.getenv("BENCH_WAVE") == "1":
@@ -52,13 +65,21 @@ def main():
                         shift = shifts[timing]/1000
                         schedule = schedule[:2]+((6+shift, 100 if timing == "sham" else 25), (8+shift, 100))
                 for offset, rate in schedule:
+                    if trace and rate == 25:
+                        for ms in (5900, 5960, 5980):
+                            sample(ms)
                     time.sleep(max(0, offset-(time.monotonic_ns()-origin)/1e9))
                     start = time.monotonic_ns()-origin
                     subprocess.run(["tc", "qdisc", "change", "dev", "lo", "parent", "1:4",
                                     "handle", "40:", "netem", "limit", "320", "delay", f"{delay}ms",
                                     "loss", loss, "rate", f"{rate}mbit"], check=True)
                     changes.append([rate, start, time.monotonic_ns()-origin])
+                    if trace and rate == 25:
+                        for ms in range(6010, 6301, 10):
+                            sample(ms)
             row = json.loads(child.stdout.readline())
+            if trace:
+                row["backlog"] = backlog
             if index == 0:
                 first = origin
             if count > 1:

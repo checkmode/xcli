@@ -8,6 +8,8 @@ from check_flow import resources, check, latency, trial, LONG_VOLUME
 from check_wave import SECOND, opens, recovery
 
 SLOPE = ("slope", "slope-step", "slope-weak")
+MARGIN = ("margin-step", "margin-far", "margin-weak", "margin-trace", "margin-steady")
+SHIFTED = MARGIN[:-1]
 TIMING = ("timing-shift", "timing-phase", "timing-sham")
 SCHEDULES = {"early": (5.75, 25), "late": (6.25, 25), "near": (5.969, 25),
              "far": (6.031, 25), "normal": (6, 25), "sham": (6, 100)}
@@ -83,13 +85,13 @@ def light_trial(data, profile, digest, arm):
     """Measure the interactive peer independently of bulk throughput."""
     check(len(data["peers"]) == 2, "missing peer")
     bulk, peer = data["peers"]
-    loss = "0.25%" if profile in ("light-weak", "split-weak") else "0%"
+    loss = "0.25%" if profile in ("light-weak", "split-weak", "margin-weak") else "0%"
     for i, r in enumerate((bulk, peer)):
         check(r["actor"] == i and r["control"] == arm and r["digest"] == digest
               and r.get("compensation", True) is True and "outbound" not in r, "wrong shared sender")
     result = trial(bulk, loss, "cap", 1, 60, shared=True)
-    bulk_opens = opens(dict(bulk, changes=data["changes"]), profile in ("light", "light-weak", "split-steady"),
-                       timing=SCHEDULES[data["timing"]] if profile in TIMING else None)
+    bulk_opens = opens(dict(bulk, changes=data["changes"]), profile in ("light", "light-weak", "split-steady", "margin-steady"),
+                       timing=SCHEDULES[data["timing"]] if profile in TIMING+SHIFTED else None)
     check(peer["width"] == peer["bytes_per_stream"] == peer["throttles"] == 0
           and peer["accepts"] == 145 and peer["loss"] == loss and peer["rate"] == 60
           and peer["layer"] == "hysteria" and peer["cap_mbps"] == 100 and peer["exit_rtt_ms"] == 40
@@ -166,7 +168,11 @@ def split_trial(data, profile, digest, arm):
         check(data.get("timing") == arm, "unexpected timing arm")
     guarded = profile in GUARD
     policy = ("warm" if profile == "guard-clean" else "cut") if guarded else arm
-    if profile in TIMING:
+    if profile in MARGIN:
+        check(data.get("margin") == arm, "incorrect margin order")
+        if profile in SHIFTED:
+            check(data["timing"] == ("far" if profile == "margin-far" else "normal"), "incorrect offset")
+    if profile in TIMING+MARGIN:
         policy = "warm"
     group = arm if guarded else ("recovery" if arm != "stock" else None)
     check(out.get("all_cut", False) is (profile == "guard-down"), "wrong fault injection")
@@ -236,16 +242,52 @@ def transition(row):
     return dict(rate=rate, tc_ms=round((end-start)/1e6, 3), peers=observations)
 
 
+def flight_evidence(row):
+    """Use kernel snapshots and ACK callbacks on a common, relative time axis."""
+    points, backlog = row["flight"], row["backlog"]
+    check(abs(row["drift_ns"]) < 2_000_000 and len(points) > 50, "clock drift or sparse ACKs")
+    prev = total = 0
+    for stamp, acked, prior, cwnd, rate, base, smooth in points:
+        check(all(type(n) is int and n >= 0 for n in (stamp, acked, prior, cwnd, rate, base, smooth))
+              and prev < stamp and total <= acked and 5500_000_000 <= stamp <= 6500_000_000
+              and rate > 0 and base > 0 and smooth > 0, "invalid ACK sample")
+        span = base*1.25 if row["margin"] == "base" else min(base*1.25, base+2_000_000)
+        check(abs(cwnd-rate*span/SECOND) <= 1, "flight cap disagrees with trial")
+        prev, total = stamp, acked
+    start = row["changes"][2][1]
+    expected = [5900, 5960, 5980, *range(6010, 6301, 10)]
+    check(len(backlog) == len(expected), "missing queue snapshots")
+    prev = 0
+    for due, (begin, end, size, count, drops) in zip(expected, backlog):
+        check(all(type(n) is int and n >= 0 for n in (begin, end, size, count, drops))
+              and prev <= begin and due*10**6 <= begin < end < (due+20)*10**6,
+              "late or invalid queue snapshot")
+        prev = end
+    before = [p for p in points if start-100_000_000 <= p[0] < start]
+    after = [p for p in points if start <= p[0] < start+300_000_000]
+    check(len(before) >= 5 and len(after) >= 5 and before[-1][1] < after[-1][1], "missing change coverage")
+    peak = max(backlog[3:], key=lambda p: p[2])
+    return dict(prior_bytes=median(p[2] for p in before), window_bytes=median(p[3] for p in before),
+                pre_queue_bytes=median(p[2] for p in backlog[:3]), peak_queue_bytes=peak[2],
+                peak_at_ms=round(((peak[0]+peak[1])/2-start)/1e6, 3),
+                peak_rtt_ms=round(max(p[6] for p in after)/1e6, 3),
+                peak_flight_bytes=max(p[2] for p in after), drops=backlog[-1][4]-backlog[0][4])
+
+
 def split_comparison(rows, profile, digest):
     a, b = ("warm", "cut") if profile == "split-cut" else ("stock", "warm")
     if profile in GUARD:
         a, b = "recovery", "guard"
     if profile in TIMING:
         a, b = TIMING_PAIRS[profile]
+    if profile in MARGIN:
+        a, b = "base", "trim"
     runs = [split_trial(row, profile, digest, arm) for row, arm in zip(rows, (a, b, b, a, a, b))]
-    if profile in TIMING:
+    if profile in TIMING+SHIFTED:
         for row, run in zip(rows, runs):
             run["transition"] = transition(row)
+            if profile == "margin-trace":
+                run["evidence"] = flight_evidence(row)
     arms, gains = [], []
     for arm in (a, b):
         group = [r for r in runs if r["arm"] == arm]
@@ -271,10 +313,14 @@ def split_comparison(rows, profile, digest):
 
 
 def compare(rows, profile, digest):
-    check(profile in PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT+SPLIT+GUARD+TIMING and len(rows) == 6, "expected a complete series")
+    check(profile in PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT+SPLIT+GUARD+TIMING+MARGIN and len(rows) == 6, "expected a complete series")
     check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad digest")
-    check(all(("timing" in row) == (profile in TIMING) for row in rows), "unexpected timing metadata")
-    if profile in SPLIT+GUARD+TIMING:
+    check(all(("timing" in row) == (profile in TIMING+SHIFTED) for row in rows), "unexpected timing metadata")
+    for row in rows:
+        check(("margin" in row) == (profile in MARGIN), "unexpected flight metadata")
+        check(all((key in row) == (profile == "margin-trace") for key in ("flight", "drift_ns", "backlog")),
+              "unexpected flight trace")
+    if profile in SPLIT+GUARD+TIMING+MARGIN:
         return split_comparison(rows, profile, digest)
     check(all(not {"listeners", "unused", "outbound"}.intersection(row) for row in rows),
           "unexpected split exits")
@@ -348,7 +394,7 @@ def before_drop(rows):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT+SPLIT+GUARD+TIMING)
+    parser.add_argument("profile", choices=PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT+SPLIT+GUARD+TIMING+MARGIN)
     parser.add_argument("path", type=Path)
     parser.add_argument("digest")
     args = parser.parse_args()
