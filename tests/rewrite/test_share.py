@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from benchmark_forward import second_client
 from check_share import ORDER, compare, distribution, pair
@@ -24,7 +25,10 @@ class Shared(unittest.TestCase):
                       outbounds=[dict(protocol="blackhole"), dict(settings=dict(
                           servers=[dict(users=[dict(user="fixture")])]))],
                       routing=dict(rules=[dict(user=["fixture"], outboundTag="fixed-out")]))
-        peer = second_client(server, client, 2)
+        with patch("benchmark_forward.SPLIT_EXIT", True):
+            peer = second_client(server, client, 2)
+        self.assertEqual(server["outbounds"][2]["settings"]["servers"][0]["port"], 19447)
+        self.assertNotIn("port", server["outbounds"][1]["settings"]["servers"][0])
         self.assertEqual(client["inbounds"][0]["port"], 1)
         self.assertEqual(peer["inbounds"][0]["port"], 2)
         token = server["inbounds"][0]["settings"]["clients"][1]["auth"]
@@ -121,9 +125,8 @@ class Shared(unittest.TestCase):
         xs = compare(rows, "duet-step", "a"*64)
         self.assertEqual(xs["runs"][0]["recovery"][0]["chunks32_ms"], 639)
 
-    def test_light_peer_separates_idle_and_busy_samples(self):
-        from check_share import SLOPE_ORDER
-        rows = [fixture(c) for c in SLOPE_ORDER]
+    def light_rows(self, order):
+        rows = [fixture(c) for c in order]
         for data in rows:
             bulk, peer = data["peers"]
             peer.update(width=0, bytes_per_stream=0, accepts=145, upload_fresh=[p[:] for p in peer["fresh"]])
@@ -132,6 +135,46 @@ class Shared(unittest.TestCase):
             # Half the probes start after the upload.
             stream = bulk["events"][1]["streams"][0]
             stream[:] = [0, 1]+[i*17_500_000 for i in range(1,257)]+[4_500_000_000]
+        return rows
+
+    def test_split_accounting(self):
+        for mode in ("split-step", "split-cut", "split-bulk", "split-weak", "split-steady"):
+            bulk = mode == "split-bulk"
+            a, b = ("warm", "cut") if mode == "split-cut" else ("stock", "warm")
+            rows = [fixture("bounded") for _ in range(6)] if bulk else self.light_rows(["bounded"]*6)
+            for data, arm in zip(rows, (a, b, b, a, a, b)):
+                if mode != "split-steady":
+                    data["changes"] = sample("rapid")["changes"]
+                if mode == "split-weak":
+                    for r in data["peers"]:
+                        r["loss"] = "0.25%"
+                data.update(unused=[0, 0], listeners=[75, 75 if bulk else 145])
+                out = data["outbound"] = dict(digest="a"*64, layer="hysteria", direct=False, soak=0,
+                    brutal_mbps=60, exit_rtt_ms=40, reserve=arm, stats={}, meter="stock")
+                if arm != "stock":
+                    n = sum(data["listeners"])
+                    out.update(group="recovery", meter="mapped",
+                               stats=dict(hit=n-20, miss=20, prepared=n, stale=20, failed=0,
+                                          cut=20 if arm == "cut" else 0))
+                    data["unused"] = [8, 12]
+                    data["listeners"] = [x+y for x, y in zip(data["listeners"], data["unused"])]
+            result = compare(rows, mode, "a"*64)
+            self.assertEqual(result["arms"][1]["ms"]["peer1"]["n"], 216)
+            if not bulk:
+                self.assertEqual(result["arms"][1]["ms"]["upload_active"]["n"], 108)
+            for obj, key in ((rows[1]["listeners"], 0), (rows[1]["unused"], 1),
+                             (rows[1]["peers"][1], "actor"), (rows[1]["outbound"]["stats"], "hit"),
+                             (rows[1]["outbound"]["stats"], "cut")):
+                obj[key] += 1
+                with self.assertRaises(ValueError):
+                    compare(rows, mode, "a"*64)
+                obj[key] -= 1
+            with self.assertRaises(ValueError):
+                compare(rows, "light-step", "a"*64)
+
+    def test_light_peer_separates_idle_and_busy_samples(self):
+        from check_share import SLOPE_ORDER
+        rows = self.light_rows(SLOPE_ORDER)
         result = compare(rows, "light", "a"*64)
         for arm in result["arms"]:
             self.assertEqual(arm["u"]["idle"]["n"], 108)

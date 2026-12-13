@@ -8,6 +8,7 @@ from check_flow import resources, check, latency, trial, LONG_VOLUME
 from check_wave import SECOND, opens, recovery
 
 SLOPE = ("slope", "slope-step", "slope-weak")
+SPLIT = ("split-step", "split-weak", "split-steady", "split-cut", "split-bulk")
 LIGHT = ("light", "light-step", "light-weak")
 SLOPE_ORDER = ("bounded", "slope", "slope", "bounded", "bounded", "slope")
 DUET = ("duet", "duet-step")
@@ -77,12 +78,12 @@ def light_trial(data, profile, digest, arm):
     """Measure the interactive peer independently of bulk throughput."""
     check(len(data["peers"]) == 2, "missing peer")
     bulk, peer = data["peers"]
-    loss = "0.25%" if profile == "light-weak" else "0%"
+    loss = "0.25%" if profile in ("light-weak", "split-weak") else "0%"
     for i, r in enumerate((bulk, peer)):
         check(r["actor"] == i and r["control"] == arm and r["digest"] == digest
               and r.get("compensation", True) is True and "outbound" not in r, "wrong shared sender")
     result = trial(bulk, loss, "cap", 1, 60, shared=True)
-    bulk_opens = opens(dict(bulk, changes=data["changes"]), profile != "light-step")
+    bulk_opens = opens(dict(bulk, changes=data["changes"]), profile in ("light", "light-weak", "split-steady"))
     check(peer["width"] == peer["bytes_per_stream"] == peer["throttles"] == 0
           and peer["accepts"] == 145 and peer["loss"] == loss and peer["rate"] == 60
           and peer["layer"] == "hysteria" and peer["cap_mbps"] == 100 and peer["exit_rtt_ms"] == 40
@@ -146,9 +147,81 @@ def light_comparison(rows, profile, digest):
     return dict(profile=profile, digest=digest, arms=arms, gain_pct=gains, runs=runs)
 
 
+def split_trial(data, profile, digest, arm):
+    bulk = profile == "split-bulk"
+    expected = [75, 75 if bulk else 145]
+    listeners, unused = data["listeners"], data["unused"]
+    check(len(listeners) == len(unused) == 2
+          and all(type(x) is int and x >= 0 for x in listeners+unused)
+          and [a-u for a, u in zip(listeners, unused)] == expected, "wrong fixed exit counts")
+    out = data["outbound"]
+    stats = out["stats"]
+    check(out["digest"] == digest and out["layer"] == "hysteria" and out["direct"] is False
+          and out["brutal_mbps"] == 60 and out["exit_rtt_ms"] == 40 and out["soak"] == 0
+          and out["reserve"] == arm and out["meter"] == ("stock" if arm == "stock" else "mapped")
+          and out.get("group") == (None if arm == "stock" else "recovery"), "wrong preparation mode")
+    if arm == "stock":
+        check(stats == {} and sum(unused) == 0, "unexpected preparation")
+    else:
+        check(set(stats) == {"hit", "miss", "stale", "prepared", "failed", "cut"}
+              and all(type(n) is int and n >= 0 for n in stats.values())
+              and stats["hit"]+stats["miss"] == sum(expected) and stats["failed"] == 0
+              and stats["prepared"] == stats["hit"]+stats["stale"]
+              and stats["stale"] == sum(unused), "unaccounted preparation")
+        # Each of the eight independent slots cuts every tenth prepared socket.
+        cut = stats["cut"]
+        check(0 < cut <= stats["stale"] and 0 <= stats["prepared"]-10*cut <= 72
+              if arm == "cut" else cut == 0, "wrong fault count")
+    samples = {f"peer{i}": [round((b-a)/1e6, 3) for a, b in r["fresh"]]
+               for i, r in enumerate(data["peers"])}
+    if bulk:
+        run = pair(data, "slope-step", digest, "bounded")
+        cpu, peak = run["cpu"], run["peak"]
+        rates = {op: run[op]["total_mbps"] for op in "du"}
+    else:
+        run = light_trial(data, profile, digest, "bounded")
+        cpu, peak = run["usage"]["total_cpu_s"], run["usage"]["sampled_peak_mib"]
+        rates = {op: run[op]["mbps"] for op in "du"}
+        samples.update(upload_active=run["u"]["active"], upload_idle=run["u"]["idle"],
+                       echo_down=run["d"]["heartbeat"], echo_up=run["u"]["heartbeat"])
+    return dict(arm=arm, samples=samples, rates=rates, cpu=cpu, peak=peak, drops=run["drops"],
+                stats=stats, listeners=listeners, unused=unused)
+
+
+def split_comparison(rows, profile, digest):
+    a, b = ("warm", "cut") if profile == "split-cut" else ("stock", "warm")
+    runs = [split_trial(row, profile, digest, arm) for row, arm in zip(rows, (a, b, b, a, a, b))]
+    arms, gains = [], []
+    for arm in (a, b):
+        group = [r for r in runs if r["arm"] == arm]
+        times = {}
+        for key in group[0]["samples"]:
+            values = [t for r in group for t in r["samples"][key]]
+            times[key] = dict(n=len(values), **latency(values))
+        arms.append(dict(arm=arm, ms=times, peak=max(r["peak"] for r in group),
+                         cpu=median(r["cpu"] for r in group),
+                         mbps={op: median(r["rates"][op] for r in group) for op in "du"},
+                         stats={k: sum(r["stats"][k] for r in group) for k in group[0]["stats"]},
+                         listeners=[sum(r["listeners"][i] for r in group) for i in range(2)],
+                         drops=sum(r["drops"]["40:"] for r in group)))
+    for i in range(0, 6, 2):
+        left, right = sorted(runs[i:i+2], key=lambda r: r["arm"] != a)
+        def p95(r, k):
+            return latency(r["samples"][k])["p95"]
+        gains.append(dict(p95_reduction={k: round(100*(1-p95(right, k)/p95(left, k)), 2)
+                                         for k in left["samples"]},
+                          throughput_change={op: round(100*(right["rates"][op]/left["rates"][op]-1), 2)
+                                             for op in "du"}))
+    return dict(profile=profile, digest=digest, arms=arms, gain_pct=gains, runs=runs)
+
+
 def compare(rows, profile, digest):
-    check(profile in PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT and len(rows) == 6, "expected a complete series")
+    check(profile in PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT+SPLIT and len(rows) == 6, "expected a complete series")
     check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad digest")
+    if profile in SPLIT:
+        return split_comparison(rows, profile, digest)
+    check(all(not {"listeners", "unused", "outbound"}.intersection(row) for row in rows),
+          "unexpected split exits")
     if profile in LIGHT:
         result = light_comparison(rows, profile, digest)
         if profile == "light-step":
@@ -219,7 +292,7 @@ def before_drop(rows):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT)
+    parser.add_argument("profile", choices=PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT+SPLIT)
     parser.add_argument("path", type=Path)
     parser.add_argument("digest")
     args = parser.parse_args()

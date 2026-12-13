@@ -2134,3 +2134,41 @@ uses request start times. No client BBR event tracing is enabled.
 The two step profiles retain the last two requests per client
 before each measured capacity reduction. Inspect P99, per-user
 P95, goodput and fairness when assessing the candidate.
+
+## Independent fixed exits with shared access
+
+Use the preceding two-user setup with Xray 1b1647c. Run from
+tests/rewrite on an isolated lab host with two loopback SOCKS
+listeners. The runner starts each trial in a private network namespace.
+
+```sh
+set -eu
+OUT=$(mktemp -d)
+GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH) CGO_ENABLED=1 \
+    python3 build_reserve.py "$XRAY_SOURCE" --race --pacing --meter --cohort --split-exit
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+    python3 build_reserve.py "$XRAY_SOURCE" "$OUT/trial" --pacing --meter --cohort --split-exit
+sha=$(shasum -a 256 "$OUT/trial" | cut -d ' ' -f1)
+for mode in split-step split-weak split-steady split-cut split-bulk; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-$mode" --trial-server "$OUT/trial" > "$OUT/$mode.jsonl"
+    python3 check_share.py "$mode" "$OUT/$mode.jsonl" "$sha" > "$OUT/$mode.json"
+done
+```
+
+Both senders use Bounded. The two users reach distinct synthetic
+listeners on ports 19444 and 19447 with the same 40 ms exit RTT.
+Each request must match the listener, SOCKS identity and actor byte.
+Only the TCP connection and SOCKS method selection can be prepared.
+Authentication and CONNECT run separately on every request.
+The checker reconciles listener accepts, unused connections and
+each user's completed requests with the server counters.
+
+Compare stock/warm, warm/stock and stock/warm. In split-cut the
+pair is warm/cut and every tenth preparation per slot is shut down.
+Use split-steady for a constant rate. All other profiles change the
+download rate at seconds 2, 4, 6 and 8 to 35, 100, 25 and 100 Mbps.
+Only split-weak adds 0.25% loss. Only split-bulk has two bulk users.
+In the report peer0 and peer1 refer to fresh opens during download.
+The interactive user also opens requests during the upload phase.
+Read upload_active and upload_idle separately. Aggregate rates in
+split-bulk use both transfers and the last completion per direction.

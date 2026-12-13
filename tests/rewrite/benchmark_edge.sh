@@ -49,7 +49,7 @@ run_case() {
         systemd-run --expand-environment=no --quiet --wait --collect --pipe \
             --setenv="XRAY=${XRAY:-/usr/local/lib/xcli/xray}" \
             --setenv="BENCH_PROBE_EVENTS=${probe_events:-0}" --setenv="BENCH_UPLOAD_MIB=${upload_mib:-0}" \
-            --setenv="BENCH_PROBE_US=${probe_us:-62500}" --setenv="BENCH_PATH_PAIR=${path_pair:-0}" --setenv="BENCH_FACTOR=${factor:-0}" --setenv="BENCH_STAGGER=${stagger:-0}" --setenv="BENCH_LIGHT_PEER=${light_peer:-0}" --setenv="BENCH_SHARE=${share:-0}" --setenv="BENCH_RESTORE=${restore:-100}" --setenv="BENCH_WINDOWS=${windows:-1}" --setenv="BENCH_WAVE=${wave:-0}" \
+            --setenv="BENCH_PROBE_US=${probe_us:-62500}" --setenv="BENCH_PATH_PAIR=${path_pair:-0}" --setenv="BENCH_FACTOR=${factor:-0}" --setenv="BENCH_STAGGER=${stagger:-0}" --setenv="BENCH_SPLIT_EXIT=${split_exit:-0}" --setenv="BENCH_LIGHT_PEER=${light_peer:-0}" --setenv="BENCH_SHARE=${share:-0}" --setenv="BENCH_RESTORE=${restore:-100}" --setenv="BENCH_WINDOWS=${windows:-1}" --setenv="BENCH_WAVE=${wave:-0}" \
             --setenv="BENCH_COMPENSATION=${compensation:-1}" --setenv="BENCH_CONTROL=${control:-off}" --setenv="BENCH_STEP=${step:-0}" \
             --setenv="BENCH_FLOW_CAP=${flow_cap:-0}" --setenv="BENCH_BRUTAL_MBPS=${flow_rate:-60}" \
             --setenv="BENCH_FLOW=${flow:-0}" --setenv="BENCH_GROUP=${group:-off}" --setenv="BENCH_PATTERN=${pattern:-0}" --setenv="BENCH_DEMAND=${demand:-off}" --setenv="BENCH_METER=${meter:-off}" --setenv="BENCH_PLAIN_PATH=${plain_path:-0}" --setenv="BENCH_RESERVE_BURST=${reserve_burst:-0}" --setenv="BENCH_TRIAL_SERVER=${BENCH_TRIAL_SERVER:-}" \
@@ -130,6 +130,10 @@ run_case() {
                     tc qdisc add dev lo parent 1:3 handle 30: netem delay "${BENCH_EXIT_DELAY}ms"
                     tc filter add dev lo parent 1: protocol ip prio 3 u32 match ip dport 19444 0xffff flowid 1:3
                     tc filter add dev lo parent 1: protocol ip prio 4 u32 match ip sport 19444 0xffff flowid 1:3
+                    if [ "$BENCH_SPLIT_EXIT" = 1 ]; then
+                        tc filter add dev lo parent 1: protocol ip prio 5 u32 match ip dport 19447 0xffff flowid 1:3
+                        tc filter add dev lo parent 1: protocol ip prio 6 u32 match ip sport 19447 0xffff flowid 1:3
+                    fi
                 fi
                 if [ "$BENCH_CONTROL" != off ]; then
                     exec python3 -IB flow_step.py
@@ -230,6 +234,22 @@ case "${1:-baseline}" in
         for arm in $arms; do
             control=${arm%-*} reserve=${arm#*-} group=off meter=stock
             if [ "$reserve" = warm ]; then group=recovery meter=mapped; fi
+            run_case 1 hysteria 0 "$loss" 0
+        done ;;
+    dial-hy2-split-step|dial-hy2-split-weak|dial-hy2-split-steady|dial-hy2-split-cut|dial-hy2-split-bulk)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        flow=3 flow_cap=100 exit_edge=1 exit_delay=20 loss=0% step=1 wave=1 share=1
+        plain_path=1 rollover=4 split_exit=1 control=bounded light_peer=1
+        a=stock b=warm
+        case "$1" in
+            *-bulk) light_peer=0 ;;
+            *-weak) loss=0.25% ;;
+            *-steady) step=0 ;;
+            *-cut) a=warm b=cut ;;
+        esac
+        for reserve in "$a" "$b" "$b" "$a" "$a" "$b"; do
+            group=recovery meter=mapped
+            if [ "$reserve" = stock ]; then group=off meter=stock; fi
             run_case 1 hysteria 0 "$loss" 0
         done ;;
     dial-hy2-slope|dial-hy2-slope-step|dial-hy2-slope-weak|\

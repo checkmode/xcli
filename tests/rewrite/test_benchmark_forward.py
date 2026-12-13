@@ -298,6 +298,7 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-catchup", "dial-hy2-catchup-step", "dial-hy2-catchup-weak", "dial-hy2-catchup-late",
                 "dial-hy2-balance", "dial-hy2-balance-step", "dial-hy2-balance-weak",
                 "dial-hy2-balance-fixed", "dial-hy2-balance-late",
+                *(f"dial-hy2-split-{suffix}" for suffix in ("steady", "step", "weak", "cut", "bulk")),
                 *(f"dial-hy2-{kind}{suffix}" for kind in ("slope", "light") for suffix in ("", "-weak", "-step")),
                 "dial-hy2-share", "dial-hy2-share-step", "dial-hy2-share-weak", "dial-hy2-share-fixed",
                 "dial-hy2-wave-soak-rapid", "dial-hy2-wave-soak-stock",
@@ -407,6 +408,18 @@ class EdgeModes(unittest.TestCase):
                                              ("recovery", "mapped") if r["RESERVE"] == "warm" else ("off", "stock"))
                         continue
                     self.assertTrue(all(r["FACTOR"] == "0" for r in rows))
+                    if mode.startswith("dial-hy2-split-"):
+                        a, b = ("warm", "cut") if mode.endswith("-cut") else ("stock", "warm")
+                        self.assertEqual([r["RESERVE"] for r in rows], [a, b, b, a, a, b])
+                        for r in rows:
+                            self.assertEqual((r["SPLIT_EXIT"], r["SHARE"], r["CONTROL"]), ("1", "1", "bounded"))
+                            self.assertEqual(r["LIGHT_PEER"], "0" if mode.endswith("bulk") else "1")
+                            self.assertEqual(r["STEP"], "0" if mode.endswith("steady") else "1")
+                            self.assertEqual(r["LOSS"], "0.25%" if mode.endswith("weak") else "0%")
+                            self.assertEqual((r["GROUP"], r["METER"]), ("off", "stock") if r["RESERVE"] == "stock"
+                                             else ("recovery", "mapped"))
+                        continue
+                    self.assertTrue(all(r["SPLIT_EXIT"] == "0" for r in rows))
                     if mode.startswith(("dial-hy2-share", "dial-hy2-balance", "dial-hy2-catchup", "dial-hy2-duet", "dial-hy2-slope", "dial-hy2-light")):
                         a, b = ("rapid", "balance") if "balance" in mode else ("stock", "rapid")
                         if "slope" in mode or "light" in mode:

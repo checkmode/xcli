@@ -13,7 +13,7 @@ HASHES = {
 }
 
 
-def render(name, raw, *, window=False, ttl=1, meter=False, demand=False, predict=False, cohort=False):
+def render(name, raw, *, window=False, ttl=1, meter=False, demand=False, predict=False, cohort=False, split_exit=False):
     if hashlib.sha256(raw).hexdigest() != HASHES[name]:
         raise ValueError("requires unmodified Xray 1b1647c SOCKS source")
     text = raw.decode()
@@ -85,6 +85,13 @@ func ClientHandshake(request *protocol.RequestHeader, reader io.Reader, writer i
         }
         conn = c.reserve.take(dialer, dest, mode)""", 1)
         reserve += Path(__file__).with_name("reserve_cohort.go.inc").read_text()
+    if split_exit:
+        if not cohort:
+            raise ValueError("split exits require per-outbound groups")
+        guard = "dest.Port == 19444"
+        if text.count(guard) != 1:
+            raise ValueError("missing synthetic port guard")
+        text = text.replace(guard, "(dest.Port == 19444 || dest.Port == 19447)")
     return text + reserve
 
 
@@ -149,7 +156,7 @@ func markProbe(phase string) {
     files[str(original)] = str(replacement)
 
 
-def build(source, destination, *, race=False, window=False, ttl=1, meter=False, demand=False, predict=False, cohort=False, pacing=False, upload=False, probe_events=False):
+def build(source, destination, *, race=False, window=False, ttl=1, meter=False, demand=False, predict=False, cohort=False, pacing=False, upload=False, probe_events=False, split_exit=False):
     source = source.resolve(strict=True)
     with tempfile.TemporaryDirectory() as folder:
         temp = Path(folder)
@@ -162,7 +169,7 @@ def build(source, destination, *, race=False, window=False, ttl=1, meter=False, 
         for name in HASHES:
             original = source / "proxy/socks" / name
             replacement = temp / name
-            replacement.write_text(render(name, original.read_bytes(), window=window, ttl=ttl, meter=meter, demand=demand, predict=predict, cohort=cohort))
+            replacement.write_text(render(name, original.read_bytes(), window=window, ttl=ttl, meter=meter, demand=demand, predict=predict, cohort=cohort, split_exit=split_exit))
             subprocess.run(["gofmt", "-w", str(replacement)], check=True)
             files[str(original)] = str(replacement)
         if probe_events:
@@ -223,8 +230,9 @@ if __name__ == "__main__":
     parser.add_argument("--pacing", action="store_true", help="include the isolated Hysteria2 sender overlay")
     parser.add_argument("--probe-events", action="store_true", help="trace client BBR phase boundaries")
     parser.add_argument("--upload", action="store_true", help="timestamp synthetic ingress and exit writes")
+    parser.add_argument("--split-exit", action="store_true", help="enable the second synthetic loopback exit")
     parser.add_argument("--race", action="store_true")
     args = parser.parse_args()
     if args.race == bool(args.destination):
         parser.error("choose either --race or a destination")
-    build(args.source, args.destination, race=args.race, window=args.window, ttl=args.ttl, meter=args.meter, demand=args.demand, predict=args.predict, cohort=args.cohort, pacing=args.pacing, upload=args.upload, probe_events=args.probe_events)
+    build(args.source, args.destination, race=args.race, window=args.window, ttl=args.ttl, meter=args.meter, demand=args.demand, predict=args.predict, cohort=args.cohort, pacing=args.pacing, upload=args.upload, probe_events=args.probe_events, split_exit=args.split_exit)

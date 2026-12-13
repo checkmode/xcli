@@ -212,6 +212,12 @@ CONTROL = os.getenv("BENCH_CONTROL", "off")
 WAVE = os.getenv("BENCH_WAVE") == "1"
 WINDOWS = int(os.getenv("BENCH_WINDOWS", "1"))
 SHARE = os.getenv("BENCH_SHARE") == "1"
+SPLIT_EXIT = os.getenv("BENCH_SPLIT_EXIT") == "1"
+if SPLIT_EXIT and not (SHARE and PLAIN_PATH and CONTROL == "bounded" and not PATTERN
+                       and os.getenv("BENCH_COMPENSATION") == "1" and os.getenv("BENCH_RESTORE") == "100"
+                       and (RESERVE, GROUP, METER) in (("stock", "off", "stock"),
+                           ("warm", "recovery", "mapped"), ("cut", "recovery", "mapped"))):
+    raise ValueError("invalid split exit trial")
 FACTOR = int(os.getenv("BENCH_FACTOR", "0"))
 PROBE_US = int(os.getenv("BENCH_PROBE_US", "62500"))
 UPLOAD_MIB = int(os.getenv("BENCH_UPLOAD_MIB", "0"))
@@ -270,7 +276,7 @@ elif WINDOWS != 1 and not ((WINDOWS == 45 or FACTOR == 5) and WAVE and CONTROL i
 if (WAVE and CONTROL == "off") or (not WAVE and CONTROL in ("flight", "rapid", "credit", "carry", "balance", "catchup", "pulse")):
     raise ValueError("invalid wave profile")
 if CONTROL != "off" and (CONTROL not in ("stock", "adaptive", "flight", "rapid", "credit", "carry", "balance", "catchup", "pulse", "ledger", "bounded", "slope") or not TRIAL_SERVER
-        or (not FACTOR and (RESERVE != "off" or ROLLOVER)) or os.getenv("BENCH_FLOW") != "3" or os.getenv("BENCH_FLOW_CAP") != "100"
+        or (not FACTOR and not SPLIT_EXIT and (RESERVE != "off" or ROLLOVER)) or os.getenv("BENCH_FLOW") != "3" or os.getenv("BENCH_FLOW_CAP") != "100"
         or RATE != 60 or os.getenv("BENCH_STEP") not in ("0", "1")):
     raise ValueError("invalid controller profile")
 if TRIAL_SERVER and CONTROL == "off" and (RESERVE == "off" or SOAK not in (0, 1800)):
@@ -372,7 +378,7 @@ if FLOW and (not EXIT_EDGE or LAYER != "hysteria" or HTTP_EXIT
 FIRST_WAVE = os.getenv("BENCH_FIRST_WAVE") == "1"
 JOINT = os.getenv("BENCH_JOINT", "off")
 REPAIR = JOINT in ("failure", "late", "quiet", "regular", "resume", "peer")
-if GROUP == "recovery" and not (REPAIR or CHAIN or FACTOR):
+if GROUP == "recovery" and not (REPAIR or CHAIN or FACTOR or SPLIT_EXIT):
     raise ValueError("recovery requires the matched comparison")
 if REPAIR and (GROUP not in ("observed", "recovery", "join")
                or RESERVE != ("cut" if JOINT in ("failure", "late") else "warm")):
@@ -454,6 +460,7 @@ class ExitServer(socketserver.ThreadingTCPServer):
         self.phases = []
         self.accepts = []
         self.authenticated = []
+        self.unused = []
         if FAST in ("exit", "both"):
             self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_FASTOPEN, 128)
         super().server_activate()
@@ -503,6 +510,8 @@ class Target(socketserver.BaseRequestHandler):
                     finally:
                         s.settimeout(10)
                 if RESERVE in ("warm", "cut") and not s.recv(1, socket.MSG_PEEK):
+                    if SPLIT_EXIT:
+                        self.server.unused.append(time.monotonic_ns())
                     return
                 assert receive(s, 2) == bytes([1, 7])
                 username = bytes(receive(s, 7))
@@ -525,6 +534,8 @@ class Target(socketserver.BaseRequestHandler):
             actor = receive(s, 1)[0]
             if actor not in (0, 1) or username != (b"fixture", b"second2")[actor]:
                 raise ValueError("wrong authenticated exit for user")
+            if SPLIT_EXIT and self.server.server_address[1] != (19444, 19447)[actor]:
+                raise ValueError("crossed fixed exits")
             target = self.server.peers[actor]
             target.accepts.append(time.monotonic_ns())
         op = s.recv(1)
@@ -942,6 +953,8 @@ def second_client(server, client, local):
     server["inbounds"][0]["settings"]["clients"].append(dict(auth=token, email="second2"))
     exit_config = deepcopy(server["outbounds"][1])
     exit_config["tag"] = "peer-out"
+    if SPLIT_EXIT:
+        exit_config["settings"]["servers"][0]["port"] = 19447
     exit_config["settings"]["servers"][0]["users"][0]["user"] = "second2"
     server["outbounds"].append(exit_config)
     rule = server["routing"]["rules"][0]
@@ -951,7 +964,10 @@ def second_client(server, client, local):
 
 def shared_flow(ports, target, processes):
     from types import SimpleNamespace
+    start_cpu = time.process_time()
     target.peers = [SimpleNamespace(accepts=[], phases=[]) for _ in ports]
+    if SPLIT_EXIT:
+        target.secondary.peers = target.peers
 
     def ready():
         target.origin = time.monotonic_ns()
@@ -973,6 +989,15 @@ def shared_flow(ports, target, processes):
     with ThreadPoolExecutor(max_workers=2) as pool:
         peers = list(pool.map(actor, range(2)))
     expected = [75, 145 if LIGHT_PEER else 75]
+    if SPLIT_EXIT:
+        listeners = (target, target.secondary)
+        accepts = [len(s.accepts) for s in listeners]
+        unused = [len(s.unused) for s in listeners]
+        if [p["accepts"] for p in peers] != expected or [a-u for a, u in zip(accepts, unused)] != expected:
+            raise RuntimeError("unaccounted split exit sockets")
+        print(json.dumps(dict(peers=peers, listeners=accepts, unused=unused,
+                              outbound=reserve_metrics(None, start_cpu))), flush=True)
+        return
     if len(target.accepts) != sum(expected) or [p["accepts"] for p in peers] != expected:
         raise RuntimeError("unexpected number of shared exit opens")
     print(json.dumps(dict(peers=peers)), flush=True)
@@ -2154,7 +2179,11 @@ def run():
     with tempfile.TemporaryDirectory() as root, ExitServer(
         # Separate destinations keep the two legs' TCP metrics independent.
         ("127.0.0.2" if FAST != "off" else HOST, 19444 if EXIT_EDGE else 0), Target
-    ) as target, reserve_context as reserve_server:
+    ) as target, reserve_context as reserve_server, contextlib.ExitStack() as exits:
+        if SPLIT_EXIT:
+            target.secondary = exits.enter_context(ExitServer((HOST, 19447), Target))
+            threading.Thread(target=target.secondary.serve_forever, daemon=True).start()
+            exits.callback(target.secondary.shutdown)
         os.chdir(root)
         threading.Thread(target=target.serve_forever, daemon=True).start()
         subprocess.run(
