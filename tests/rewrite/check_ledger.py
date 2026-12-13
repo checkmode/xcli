@@ -15,6 +15,8 @@ ARRIVALS = {f"arrival-{rtt}-{offset}": (rtt, offset)
             for rtt, offset in ((20, 30000), (20, 62500), (40, 30000), (40, 62500), (40, 95000))}
 JOIN_ORDER = ("recovery", "join", "join", "recovery", "recovery", "join")
 RTTS = {"bounded-rtt20": 20, "bounded-rtt60": 60}
+PAIRED = ("paired-step", "paired-steady", "paired-weak")
+PAIR_ORDER = (("stock", "bounded"), ("bounded", "stock"), ("stock", "bounded"))
 BOUNDED = tuple("bounded-"+p for p in PROFILES if p != "fixed") + tuple(RTTS)
 
 
@@ -90,23 +92,28 @@ def compare(rows, profile, digest):
     bounded = profile in BOUNDED
     arms_order = ("rapid", "ledger", "bounded") if bounded else ARMS
     case = profile.removeprefix("bounded-") if bounded else profile
+    orders = rotations(arms_order)
+    if profile in PAIRED:
+        orders = PAIR_ORDER
+        arms_order = orders[0]
+        case = profile.removeprefix("paired-")
     if profile in RTTS:
         case = "step"
-    check(case in PROFILES and len(rows) == 9, "expected three triplets")
+    check(case in PROFILES and len(rows) == 3*len(arms_order), "expected three complete blocks")
     check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad digest")
     runs, contrasts = [], []
-    for block, order in enumerate(rotations(arms_order)):
+    for block, order in enumerate(orders):
         group = {}
         for i, arm in enumerate(order):
-            row = rows[3*block+i]
+            row = rows[len(arms_order)*block+i]
             result = measure_arm(row, case, 6, arm+"-warm", digest)
             check(row.get("access_rtt_ms", 40) == RTTS.get(profile, 40), "wrong access delay")
-            if profile in RTTS:
-                verify_delay(row, result, RTTS[profile])
+            if profile in RTTS or profile in PAIRED:
+                verify_delay(row, result, RTTS.get(profile, 40))
             result.update(sender=telemetry(row, case), arm=arm)
             runs.append(result)
             group[arm] = result
-        contrasts.append({a: difference(group[a], group[arms_order[-1]]) for a in arms_order[:2]})
+        contrasts.append({a: difference(group[a], group[arms_order[-1]]) for a in arms_order[:-1]})
     arms = {}
     for arm in arms_order:
         group = [r for r in runs if r["arm"] == arm]
@@ -115,7 +122,7 @@ def compare(rows, profile, digest):
                          over_500=sum(t > 500 for t in times),
                          hits=sum(r["exit"]["stats"]["hit"] for r in group),
                          sender={k: median(r["sender"][k] for r in group) for k in group[0]["sender"]})
-        if bounded:
+        if bounded or profile in PAIRED:
             arms[arm]["transitions"] = transitions([r for r in rows if r["control"] == arm])
     return dict(profile=profile, digest=digest, arms=arms, contrasts=contrasts, runs=runs)
 
@@ -150,7 +157,7 @@ def sustain(rows, profile, digest):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=PROFILES+SUSTAIN+BOUNDED+tuple(JOIN)+tuple(ARRIVALS))
+    parser.add_argument("profile", choices=PROFILES+SUSTAIN+BOUNDED+PAIRED+tuple(JOIN)+tuple(ARRIVALS))
     parser.add_argument("data", type=Path)
     parser.add_argument("digest")
     args = parser.parse_args()

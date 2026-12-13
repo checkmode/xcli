@@ -8,8 +8,9 @@ from check_native import latency, resources, sample
 from check_rto import check
 
 
-def verify(rows, mode, *, digest=None, layer=None, slots=1, combined=False, sender="rapid"):
-    check(sender == "rapid" or (combined and sender == "ledger"), "wrong sender")
+def verify(rows, mode, *, digest=None, layer=None, slots=1, combined=False, sender="rapid", http=False):
+    check(sender == "rapid" or (combined and sender in ("ledger", "bounded")), "wrong sender")
+    check(not http or (combined and layer == "hysteria" and sender == "bounded"), "wrong HTTP control")
     native = digest is not None
     plain = layer is not None
     direct = layer == "reality"
@@ -45,9 +46,10 @@ def verify(rows, mode, *, digest=None, layer=None, slots=1, combined=False, send
     check(len(rows) == len(order), "incomplete comparison")
     results = []
     for row, arm in zip(rows, order):
+        check(row.get("path_exit") == ("http-auth" if http else None), "unexpected fixed exit")
         if combined:
             check(row["path_sender"] == (sender if arm == "warm" else "stock") and
-                  row["path_group"] == ("recovery" if arm == "warm" else "off"), "wrong combined settings")
+                  row["path_group"] == ("recovery" if arm == "warm" and not http else "off"), "wrong combined settings")
         else:
             check("path_sender" not in row and "path_group" not in row, "unexpected combined treatment")
         method = methods[len(results)] if measured else None
@@ -83,7 +85,7 @@ def verify(rows, mode, *, digest=None, layer=None, slots=1, combined=False, send
             check(s["op"] == "du"[i%2], "incorrect bulk order")
             totals[s["op"]] += s["ms"]
         counts = row["stats"]
-        if arm == "stock" or direct:
+        if arm == "stock" or direct or http:
             check(counts == {}, "unexpected reserve")
         else:
             check(set(counts) == {"hit", "miss", "stale", "prepared", "failed", "cut"}

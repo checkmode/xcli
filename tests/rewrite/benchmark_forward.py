@@ -182,10 +182,11 @@ if METER != "off" and (
 ):
     raise ValueError("requires Hysteria2 meter comparison")
 GROUP_CUT = GROUP in ("single", "adaptive", "observed", "recovery") and not PATTERN and not SOAK and os.getenv("BENCH_RESERVE") == "cut"
+HTTP_CONTROL = HTTP_EXIT and LAYER == "hysteria" and os.getenv("BENCH_PATH_PAIR") == "3"
 if PLAIN_PATH and (
     not TRIAL_SERVER or not PROFILE or ROLLOVER != 4 or MUX or EARLY or BURST or MIXED
     or LAYER not in ("reality", "hysteria", "websocket") or EXIT_EDGE == DIRECT
-    or MIHOMO or HTTP_EXIT or NATIVE or FAST != "off" or (SOAK and METER == "off")
+    or MIHOMO or (HTTP_EXIT and not HTTP_CONTROL) or NATIVE or FAST != "off" or (SOAK and METER == "off")
     or (not GROUP_CUT and os.getenv("BENCH_RESERVE") not in ("stock", "warm"))
 ):
     raise ValueError("requires plain native dialer comparison")
@@ -199,9 +200,9 @@ RESERVE_BURST = os.getenv("BENCH_RESERVE_BURST") == "1"
 if RESERVE_BURST and (not TRIAL_SERVER or SOAK or RESERVE not in ("stock", "warm")):
     raise ValueError("requires native burst comparison")
 PATH_PAIR = os.getenv("BENCH_PATH_PAIR", "0")
-if PATH_PAIR not in ("0", "1", "2"):
+if PATH_PAIR not in ("0", "1", "2", "3"):
     raise ValueError("unknown combined sender")
-PATH_SENDER = "ledger" if PATH_PAIR == "2" else "rapid"
+PATH_SENDER = {"2": "ledger", "3": "bounded"}.get(PATH_PAIR, "rapid")
 PATH_PAIR = PATH_PAIR != "0"
 if PATH_PAIR and not (PLAIN_PATH and RESERVE in ("stock", "warm") and METER == GROUP == "off"
                       and not SOAK and os.getenv("BENCH_FLOW") == "0" and os.getenv("BENCH_CONTROL") == "off"
@@ -771,14 +772,16 @@ def reserve_metrics(bridge, start_cpu):
         if PATH_PAIR:
             extra.update(path_sender=PATH_SENDER if RESERVE == "warm" else "stock",
                          path_group="recovery" if RESERVE == "warm" else "off")
-        if METER == "mapped" or (PATH_PAIR and RESERVE == "warm" and not DIRECT):
+        if HTTP_CONTROL:
+            extra.update(path_exit="http-auth", path_group="off")
+        if METER == "mapped" or (PATH_PAIR and RESERVE == "warm" and not DIRECT and not HTTP_CONTROL):
             import struct
             if events.exists():
                 raise ValueError("unexpected file events")
             extra["stats"] = dict(zip(keys, struct.unpack("<6Q", mapped.read_bytes())))
         elif mapped.exists():
             raise ValueError("unexpected mapped counters")
-        elif RESERVE != "stock" and not DIRECT:
+        elif RESERVE != "stock" and not DIRECT and not HTTP_CONTROL:
             extra["stats"] = {key: data.count(code) for key, code in zip(
                 ("hit", "miss", "stale", "prepared", "failed", "cut"), b"HMSPFC")}
         elif data:
@@ -2467,6 +2470,9 @@ def run():
             server_env.update(XCLI_PACING_FIXTURE=PATH_SENDER if RESERVE == "warm" else "stock",
                               XCLI_RESERVE_GROUP="recovery" if RESERVE == "warm" else "off",
                               XCLI_RESERVE_METER="mapped" if RESERVE == "warm" else "stock")
+            if HTTP_CONTROL:
+                server_env.update(XCLI_RESERVE_FIXTURE="stock", XCLI_RESERVE_GROUP="off",
+                                  XCLI_RESERVE_METER="stock")
         with contextlib.ExitStack() as stack:
 
             def start_pair():

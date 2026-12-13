@@ -47,6 +47,21 @@ class Ledger(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare(rows, bad, "a"*64)
 
+    def test_direct_sender_pairs(self):
+        rows = samples()[:6]
+        for row, sender in zip(rows, "stock bounded bounded stock stock bounded".split()):
+            row.update(control=sender, access_rtt_ms=40)
+            row["trace"][-1][2:] = [0, NOMINAL, NOMINAL, 0]
+            for event in row["events"]:
+                event["beats"] = [[a, a+81_000_000] for a, _ in event["beats"]]
+        result = compare(rows, "paired-step", "a"*64)
+        self.assertEqual([c["stock"]["p95_reduction_pct"] for c in result["contrasts"]], [0]*3)
+        for bad in (rows[:-1], rows[::-1], rows[:2]*3):
+            with self.assertRaises(ValueError):
+                compare(bad, "paired-step", "a"*64)
+        with self.assertRaises(ValueError):
+            compare(rows, "paired-steady", "a"*64)
+
     def test_pending_pairs(self):
         from check_ledger import JOIN_ORDER, join_comparison
         rows = samples()[:6]
@@ -128,3 +143,38 @@ class Ledger(unittest.TestCase):
             compare(rows, "fixed", "a"*64)
         with self.assertRaises(ValueError):
             compare(rows[:-1], "step", "a"*64)
+
+
+class Stage(unittest.TestCase):
+    def test_steady_progress_excludes_startup_and_ack(self):
+        from check_bounded_stage import upload_gaps
+        points = [0, 150_000_000] + [400_000_000+i*20_000_000 for i in range(256)] + [6_000_000_000]
+        rows = [dict(events=[{}, dict(streams=[points])])]
+        self.assertEqual(upload_gaps(rows)["peak_ms"], [20])
+        for i in range(66, 258):
+            points[i] += 110_000_000
+        result = upload_gaps(rows)
+        self.assertEqual(result["over_100_ms"], 1)
+        self.assertEqual(result["first_16_mib_ms"], 1660)
+        self.assertEqual(result["last_48_mib_ms"], 3950)
+
+    def test_exact_threshold_in_every_pair(self):
+        from check_bounded_stage import repeated_gain
+        rows = samples()[:6]
+        for row, sender in zip(rows, "stock bounded bounded stock stock bounded".split()):
+            row["control"] = sender
+            duration = 70_000_000 if sender == "bounded" else 100_000_000
+            row["fresh"] = [[a, a+duration] for a, _ in row["fresh"]]
+            row["events"][0]["streams"][0][-1] = 2_000_000_000 if sender == "bounded" else 3_000_000_000
+        report = repeated_gain(rows)
+        self.assertTrue(report["p95_reduced_30"])
+        self.assertTrue(report["d_increased_50"])
+        self.assertFalse(report["u_increased_50"])
+        rows[5]["events"][0]["streams"][0][-1] += 1
+        for pair in rows[5]["fresh"][-4:]:
+            pair[1] += 1
+        report = repeated_gain(rows)
+        self.assertFalse(report["p95_reduced_30"])
+        self.assertFalse(report["d_increased_50"])
+        with self.assertRaises(ValueError):
+            repeated_gain(rows[:4])

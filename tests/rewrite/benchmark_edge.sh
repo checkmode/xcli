@@ -159,6 +159,7 @@ case "${1:-baseline}" in
         control=${1##*-} reserve=warm group=recovery meter=mapped
         case "$control" in join|cadence) group=$control control=bounded ;; esac
         run_case 1 hysteria 0 0% 0 ;;
+    dial-hy2-paired-step|dial-hy2-paired-weak|dial-hy2-paired-steady|\
     dial-hy2-bounded-rtt20|dial-hy2-bounded-rtt60|dial-hy2-bounded-step|dial-hy2-bounded-weak|dial-hy2-bounded-narrow|dial-hy2-bounded-steady|\
     dial-hy2-ledger-step|dial-hy2-ledger-weak|dial-hy2-ledger-steady|dial-hy2-ledger-narrow|dial-hy2-ledger-fixed)
         test -n "${BENCH_TRIAL_SERVER:-}"
@@ -173,10 +174,11 @@ case "${1:-baseline}" in
             *-rtt60) access_delay=30 ;;
         esac
         case "$1" in
-            dial-hy2-bounded-*) a=rapid b=ledger c=bounded ;;
-            *) a=stock b=rapid c=ledger ;;
+            dial-hy2-paired-*) order="stock bounded bounded stock stock bounded" ;;
+            dial-hy2-bounded-*) order="rapid ledger bounded bounded rapid ledger ledger bounded rapid" ;;
+            *) order="stock rapid ledger ledger stock rapid rapid ledger stock" ;;
         esac
-        for control in "$a" "$b" "$c" "$c" "$a" "$b" "$b" "$c" "$a"; do
+        for control in $order; do
             run_case 1 hysteria 0 "$loss" 0
         done ;;
     dial-hy2-rebound)
@@ -521,9 +523,16 @@ case "${1:-baseline}" in
             if [ "$meter" = stock ]; then reserve=stock; fi
             run_case 4 hysteria 0 0% "$duration"
         done ;;
-    dial-paths|dial-combined-paths|dial-ledger-paths)
+    dial-bounded-http)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        plain_path=1 rollover=4 exit_delay=20 path_pair=3 http_exit=1 exit_edge=1
+        for reserve in stock warm warm stock stock warm; do
+            run_case 4 hysteria 0 0% 0
+        done ;;
+    dial-paths|dial-combined-paths|dial-ledger-paths|dial-bounded-paths)
         if [ "$1" = dial-combined-paths ]; then path_pair=1; fi
         if [ "$1" = dial-ledger-paths ]; then path_pair=2; fi
+        if [ "$1" = dial-bounded-paths ]; then path_pair=3; fi
         test -n "${BENCH_TRIAL_SERVER:-}"
         plain_path=1 rollover=4 exit_delay=20
         for layer in hysteria reality websocket; do

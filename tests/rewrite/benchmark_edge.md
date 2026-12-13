@@ -1995,3 +1995,49 @@ is passed to the server controller. An idle echo validates the total
 access plus exit delay in each phase.
 
 See [Cadence under irregular demand](forwarding-irregular-20261213.md) for the paired idle, missed follow-up and peer-close procedures.
+
+### Direct sender replication and cross-path checks
+
+Run from tests/rewrite on a development machine with Python 3.13.
+Use the pinned Xray source 1b1647c and Go 1.27.5 toolchain described
+above. Set LAB_HOST to the isolated lab host and XRAY_SOURCE to
+the Xray checkout. Use a fresh output directory. The original
+measurement pinned the test executable independently of the runner.
+
+```sh
+set -eu
+OUT=$(mktemp -d)
+git -C ../.. archive 3d0d55d tests/rewrite | tar -xf - -C "$OUT"
+GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH) CGO_ENABLED=1 \
+    python3 "$OUT/tests/rewrite/build_reserve.py" "$XRAY_SOURCE" --race --pacing --meter --cohort
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+    python3 "$OUT/tests/rewrite/build_reserve.py" "$XRAY_SOURCE" "$OUT/trial" --pacing --meter --cohort
+sha=$(shasum -a 256 "$OUT/trial" | cut -d ' ' -f1)
+for profile in paired-step paired-weak paired-steady paired-step-repeat sustain-stock sustain-bounded bounded-paths bounded-http; do
+    case "$profile" in
+        paired-step-repeat) mode=dial-hy2-paired-step ;;
+        bounded-*) mode=dial-$profile ;;
+        *) mode=dial-hy2-$profile ;;
+    esac
+    python3 run_edge_remote.py "$LAB_HOST" "$mode" --trial-server "$OUT/trial" > "$OUT/$profile.jsonl"
+done
+python3 check_bounded_stage.py "$OUT" "$sha" > "$OUT/summary.json"
+```
+
+Each short series starts six trials in AB BA AB order with
+a new client and core per trial. The three 40 s paired profiles
+hold exit preparation constant and vary only the Hysteria2 sender.
+They use the existing traced 64 MiB workload. Reuse the sustained
+flight bounds procedure for two 45-window runs without tracing.
+The other two profiles use the 30 s plain path workload. On SOCKS
+the warm arm selects recovery admission. HTTP CONNECT uses stock
+exit handling in both arms and varies only the Hysteria2 sender.
+Reality has no fixed exit. The recorded profiles overlapped on the
+same host. This example runs sequentially to reduce interference.
+
+The verifier reports signed changes in percent, with a negative
+value for lower P95. It also checks the same threshold over all
+three pairs without rounding and records latency from scheduled
+arrival to first byte. In the paths section p95_reduction_pct uses
+the existing convention of positive reductions. Inspect CPU,
+memory, transfer rates and all paths before drawing conclusions.

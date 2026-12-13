@@ -164,6 +164,19 @@ class DialTrial(unittest.TestCase):
             compare(coupled, "paths", DIGEST)
         ledger = [dict(r, path_sender="ledger" if r["reserve"] == "warm" else "stock") for r in coupled]
         compare(ledger, "ledger-paths", DIGEST)
+        bounded = [dict(r, path_sender="bounded" if r["reserve"] == "warm" else "stock") for r in coupled]
+        compare(bounded, "bounded-paths", DIGEST)
+        http = [dict(r, path_exit="http-auth", path_group="off", stats={}) for r in bounded[:6]]
+        compare(http, "bounded-http", DIGEST)
+        with self.assertRaises(ValueError):
+            compare(bounded[:6], "bounded-http", DIGEST)
+        with self.assertRaises(ValueError):
+            compare(http + bounded[6:], "bounded-paths", DIGEST)
+        http[1]["stats"] = rows[1]["stats"]
+        with self.assertRaises(ValueError):
+            compare(http, "bounded-http", DIGEST)
+        with self.assertRaises(ValueError):
+            compare(ledger, "bounded-paths", DIGEST)
         with self.assertRaises(ValueError):
             compare(ledger, "combined-paths", DIGEST)
         with self.assertRaises(ValueError):

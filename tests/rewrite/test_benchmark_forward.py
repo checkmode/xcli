@@ -283,6 +283,7 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-fixed", "dial-hy2-fixed-weak",
                 *(f"dial-hy2-arrival-{case}" for case in ("20-30000", "20-62500", "40-30000", "40-62500", "40-95000")),
                 *(f"dial-hy2-join-{rtt}" for rtt in (20, 40, 60)),
+                *(f"dial-hy2-paired-{case}" for case in ("step", "weak", "steady")),
                 *(f"dial-hy2-bounded-{case}" for case in ("step", "weak", "narrow", "steady", "rtt20", "rtt60")),
                 *(f"dial-hy2-ledger-{case}" for case in ("step", "steady", "weak", "fixed", "narrow")),
                 *(f"dial-hy2-sustain-{arm}" for arm in ("stock", "rapid", "ledger", "bounded", "join", "cadence")),
@@ -311,7 +312,7 @@ class EdgeModes(unittest.TestCase):
                 "hy2-first-both", "hy2-first-wave", "hy2-first-access", "hy2-first-exit",
                 "dial-hy2-group", "dial-hy2-group-single-soak", "dial-hy2-group-cut", "dial-hy2-group-pairs", "dial-hy2-group-soak", "dial-hy2-group-weak",
                 "dial-hy2-overlap", "dial-hy2-predict", "dial-hy2-demand", "dial-hy2-meter", "dial-hy2-soak-stock", "dial-hy2-soak-append", "dial-hy2-soak-mapped",
-                "dial-weak", "dial-cut", "dial-paths", "dial-combined-paths", "dial-ledger-paths", "dial-pairs", "dial-burst", "dial-soak-stock", "dial-soak-warm",
+                "dial-weak", "dial-cut", "dial-paths", "dial-combined-paths", "dial-ledger-paths", "dial-bounded-paths", "dial-bounded-http", "dial-pairs", "dial-burst", "dial-soak-stock", "dial-soak-warm",
                 "reserve-clean", "reserve-cut", "reserve-long",
                 "rollover-3", "rollover-4", "rto-up", "rto-down", "rto-mixed", "rto-paired",
                 "backup-cold", "backup-busy", "backup-weak",
@@ -343,9 +344,11 @@ class EdgeModes(unittest.TestCase):
                             else:
                                 self.assertEqual(int(r["ACCESS_DELAY"])*2, int(mode.split("-")[-1]))
                         continue
-                    if mode.startswith(("dial-hy2-ledger-", "dial-hy2-bounded-")):
+                    if mode.startswith(("dial-hy2-ledger-", "dial-hy2-bounded-", "dial-hy2-paired-")):
                         from check_ledger import ORDERS, rotations
                         orders = rotations(("rapid", "ledger", "bounded")) if "bounded" in mode else ORDERS
+                        if "paired" in mode:
+                            orders = (("stock", "bounded"), ("bounded", "stock"), ("stock", "bounded"))
                         self.assertEqual([r["CONTROL"] for r in rows], [a for order in orders for a in order])
                         for r in rows:
                             delay = {"rtt20": "10", "rtt60": "30"}.get(mode.split("-")[-1], "20")
@@ -632,8 +635,13 @@ class EdgeModes(unittest.TestCase):
                     self.assertTrue(all(r["METER"] == "off" for r in rows))
                     if mode.startswith("dial-"):
                         expected = ["stock", "warm", "warm", "stock", "stock", "warm"]
-                        if mode in ("dial-paths", "dial-combined-paths", "dial-ledger-paths"):
-                            paired = {"dial-combined-paths": "1", "dial-ledger-paths": "2"}.get(mode, "0")
+                        if mode == "dial-bounded-http":
+                            self.assertEqual([r["RESERVE"] for r in rows], expected)
+                            self.assertTrue(all(r["PATH_PAIR"] == "3" and r["HTTP_EXIT"] == "1" and
+                                                r["EXIT_EDGE"] == "1" and r["LAYER"] == "hysteria" for r in rows))
+                            continue
+                        if mode in ("dial-paths", "dial-combined-paths", "dial-ledger-paths", "dial-bounded-paths"):
+                            paired = {"dial-combined-paths": "1", "dial-ledger-paths": "2", "dial-bounded-paths": "3"}.get(mode, "0")
                             self.assertTrue(all(r["PATH_PAIR"] == paired for r in rows))
                             self.assertEqual([r["RESERVE"] for r in rows], expected*3)
                             for i, r in enumerate(rows):
