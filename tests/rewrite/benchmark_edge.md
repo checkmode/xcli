@@ -1715,3 +1715,27 @@ for every arm, holding the same configured 60 Mbps sender ceiling.
 Do not compare across profiles to estimate a treatment effect. The
 contrasts use within-block differences and ratios, including warm
 versus stock with Rapid already enabled.
+
+### Sustained combined comparison
+
+The three additional modes keep one live echo connection across
+45 consecutive 40 s windows, each with two access drops. All three
+disable loss compensation. Stock uses the stock sender and no reserve,
+rapid changes the sender alone, and both adds exit preparation. No
+sender or exit process restarts within an arm.
+
+```sh
+set -e
+sha=$(shasum -a 256 "$OUT/paired" | cut -d ' ' -f1)
+for m in soak-stock soak-rapid soak-both; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-factor-$m" --trial-server "$OUT/paired" > "$OUT/$m.jsonl"
+    python3 check_factor.py "$m" "$OUT/$m.jsonl" "$sha" > "$OUT/$m.json"
+done
+```
+
+Queue counters are per window. The exit's TCP accepts, completed
+handshakes and mapped reserve counters are cumulative. The first
+window requires 75 authenticated connections, each subsequent one
+74. The verifier checks monotonic counts, expired sockets, continuous
+timestamps, process CPU and all 45 sets of replies. Do not count
+windows of a single run as independent replications.

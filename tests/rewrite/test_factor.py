@@ -47,3 +47,29 @@ class Factor(unittest.TestCase):
         for p in ("weak", "steady", "fixed"):
             with self.assertRaises(ValueError):
                 compare(fixture(), p, "a"*64)
+
+    def test_endurance_exit_deltas(self):
+        from check_factor import endurance
+        from copy import deepcopy
+        template = fixture()[2]
+        rows = []
+        for i in range(45):
+            row = deepcopy(template)
+            total = 1+74*(i+1)
+            row.update(window=i, offset_ns=i*40*10**9, compensation=False, block=4,
+                       authenticated=total, accepts=total+2*(i+1))
+            row["outbound"]["stats"].update(hit=72*(i+1), miss=total-72*(i+1),
+                                           stale=2*(i+1), prepared=74*(i+1))
+            rows.append(row)
+        result = endurance(rows, "soak-both", "a"*64)
+        self.assertEqual(result["duration_s"], 1800)
+        self.assertEqual(result["cumulative"]["accepts"], 3421)
+        self.assertEqual(result["per_window_exit"][-1]["accepts"], 76)
+        with self.assertRaises(ValueError):
+            endurance(rows, "soak-rapid", "a"*64)
+        with self.assertRaises(ValueError):
+            endurance(rows[:-1], "soak-both", "a"*64)
+        bad = deepcopy(rows)
+        bad[1]["outbound"]["stats"].update(hit=71, miss=78, prepared=75)
+        with self.assertRaises(ValueError):
+            endurance(bad, "soak-both", "a"*64)

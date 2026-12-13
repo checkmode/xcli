@@ -203,7 +203,8 @@ WAVE = os.getenv("BENCH_WAVE") == "1"
 WINDOWS = int(os.getenv("BENCH_WINDOWS", "1"))
 SHARE = os.getenv("BENCH_SHARE") == "1"
 FACTOR = int(os.getenv("BENCH_FACTOR", "0"))
-if FACTOR and not (FACTOR in (1, 2, 3) and PLAIN_PATH and WAVE and WINDOWS == 1 and not SHARE
+if FACTOR and not (((FACTOR in (1, 2, 3) and WINDOWS == 1) or (FACTOR == 4 and WINDOWS == 45))
+                   and PLAIN_PATH and WAVE and not SHARE
                    and not PATTERN and DEMAND == "off" and CONTROL in ("stock", "rapid")
                    and (RESERVE, GROUP, METER) in (("stock", "off", "stock"), ("warm", "recovery", "mapped"))):
     raise ValueError("invalid combined pacing and exit trial")
@@ -861,7 +862,8 @@ def measure_flow(connect, target, processes):
         previous = {}
         for index in range(WINDOWS):
             target.phases.clear()
-            target.accepts.clear()
+            if not FACTOR:
+                target.accepts.clear()
             flow_window(connect, target, processes, live, index, previous)
 
 

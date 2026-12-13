@@ -5,7 +5,7 @@ from pathlib import Path
 from statistics import median
 
 from check_flow import check, latency, reserve, summarize, trial
-from check_wave import opens, recovery
+from check_wave import opens, recovery, stability
 
 PROFILES = ("steady", "step", "weak", "fixed")
 ARMS = ("stock-stock", "stock-warm", "rapid-stock", "rapid-warm")
@@ -58,11 +58,40 @@ def compare(rows, profile, digest):
     return dict(profile=profile, digest=digest, arms=arms, contrasts=contrasts, runs=runs)
 
 
+SOAK = {"soak-stock": ("stock", "stock"), "soak-rapid": ("rapid", "stock"),
+        "soak-both": ("rapid", "warm")}
+
+
+def endurance(rows, profile, digest, *, partial=False):
+    check(profile in SOAK, "unknown endurance arm")
+    sender, policy = SOAK[profile]
+    verified, counts = [], []
+    previous = {}
+    for i, row in enumerate(rows):
+        total = 1+74*(i+1)
+        check(row["block"] == 4 and row["authenticated"] == total,
+              "missing cumulative handshakes")
+        accounting = reserve(row, policy, digest, requests=total)
+        current = dict(accounting["stats"], accepts=accounting["accepts"])
+        delta = {k: n-previous.get(k, 0) for k, n in current.items()}
+        expected = 75 if not i else 74
+        check(all(v >= 0 for v in delta.values()) and
+              delta["accepts"] == expected+delta.get("stale", 0), "counter discontinuity")
+        counts.append(delta)
+        previous = current
+        item = dict(row, accepts=expected)
+        item.pop("outbound")
+        verified.append(item)
+    result = stability(verified, "soak-"+sender, digest, partial=partial)
+    return dict(result, profile=profile, cumulative=previous, per_window_exit=counts)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=PROFILES)
+    parser.add_argument("profile", choices=PROFILES+tuple(SOAK))
     parser.add_argument("path", type=Path)
     parser.add_argument("digest")
     args = parser.parse_args()
-    print(json.dumps(compare([json.loads(line) for line in args.path.read_text().splitlines()],
-                             args.profile, args.digest), indent=2))
+    checker = endurance if args.profile in SOAK else compare
+    rows = [json.loads(line) for line in args.path.read_text().splitlines()]
+    print(json.dumps(checker(rows, args.profile, args.digest), indent=2))

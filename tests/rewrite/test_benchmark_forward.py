@@ -279,6 +279,7 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-joint-cut", "dial-hy2-joint-pairs", "dial-hy2-joint-quads",
                 "dial-hy2-joint-boundary", "dial-hy2-joint-feedback",
                 "dial-hy2-fixed", "dial-hy2-fixed-weak",
+                "dial-hy2-factor-soak-stock", "dial-hy2-factor-soak-rapid", "dial-hy2-factor-soak-both",
                 *(f"dial-hy2-factor-{case}-{i}" for case in ("weak", "steady", "step", "fixed") for i in range(1, 4)),
                 "dial-hy2-duet", "dial-hy2-duet-step",
                 "dial-hy2-wave-pulse", "dial-hy2-wave-pulse-narrow", "dial-hy2-wave-pulse-weak",
@@ -323,6 +324,12 @@ class EdgeModes(unittest.TestCase):
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
+                    if mode.startswith("dial-hy2-factor-soak-"):
+                        r, = rows
+                        self.assertEqual((r["FACTOR"], r["WINDOWS"], r["COMPENSATION"]), ("4", "45", "0"))
+                        self.assertEqual(r["CONTROL"], "stock" if mode.endswith("stock") else "rapid")
+                        self.assertEqual(r["RESERVE"], "warm" if mode.endswith("both") else "stock")
+                        continue
                     if mode.startswith("dial-hy2-factor-"):
                         from check_factor import ARMS, ORDERS
                         block = int(mode[-1])

@@ -137,6 +137,16 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
+    dial-hy2-factor-soak-stock|dial-hy2-factor-soak-rapid|dial-hy2-factor-soak-both)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        flow=3 flow_cap=100 exit_edge=1 exit_delay=20 step=1 wave=1
+        plain_path=1 rollover=4 factor=4 compensation=0 windows=45
+        control=rapid reserve=stock group=off meter=stock
+        case "$1" in
+            *-stock) control=stock ;;
+            *-both) reserve=warm group=recovery meter=mapped ;;
+        esac
+        run_case 1 hysteria 0 0% 0 ;;
     dial-hy2-factor-steady-[123]|dial-hy2-factor-step-[123]|dial-hy2-factor-weak-[123]|dial-hy2-factor-fixed-[123])
         test -n "${BENCH_TRIAL_SERVER:-}"
         flow=3 flow_cap=100 exit_edge=1 exit_delay=20 loss=0% step=1 wave=1
