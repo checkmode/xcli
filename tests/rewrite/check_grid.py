@@ -41,7 +41,7 @@ def audit(rows, profile, digest):
                          lambda mode: mode[4]=="1", lambda mode: mode[-2:])
 
 
-def compare_modes(rows, profile, digest, modes, order, contrasts, capped, label):
+def compare_modes(rows, profile, digest, modes, order, contrasts, capped, label, *, restore_ms=0):
     check(profile in ("step", "weak", "steady"), "wrong profile")
     check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad digest")
     check(tuple(r["control"] for r in rows) == order, "wrong counterbalanced order")
@@ -52,7 +52,7 @@ def compare_modes(rows, profile, digest, modes, order, contrasts, capped, label)
         check(row["digest"] == digest and row.get("core_build") is True
               and row.get("compensation") is True and "window" not in row, "wrong trial")
         r = trial(row, "0.25%" if profile=="weak" else "0%", "cap", 1, 60)
-        r.update(control=mode, **opens(row,profile=="steady"),
+        r.update(control=mode, **opens(row,profile=="steady",restore_ms=restore_ms),
                  sender=sender(row["meter"], capped(mode)),
                  recovery=recovery(row["events"][0]["streams"], row["changes"]))
         results.append(r)

@@ -2999,3 +2999,33 @@ QUIC sender's callback bytes through the stopping packet minus the
 pre-probe rate multiplied by elapsed time. This estimate includes
 scheduling bursts, retransmissions and the final packet. It can be
 negative and does not isolate additional bytes caused by the change.
+
+### Delivery threshold under shifted restorations
+
+Use the same dedicated host and pinned module as the one-RTT probe.
+The --threshold lab build includes Bounded (rttbase), the 102% rule
+(rttprobe) and a 101% rule (rttloose). The threshold is relative
+to the current reduced target, before the temporary probe increment.
+All other tests and the existing 125% recovery credit are unchanged.
+
+```sh
+set -eu
+python3 -B tests/rewrite/build_grid.py --threshold "$src"
+python3 -B tests/rewrite/build_grid.py --threshold "$src" ./threshold-trial
+digest=$(sha256sum ./threshold-trial | cut -d' ' -f1)
+for profile in step early late early-weak late-weak; do
+    python3 -B tests/rewrite/run_edge_remote.py "$lab" "dial-hy2-threshold-$profile" \
+        --trial-server ./threshold-trial > "$profile.jsonl"
+    python3 -B tests/rewrite/check_threshold.py "$profile" "$profile.jsonl" "$digest"
+done
+```
+
+Each series rotates three modes through three positions in three blocks.
+The two reductions still begin at 2 and 6 seconds. Only the restorations
+at 4 and 8 seconds move by minus or plus 250 ms. Weak adds 0.25% access
+loss per direction. The checker verifies actual change times, replays
+each decision and counts restorations followed by an accepted probe
+within one second, including probes started just before restoration.
+A crossing is any observation touching the actual change command.
+Phase P95 uses the shifted scheduled boundaries. Compare arms within
+a profile because the duration of reduced capacity changes by design.

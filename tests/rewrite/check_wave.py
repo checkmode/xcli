@@ -33,9 +33,17 @@ def recovery(streams, changes):
     return windows
 
 
-def opens(row, steady, *, reused=False, restore=100, first_us=62500, timing=None):
+def opens(row, steady, *, reused=False, restore=100, first_us=62500, timing=None, restore_ms=0):
     changes = row["changes"]
     expected = () if steady else ((2, 35), (4, restore), (6, 25), (8, restore))
+    phases = WINDOWS
+    if restore_ms:
+        check(restore_ms in (-250,250) and not steady and timing is None and restore == 100,
+              "invalid restoration timing")
+        first, second = 4+restore_ms/1000, 8+restore_ms/1000
+        expected = ((2,35),(first,100),(6,25),(second,100))
+        phases = dict(initial=(0,2),drop1=(2,first),restore1=(first,6),
+                      drop2=(6,second),restore2=(second,9))
     if timing is not None:
         check(not steady and restore == 100, "invalid timing profile")
         start, rate = timing
@@ -57,7 +65,7 @@ def opens(row, steady, *, reused=False, restore=100, first_us=62500, timing=None
     chunks = row["events"][0]["streams"][0][2:-1]
     check(chunks[-1] > sent[-1], "incomplete bulk overlap")
     windows = {}
-    for name, (left, right) in WINDOWS.items():
+    for name, (left, right) in phases.items():
         def inside(t):
             return left*SECOND <= t < right*SECOND
         values = [t for a, t in zip(sent, times) if inside(a)]

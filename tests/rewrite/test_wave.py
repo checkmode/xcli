@@ -233,6 +233,11 @@ class PulseReplay(unittest.TestCase):
                   [480*MS,40*MS,0,a,a,b,extra,0,0,0,0,0,0],
                   [560*MS,40*MS,0,b*105//100,b,c,0,40*MS,extra,200000,41*MS,80*MS,1]]
         points.extend([i*80*MS,40*MS,5*MS,c,c,c,0,0,0,0,0,0,0] for i in range(8,110))
+        boundary = [v[:] for v in points]
+        boundary[2][3] = b*101//100
+        self.assertTrue(replay(boundary,"rttloose",[])[0]["accepted"])
+        with self.assertRaises(ValueError):
+            replay(boundary,"rttprobe",[])
         p, = replay(points,"rttprobe",[])
         self.assertEqual(p["budget"],16384)
         self.assertEqual(p["stop_ms"],41)
@@ -249,3 +254,22 @@ class PulseReplay(unittest.TestCase):
                 replay(bad,"rttprobe",[])
         with self.assertRaises(ValueError):
             replay(points,"rttbase",[])
+
+
+class RestoreShift(unittest.TestCase):
+    def test_shift(self):
+        from check_threshold import SHIFTS, MODES, ORDER
+        from benchmark_forward import DECISION_MODES
+        self.assertTrue(set(MODES)<=set(DECISION_MODES))
+        for i in range(3):
+            self.assertEqual(set(ORDER[i::3]),set(MODES))
+        for delta in set(SHIFTS.values()):
+            row = sample("rttloose")
+            for event in row["changes"][1::2]:
+                event[1] += delta*10**6
+                event[2] += delta*10**6
+            phases = opens(row,False,restore_ms=delta)["windows"]
+            self.assertEqual(len(phases["drop2"]["first"]),16+delta//125)
+            self.assertEqual(len(phases["restore2"]["first"]),8-delta//125)
+            with self.assertRaises(ValueError):
+                opens(row,False,restore_ms=250 if delta!=250 else -250)

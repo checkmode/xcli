@@ -11,8 +11,13 @@ def main():
             or os.listdir("/sys/class/net") != ["lo"]
             or os.getenv("BENCH_FLOW_CAP") != "100"
             or os.getenv("BENCH_CONTROL") not in ("stock", "adaptive", "flight", "rapid", "credit", "carry", "balance", "catchup", "pulse", "ledger", "bounded", "slope", "ceiling",
-                                                   "grid00", "grid01", "grid10", "grid11", "fbbase", "fbfast", "fback", "rttbase", "rttprobe")):
+                                                   "grid00", "grid01", "grid10", "grid11", "fbbase", "fbfast", "fback", "rttbase", "rttprobe", "rttloose")):
         raise RuntimeError("private pacing fixture required")
+    restore_ms = int(os.getenv("BENCH_RESTORE_MS", "0"))
+    if restore_ms and (restore_ms not in (-250,250) or os.getenv("BENCH_CONTROL") not in
+                       ("rttbase","rttprobe","rttloose") or os.getenv("BENCH_STEP")!="1"
+                       or os.getenv("BENCH_WAVE")!="1" or os.getenv("BENCH_CORE_BUILD")!="1"):
+        raise ValueError("invalid restore shift")
     delay = int(os.environ["BENCH_ACCESS_DELAY"])
     if delay != 20 and not (delay in (10, 30) and os.getenv("BENCH_FACTOR") == "6"
                             and os.getenv("BENCH_STEP") == "1" and os.getenv("BENCH_WAVE") == "1"):
@@ -64,7 +69,7 @@ def main():
                     restore = int(os.getenv("BENCH_RESTORE", "100"))
                     if restore not in (65, 100):
                         raise ValueError("unexpected downstream rate")
-                    schedule = ((2, 35), (4, restore), (6, 25), (8, restore))
+                    schedule = ((2, 35), (4+restore_ms/1000, restore), (6, 25), (8+restore_ms/1000, restore))
                     if timing != "off":
                         # Translate the whole second interval, keeping its duration fixed.
                         shift = shifts[timing]/1000

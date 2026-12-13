@@ -11,7 +11,8 @@ SECOND = 10**9
 
 
 def replay(points, mode, changes):
-    check(mode in MODES and len(points)>=80, "short trace")
+    threshold = 101 if mode=="rttloose" else 102
+    check(mode in (*MODES,"rttloose") and len(points)>=80, "short trace")
     last, rate, clean = -SECOND, RATE, False
     pending = (0,0)
     pulses = []
@@ -25,7 +26,7 @@ def replay(points, mode, changes):
             check(duration<=stop<=elapsed and sent>0 and abs(t-last-elapsed)<5*MS,
                   "invalid probe timing")
             check(accepted == (elapsed>=2*duration and delay<max(2*MS,base//24)
-                               and delivered>=before*102//100 and before<RATE), "invalid confirmation")
+                               and delivered>=before*threshold//100 and before<RATE), "invalid confirmation")
             budget = increment*duration//SECOND
             check(budget<=16384 and budget<=before*4//1000, "oversized probe")
             crossing = any(last<=end and t>=begin for _,begin,end in changes)
@@ -35,7 +36,7 @@ def replay(points, mode, changes):
                                accepted=accepted, crossing=crossing,
                                delivery_pct=round(100*delivered/before,3),
                                delay_ok=delay<max(2*MS,base//24),
-                               delivery_ok=delivered>=before*102//100,
+                               delivery_ok=delivered>=before*threshold//100,
                                delay_ms=round(delay/MS,3),
                                during=not crossing and any(a[2]<=last<b[1] for a,b in zip(changes[::2],changes[1::2])),
                                after=not crossing and any(b[2]<=last<b[2]+SECOND for b in changes[1::2])))
@@ -52,7 +53,7 @@ def replay(points, mode, changes):
                 step = max(step,(RATE-before)//2)
             rate = min(RATE,before+step)
         expected = 0
-        if mode=="rttprobe" and not duration and clean and rate<RATE*2//3 and 5*MS<=base<=250*MS:
+        if mode in ("rttprobe","rttloose") and not duration and clean and rate<RATE*2//3 and 5*MS<=base<=250*MS:
             expected = min(rate//8,16384*SECOND//base,rate*4*MS//base)
         check(after==rate and extra==expected,"pulse decision mismatch")
         pending = (base,extra) if extra else (0,0)

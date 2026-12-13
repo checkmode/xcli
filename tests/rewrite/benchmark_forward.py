@@ -275,7 +275,7 @@ if CONTROL == "slope" and not SHARE:
 CORE_BUILD = os.getenv("BENCH_CORE_BUILD") == "1"
 RECOVERY_MODES = ("fbbase", "fbfast", "fback")
 PROBE_MODES = ("rttbase", "rttprobe")
-DECISION_MODES = RECOVERY_MODES + PROBE_MODES
+DECISION_MODES = RECOVERY_MODES + PROBE_MODES + ('rttloose',)
 GRID = (*DECISION_MODES, "grid00", "grid01", "grid10", "grid11")
 if CONTROL in ("ceiling", *GRID) and (not CORE_BUILD or WINDOWS != 1):
     raise ValueError("requires standalone short trial")

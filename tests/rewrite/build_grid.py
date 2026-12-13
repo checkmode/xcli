@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]/"rewrite/core"))
 import build
 
 
-def experiment(source, output, *, feedback=False, probe=False):
+def experiment(source, output, *, feedback=False, probe=False, threshold=False):
     root = build.ROOT
     s = (root/"bounded.go.inc").read_text()
     change = build.replace
@@ -77,7 +77,7 @@ func TestGrid(t *testing.T) {
     }
 }
 """
-    if probe:
+    if probe or threshold:
         if feedback:
             raise ValueError("choose one overlay")
         s = change(s, "meter *sendMeter", "meter *sendMeter\n    probing bool\n    pulse ratePulse")
@@ -99,6 +99,28 @@ func TestGrid(t *testing.T) {
     d.logPulse(now,base,delay,delivered,before,p,accepted)""")
         s += Path(__file__).with_name("rttprobe.go.inc").read_text()
         tests += Path(__file__).with_name("rttprobe_test.go.inc").read_text()
+    if threshold:
+        s = change(s, 'mode=="rttbase" || mode=="rttprobe"', 'mode=="rttbase" || mode=="rttloose" || mode=="rttprobe"')
+        s = change(s, 'b.bounded.probing = mode=="rttprobe"', 'b.bounded.probing = mode=="rttprobe" || mode=="rttloose"')
+        s = change(s, "return delay<max(2*time.Millisecond,base/24) && delivered>=d.rate*102/100", """threshold := congestion.ByteCount(102)
+    if d.meter!=nil && d.meter.mode=="rttloose" { threshold=101 }
+    return delay<max(2*time.Millisecond,base/24) && delivered>=d.rate*threshold/100""")
+        tests += """
+func TestThreshold(t *testing.T) {
+    for _,mode:=range []string{"rttprobe","rttloose"} {
+        t.Setenv("XCLI_HY2_PACING",mode)
+        d:=NewInboundSender(8000000,false).bounded
+        if !d.probing || d.fast || d.capped { t.Fatal(mode) }
+        d.rate=4000000
+        for _,v:= range []congestion.ByteCount{4039999,4040000,4079999,4080000} {
+            d.beginPulse(time.Second,40*time.Millisecond,8000000)
+            d.pulse.account(time.Second+40*time.Millisecond,1200)
+            ok:=d.measurePulse(time.Second+80*time.Millisecond,40*time.Millisecond,0,v,8000000)
+            if ok!=(v>=4080000 || (mode=="rttloose" && v>=4040000)) { t.Fatal(mode,v) }
+        }
+    }
+}
+"""
     if feedback:
         s = change(s, "meter *sendMeter", "meter *sendMeter\n    feedback bool\n    blocked congestion.ByteCount")
         s = change(s, 'grid := mode=="grid00"', 'grid := mode=="fbbase" || mode=="fbfast" || mode=="fback" || mode=="grid00"')
@@ -134,5 +156,6 @@ if __name__ == "__main__":
     parser.add_argument("output", nargs="?", type=Path)
     parser.add_argument("--feedback", action="store_true")
     parser.add_argument("--probe", action="store_true")
+    parser.add_argument("--threshold", action="store_true")
     args = parser.parse_args()
-    experiment(args.source, args.output, feedback=args.feedback, probe=args.probe)
+    experiment(args.source, args.output, feedback=args.feedback, probe=args.probe, threshold=args.threshold)
