@@ -4162,3 +4162,33 @@ at arm boundaries. Save as tcpdiag0.log through tcpdiag3.log. Run
 `python3.13 -B tests/rewrite/check_ws_phases.py --diagnostic tcpdiag[0123].log`.
 These counters cover all guest connections and can overlap. Do not
 sum different categories as if they represented disjoint loss events.
+
+### Per-listener TCP comparison
+
+Use the previous phase guest setup with the same unmodified client
+and a fresh group of four diskless guests for each series. Supply
+/inet_diag.ko, /tcp_diag.ko and /tcp_bbr.ko from the matching guest
+kernel, /ss from iproute2, and the libraries required by ss. The guest
+default congestion control must be cubic. Keep the same FIFO, loss,
+delay, MTU, synthetic SOCKS destination and 100 Mbps per direction.
+
+* Set experiment=cc before sourcing bench_ws_duplex_guest.sh as PID 1.
+  This compares cubic and bbr on the synthetic TLS listener at each loss
+  setting, with Early Data enabled. Save as ccbench0.log to ccbench3.log.
+* Set experiment=bbr for the second series, using bbred0.log to bbred3.log.
+  This keeps the listener at bbr and varies Early Data and loss.
+
+The runner sets TCP_CONGESTION only on a new loopback listening socket
+passed to the test Nginx using the NGINX environment variable and pass_fds.
+It closes the parent copy. Before scheduling transfers, ss must observe
+one established heartbeat socket in each direction, with the intended
+server algorithm and cubic on the client. The runner does not modify
+guest-wide congestion control. With no listener option Nginx creates
+its own socket as in the earlier trials. The VM checks sample one actual
+connection per arm, not every short-lived connection.
+
+```sh
+python3.13 -B tests/rewrite/test_ws_listener.py
+python3.13 -B tests/rewrite/check_ws_phases.py --listener cc ccbench[0123].log
+python3.13 -B tests/rewrite/check_ws_phases.py --listener bbr bbred[0123].log
+```

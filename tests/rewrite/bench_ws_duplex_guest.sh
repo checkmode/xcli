@@ -6,9 +6,21 @@ insmod /sch_tbf.ko
 ip link set lo mtu 1500
 echo "mtu $(cat /sys/class/net/lo/mtu)"
 recovery=
+if [ "${experiment:-queues}" = cc ] || [ "${experiment:-queues}" = bbr ]; then
+    for module in inet_diag tcp_diag tcp_bbr; do insmod "/$module.ko"; done
+    recovery=--recovery
+    if [ "$experiment" = bbr ]; then
+        experiment=phases
+        recovery="--recovery --bbr-listener"
+    fi
+fi
 case "${experiment:-queues}-$rep" in
     recovery-0|recovery-2) order="clean-on loss-on"; recovery=--recovery ;;
     recovery-1|recovery-3) order="loss-on clean-on"; recovery=--recovery ;;
+    cc-0) order="clean-cubic clean-bbr loss-bbr loss-cubic" ;;
+    cc-1) order="clean-bbr loss-cubic clean-cubic loss-bbr" ;;
+    cc-2) order="loss-cubic loss-bbr clean-bbr clean-cubic" ;;
+    cc-3) order="loss-bbr clean-cubic loss-cubic clean-bbr" ;;
     phases-0) order="clean-off clean-on loss-on loss-off" ;;
     phases-1) order="clean-on loss-off clean-off loss-on" ;;
     phases-2) order="loss-off loss-on clean-on clean-off" ;;

@@ -4,14 +4,14 @@ import json
 from pathlib import Path
 from statistics import median
 
-from bench_ws_duplex import FACTORS
+from bench_ws_duplex import ALGORITHMS, FACTORS
 from check_ws_direction import rate
 from check_ws_duplex import arm
 from check_ws_soak import number, percentiles, require
 
 
-def order(rep):
-    return [FACTORS[(rep + j) % 4] for j in (0, 1, 3, 2)]
+def order(rep, policies=FACTORS):
+    return [policies[(rep + j) % 4] for j in (0, 1, 3, 2)]
 
 
 def timings(windows, records):
@@ -30,23 +30,32 @@ def diagnostic_order(rep):
     return ("clean-on", "loss-on") if rep % 2 == 0 else ("loss-on", "clean-on")
 
 
-def read(text, rep, diagnostic=False):
+def verify_cc(record, name):
+    require(record == {"server_cc": name, "client_cc": "cubic"}, "connection algorithms")
+
+
+def read(text, rep, diagnostic=False, listener=None):
     lines = text.splitlines()
     require(lines.count("mtu 1500") == lines.count("FINISHED") == 1 and "Traceback" not in text,
             "guest failure")
     rows = [json.loads(s) for s in lines[:lines.index("FINISHED")] if s.startswith("{")]
-    size = 150 if diagnostic else 149
+    size = 151 if listener else 150 if diagnostic else 149
     policies = diagnostic_order(rep) if diagnostic else order(rep)
+    if listener:
+        policies = order(rep, ALGORITHMS if listener == "cc" else FACTORS)
+        diagnostic = True
     require(len(rows) == size * len(policies), "incomplete guest")
     out = {}
     for i, policy in enumerate(policies):
         group = rows[i*size:(i+1)*size]
+        if listener:
+            verify_cc(group.pop(2), policy.split("-")[1] if listener == "cc" else "bbr")
         if diagnostic:
             ext = group.pop(-2)["recovery"]
             require(len(ext) == 16 and ext["TCPDelivered"] > 0 and
                     all(type(n) is int and n >= 0 for n in ext.values()), "invalid TCP counters")
         stamps = group.pop(-2)
-        require(stamps["early"] is policy.endswith("-on"), "profile mismatch")
+        require(stamps["early"] is (not policy.endswith("-off")), "profile mismatch")
         loss = .0025 if policy.startswith("loss") else 0
         r = arm(group, rep, policy, queue_policy="fifo", loss=loss)
         require(not r["leafdrops"], "unplanned FIFO drop")
@@ -93,6 +102,8 @@ def report(runs):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", nargs=4, type=Path)
-    parser.add_argument("--diagnostic", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--diagnostic", action="store_true")
+    mode.add_argument("--listener", choices=("cc", "bbr"))
     args = parser.parse_args()
-    report([read(log.read_text(), i, args.diagnostic) for i, log in enumerate(args.logs)])
+    report([read(log.read_text(), i, args.diagnostic, args.listener) for i, log in enumerate(args.logs)])

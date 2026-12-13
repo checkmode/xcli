@@ -9,7 +9,7 @@ from time import monotonic as now
 
 from bench_ws_direction import Direction, emit, until
 from bench_ws_tail import counters
-from check_ws_nginx import replay, trial
+from check_ws_nginx import PUBLIC, replay, trial
 
 
 def stats():
@@ -74,6 +74,25 @@ class Phases(Duplex):
                 writer.close()
 
 
+def observed_cc(direction):
+    output = subprocess.check_output(["/ss", "-tinH", "state", "established", direction, "=", f":{PUBLIC}"],
+                                     text=True)
+    names = [line.split()[0] for line in output.splitlines() if line.startswith("\t")]
+    if len(names) != 1 or names[0] not in ("cubic", "bbr"):
+        raise ValueError("expected one persistent test connection")
+    return names[0]
+
+
+class Congestion(Phases):
+    async def schedule(self, start, reader, writer):
+        server, client = observed_cc("sport"), observed_cc("dport")
+        if server != self.cc or client != "cubic":
+            raise RuntimeError("unexpected test connection algorithms")
+        emit(server_cc=server, client_cc=client)
+        return await super().schedule(now(), reader, writer)
+
+
+ALGORITHMS = ("clean-cubic", "clean-bbr", "loss-cubic", "loss-bbr")
 FACTORS = ("clean-off", "clean-on", "loss-off", "loss-on")
 
 
@@ -88,8 +107,12 @@ def recovery_stats():
     return {name: int(fields[name]) for name in names}
 
 
-async def run(lab, root, rep, mode, smoke, recovery=False):
-    batch = Phases(rep) if mode in FACTORS else Duplex(rep)
+async def run(lab, root, rep, mode, smoke, recovery=False, cc=None):
+    if cc:
+        batch = Congestion(rep)
+        batch.cc = cc
+    else:
+        batch = Phases(rep) if mode in FACTORS else Duplex(rep)
     early = not mode.endswith("-off")
     if mode in ('shared', 'separate'):
         batch.period = 5
@@ -103,7 +126,7 @@ async def run(lab, root, rep, mode, smoke, recovery=False):
     before = counters()
     emit(rep=rep, policy=mode, before=stats())
     await asyncio.wait_for(trial(lab, root, "selected" if early else "control", early, batch=batch), batch.seconds + 40)
-    if mode in FACTORS:
+    if isinstance(batch, Phases):
         emit(early=early, phases=[batch.timings[i] for i in range(10 * len(batch.modes))])
     if recovery:
         emit(recovery={k: v - initial[k] for k, v in recovery_stats().items()})
@@ -114,10 +137,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lab", type=Path)
     parser.add_argument("rep", type=int, choices=range(4))
-    parser.add_argument("policy", choices=("fifo", "down", "both", "fair", "shared", "separate", *FACTORS))
+    parser.add_argument("policy", choices=("fifo", "down", "both", "fair", "shared", "separate", *FACTORS, *ALGORITHMS))
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--recovery", action="store_true")
+    parser.add_argument("--bbr-listener", action="store_true")
     args = parser.parse_args()
+    if args.bbr_listener and args.policy not in FACTORS:
+        parser.error("--bbr-listener requires a handshake profile")
+    cc = args.policy.split("-")[1] if args.policy in ALGORITHMS else None
+    if args.bbr_listener:
+        cc = "bbr"
     with tempfile.TemporaryDirectory() as tmp:
         asyncio.run(replay(args.lab.resolve(), Path(tmp), 0, False,
-                           lambda lab, root: run(lab, root, args.rep, args.policy, args.smoke, args.recovery)))
+                           lambda lab, root: run(lab, root, args.rep, args.policy, args.smoke, args.recovery, cc), cc=cc))

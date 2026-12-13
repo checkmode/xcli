@@ -4,6 +4,8 @@ import asyncio
 from contextlib import contextmanager
 import hashlib
 import json
+import os
+import socket
 from pathlib import Path
 import secrets
 import shutil
@@ -56,8 +58,8 @@ def local_copy(yaml, fingerprint):
 
 
 @contextmanager
-def process(*command):
-    with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+def process(*command, **kwargs):
+    with subprocess.Popen(command, **kwargs, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
         try:
             yield proc
         finally:
@@ -273,13 +275,33 @@ async def steady(client, request, response):
         await writer.wait_closed()
 
 
-async def replay(lab, root, rounds, probe, benchmark=None, bounded=False):
+@contextmanager
+def nginx(root, conf, cc):
+    command = ("nginx", "-p", root, "-c", conf)
+    if cc is None:
+        with process(*command) as proc:
+            yield proc
+        return
+    if cc not in ("cubic", "bbr"):
+        raise ValueError("unknown guest congestion control")
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, cc.encode())
+        sock.bind((HOST, PUBLIC))
+        sock.listen(511)
+        fd = sock.fileno()
+        with process(*command, pass_fds=(fd,), env=dict(os.environ, NGINX=f"{fd};")) as proc:
+            sock.close()
+            yield proc
+
+
+async def replay(lab, root, rounds, probe, benchmark=None, bounded=False, cc=None):
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                     "-subj", "/CN=panel.example.com", "-addext", "subjectAltName=DNS:panel.example.com",
                     "-keyout", root / "key", "-out", root / "cert"], check=True, stderr=subprocess.DEVNULL)
     conf = root / "nginx.conf"
     conf.write_text(edge_config(root, bounded))
-    with process("nginx", "-p", root, "-c", conf) as edge:
+    with nginx(root, conf, cc) as edge:
         _, ready = await connect(edge, PUBLIC)
         ready.close()
         if benchmark is not None:
