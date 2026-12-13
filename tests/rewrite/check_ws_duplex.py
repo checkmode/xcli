@@ -36,10 +36,11 @@ def links(stats, policy, loss=.0025):
                 abs(shaper["options"]["burst"] - 98304) <= 16, "wrong rate")
         opts = leaf["options"]
         require(leaf["parent"] == prefix + "1:1" and opts["limit"] == 1000, "wrong leaf")
-        if policy == "fifo" or (policy == "down" and prefix == "2"):
+        if (policy == "fifo" or (policy == "down" and prefix == "2")
+                or (policy in ("up", "up-long") and prefix == "3")):
             require(leaf["kind"] == "pfifo", "wrong FIFO")
         else:
-            interval = 10000000 if policy == "fair" else 100000
+            interval = 10000000 if policy in ("fair", "up-long") else 100000
             require(leaf["kind"] == "fq_codel" and opts["flows"] == 1024 and
                     abs(opts["target"] - 5000) <= 1 and abs(opts["interval"] - interval) <= 1 and
                     opts["quantum"] == 1514, "wrong FQ settings")

@@ -4365,3 +4365,41 @@ total. Keep both single-direction and simultaneous transfers.
 
 Without sender the original experiment, upload format and .1 endpoint
 remain available. Powering off the diskless VM removes the route.
+
+### Upload queue isolation on stock Xray
+
+Use the [client congestion control guest](#fixed-ws-upload-phases-and-client-congestion-control)
+with the same iproute2 files, but restore the unmodified Linux ARM64 Xray
+1b1647c as /lab/xray in every guest. SHA-256 of the binary used here is
+0263bd5bac2329ba421e59a04f989fedaf2937a66531626c7b7d7ada7120890c.
+The Debian guest must provide sch_fq_codel. In the offline guest init
+set experiment=upstream and sender=cubic or sender=bbr, with rep=0
+through 3 for each. Use all eight complete logs. Every arm uses the
+selected Early Data profile, the same synthetic authenticated SOCKS
+destination and no Fast Open or speculative exit socket. The --reserve
+argument in the guest selects the same synthetic destination and zero
+meter check. Only warm-prefixed policies can enable the experimental
+reserve. None of the queue policies have that prefix.
+
+```sh
+python3.13 -B -m unittest discover -p 'test_ws_*.py'
+python3.13 -B check_ws_upstream.py cubic faircubic[0123].log
+python3.13 -B check_ws_upstream.py bbr fairbbr[0123].log
+```
+
+The four policies rotate within each guest. fifo-on keeps both FIFO
+leaves. flow-on changes only the upload leaf to FQ-CoDel with a 10 s
+interval to study flow scheduling with a long control interval.
+aqm-on uses the same upload leaf with a 100 ms interval. dual-on uses
+100 ms FQ-CoDel in both directions. All FQ leaves use 1024 buckets,
+a 1000 packet limit, 5 ms target, 1514 byte quantum and no ECN.
+Do not infer a lack of active drops from the interval setting alone.
+Inspect leaf drops, overlimit and activation counters. Activations count
+queue transitions, not distinct users or connections. Parent and leaf
+drops can overlap. Do not add them.
+
+The two 100 Mbps token buckets are simulated bottlenecks. Their leaves
+are not a substitute for configuring a remote server's egress. Match
+each comparison against FIFO in the same guest. Rates use aggregate
+active time. Report duplex windows separately, selecting heartbeats by
+scheduled second. The guest clock continues through slow operations.

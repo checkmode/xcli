@@ -138,16 +138,21 @@ async def experiment(lab, root, args):
          first=fixed.syn[0], accepted=len(fixed.syn), start=before, end=link())
 
 
+UPSTREAM = ("fifo-on", "flow-on", "aqm-on", "dual-on")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lab", type=Path)
     parser.add_argument("rep", type=int, choices=range(4))
-    parser.add_argument("policy", choices=("base-off", "base-on", "fast-off", "fast-on", "warm-on", "warm-off"))
+    parser.add_argument("policy", choices=("base-off", "base-on", "fast-off", "fast-on", "warm-on", "warm-off", *UPSTREAM))
     parser.add_argument("--sender", choices=("cubic", "bbr"))
     parser.add_argument("--reserve", action="store_true")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--fallback", action="store_true")
     args = parser.parse_args()
+    if args.policy in UPSTREAM and not args.sender:
+        parser.error("queue trial requires explicit sender")
     if args.sender and not args.reserve:
         parser.error("sender requires reserve experiment")
     if (args.policy.startswith("warm") and not args.reserve) or (

@@ -29,7 +29,7 @@ def verify_exit(row, policy, support, *, unused=0):
     require(end["bytes"] - start["bytes"] >= 64 * 2**20, "insufficient exit traffic")
 
 
-def read(text, rep, support, trace_check=None, *, policies=POLICIES, verify=verify_exit, client="cubic"):
+def read(text, rep, support, trace_check=None, *, policies=POLICIES, verify=verify_exit, client="cubic", queues=None):
     lines = text.splitlines()
     require(lines.count("mtu 1500") == lines.count("FINISHED") == 1
             and "Traceback" not in text and "exception was never retrieved" not in text, "guest failure")
@@ -48,8 +48,11 @@ def read(text, rep, support, trace_check=None, *, policies=POLICIES, verify=veri
         require(stamps["early"] is policy.endswith("-on"), "profile mismatch")
         cold = group[1]["cold_ms"]
         require(number(cold) and cold > 0, "initial request")
-        r = arm(group, rep, policy, queue_policy="fifo", loss=.0025)
-        require(not r["leafdrops"] and r["parentdrops"] > 0, "unexpected drops")
+        queue = queues[policy] if queues else "fifo"
+        r = arm(group, rep, policy, queue_policy=queue, loss=.0025)
+        require(r["parentdrops"] > 0 and (queue != "fifo" or not r["leafdrops"]), "unexpected drops")
+        if queues:
+            r["leaves"] = [(group[0]["before"][k], group[-1]["after"][k]) for k in ("22:", "32:")]
         timings(r["windows"], stamps["phases"])
         if trace_check:
             trace_check(r["windows"], stamps["phases"], exit_row["trace"])

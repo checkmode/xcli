@@ -29,7 +29,10 @@ def duration_parts(record, lag, elapsed, warm):
 
 def check_upload(text, rep, client):
     require(client in ("bbr", "cubic"), "unknown access algorithm")
-    arms = check(text, rep, client=client, verifier=verify_upload)
+    return attach_uploads(check(text, rep, client=client, verifier=verify_upload))
+
+
+def attach_uploads(arms):
     for policy, arm in arms.items():
         records = arm["uploads"]
         expected = [w for w in arm["windows"] if "U" in w["mode"]]
@@ -40,9 +43,9 @@ def check_upload(text, rep, client):
     return arms
 
 
-def profile(runs):
+def profile(runs, policies=POLICIES):
     print("ms: through-marker, first64, remaining, confirmation, longest block gap, drain, total")
-    for p in POLICIES:
+    for p in policies:
         arms = [r[p] for r in runs]
         windows = [w for a in arms for w in a["windows"] if "duration" in w]
         for group in ("U", "DU", "both"):
