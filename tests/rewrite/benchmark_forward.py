@@ -440,6 +440,10 @@ if FLOW and (not EXIT_EDGE or LAYER != "hysteria" or HTTP_EXIT
              or os.getenv("BENCH_FIRST_WAVE") == "1"):
     raise ValueError("flow comparison requires the stock isolated Hysteria2 profile")
 
+TURN = os.getenv("BENCH_TURN","off")
+if TURN != "off" and not (TURN in ("fifo","first") and FLOW and MIHOMO and CORE_BUILD
+                          and WINDOWS==1 and CONTROL=="bounded"):
+    raise ValueError("requires isolated Mihomo scheduler comparison")
 UPLOAD_SHIFT = os.getenv("BENCH_UPLOAD_SHIFT", "0")
 if UPLOAD_SHIFT != "0" and not (FLOW and MIHOMO and CORE_BUILD and os.getenv("BENCH_LOSS") == "0.25%"
         and ((UPLOAD_SHIFT in ("3", "7") and WINDOWS == 1) or (UPLOAD_SHIFT == "cycle" and WINDOWS == 45))):
@@ -1303,6 +1307,11 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
             extra.update(core_build=True)
             if MIHOMO:
                 import hashlib
+                if TURN != "off":
+                    trace = json.loads(Path("turn.trace").read_text())
+                    if trace["Mode"]!=TURN:
+                        raise RuntimeError("scheduler mismatch")
+                    extra.update(turn=TURN, waits=trace["Waits"])
                 cap_file = Path("flight-cap.trace")
                 if cap_file.exists():
                     extra["flight_cap"] = int(cap_file.read_text())
@@ -2795,6 +2804,8 @@ def run():
         if CORE_BUILD:
             server_env = env.copy()
             server_env.pop("XCLI_HY2_PACING", None)
+            if TURN != "off":
+                server_env["XCLI_TURN"] = TURN
             if TIMELINE:
                 server_env.update(XCLI_LAB_MARKS="server")
             if CONTROL in ("bounded", "ceiling", "lift", "lift125", *GRID):

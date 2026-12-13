@@ -59,7 +59,7 @@ run_case() {
             --setenv="BENCH_EXIT_DELAY=$exit_delay" --setenv="BENCH_RESERVE=$reserve" --setenv=BENCH_EDGE=1 --setenv=BENCH_PROFILE=1 \
             --setenv="BENCH_LAYER=$layer" --setenv="BENCH_STREAMS=$streams" \
             --setenv="BENCH_LOSS=$loss" --setenv="BENCH_WS_MUX=$mux" \
-            --setenv="BENCH_SOAK_SECONDS=$soak" --setenv="BENCH_MIHOMO=$mihomo" --setenv="BENCH_UPLOAD_SHIFT=${upload_shift:-0}" \
+            --setenv="BENCH_SOAK_SECONDS=$soak" --setenv="BENCH_MIHOMO=$mihomo" --setenv="BENCH_TURN=${turn:-off}" --setenv="BENCH_TURN_MS=${turn_ms:-0}" --setenv="BENCH_UPLOAD_SHIFT=${upload_shift:-0}" \
             --setenv="BENCH_FAST=$fast" --setenv="BENCH_FAST_CLIENT=$fast_client" \
             --setenv="BENCH_PARENT_NET=$(readlink /proc/self/ns/net)" \
             --setenv="BENCH_SPIKES=$spikes" --setenv="BENCH_JITTER=$jitter" --setenv="BENCH_ROLLOVER=$rollover" \
@@ -453,6 +453,7 @@ case "${1:-baseline}" in
     dial-hy2-feedback-step|dial-hy2-feedback-weak|dial-hy2-feedback-steady|\
     dial-hy2-grid-step|dial-hy2-grid-weak|dial-hy2-grid-steady|\
     dial-hy2-ceiling-step|dial-hy2-ceiling-weak|dial-hy2-ceiling-steady|\
+    dial-hy2-mihomo-turn-step|dial-hy2-mihomo-turn-early-weak|dial-hy2-mihomo-turn-late-weak|\
     dial-hy2-mihomo-cap-step|dial-hy2-mihomo-cap-weak|dial-hy2-mihomo-cap-steady|\
     dial-hy2-mihomo-lift-step|dial-hy2-mihomo-lift-weak|dial-hy2-mihomo-lift-steady|\
     dial-hy2-mihomo-cycle-stock|dial-hy2-mihomo-cycle-bounded|\
@@ -497,6 +498,16 @@ case "${1:-baseline}" in
                                     grid01 grid10 grid00 grid11
                                     grid10 grid11 grid01 grid00
                                     grid11 grid00 grid10 grid01" ;;
+            dial-hy2-mihomo-turn-*)
+                case "$1" in
+                    *-early-weak) turn_ms=-250 ;;
+                    *-late-weak) turn_ms=250 ;;
+                esac
+                control=bounded
+                for turn in fifo first first fifo fifo first; do
+                    run_case 1 hysteria 0 "$loss" 0
+                done
+                exit 0 ;;
             dial-hy2-mihomo-cap-*) order="bounded lift lift125
                                           lift lift125 bounded
                                           lift125 bounded lift" ;;

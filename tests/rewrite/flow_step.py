@@ -13,6 +13,11 @@ def main():
             or os.getenv("BENCH_CONTROL") not in ("stock", "adaptive", "flight", "rapid", "credit", "carry", "balance", "catchup", "pulse", "ledger", "bounded", "slope", "ceiling", "lift", "lift125",
                                                    "grid00", "grid01", "grid10", "grid11", "fbbase", "fbfast", "fback", "rttbase", "rttprobe", "rttloose")):
         raise RuntimeError("private pacing fixture required")
+    turn_ms = int(os.getenv("BENCH_TURN_MS","0"))
+    if turn_ms and (turn_ms not in (-250,250) or os.getenv("BENCH_TURN") not in ("fifo","first")
+                    or os.getenv("BENCH_CONTROL")!="bounded" or os.getenv("BENCH_CORE_BUILD")!="1"
+                    or os.getenv("BENCH_LOSS")!="0.25%" or os.getenv("BENCH_DROP_TEST")!="off"):
+        raise ValueError("unexpected turn offset")
     restore_ms = int(os.getenv("BENCH_RESTORE_MS", "0"))
     if restore_ms and (restore_ms not in (-250,250) or os.getenv("BENCH_CONTROL") not in
                        ("rttbase","rttprobe","rttloose") or os.getenv("BENCH_STEP")!="1"
@@ -70,6 +75,9 @@ def main():
                     if restore not in (65, 100):
                         raise ValueError("unexpected downstream rate")
                     schedule = ((2, 35), (4+restore_ms/1000, restore), (6, 25), (8+restore_ms/1000, restore))
+                    if turn_ms:
+                        shift = turn_ms/1000
+                        schedule = schedule[:2]+((6+shift,25),(8+shift,100))
                     if timing != "off":
                         # Translate the whole second interval, keeping its duration fixed.
                         shift = shifts[timing]/1000

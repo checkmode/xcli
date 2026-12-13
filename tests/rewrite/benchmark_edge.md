@@ -3214,3 +3214,31 @@ confirms entry into that branch, without measuring duration or bytes
 in flight. The checker requires a marker for both Lift policies on
 variable bandwidth. The original build without --caps is unchanged.
 Discard all temporary executables after testing.
+
+### QUIC activation scheduling
+
+Use the same pristine Xray module, lab host and original Mihomo as
+the previous standalone study. Both arms keep Bounded pacing.
+
+```sh
+set -eu
+python3 -B tests/rewrite/build_turn.py "$src"
+python3 -B tests/rewrite/build_turn.py "$src" ./turn-trial
+server=$(sha256sum ./turn-trial | cut -d' ' -f1)
+client=$(sha256sum ./mihomo | cut -d' ' -f1)
+for p in turn-step turn-early-weak turn-late-weak; do
+    python3 -B tests/rewrite/run_edge_remote.py "$lab" "dial-hy2-mihomo-$p" \
+        --trial-server ./turn-trial --mihomo ./mihomo --xray "$remote_xray" > "$p.jsonl"
+    python3 -B tests/rewrite/check_turn.py "$p" "$p.jsonl" "$server" "$client" > "$p.json"
+done
+```
+
+FIFO uses the ordinary stream queue. First gives a newly active stream
+one priority dequeue when backlog exists, then requires one regular
+dequeue. Both paths record activation to first dequeue completion for
+nonempty frames starting below 64 KiB, including reactivation.
+The sample excludes lock acquisition before insertion, transmission
+and downstream delay. A queue entry can be stale. No application bytes
+or stream identities are logged. The trace flushes once on selecting
+64 MiB. The weak trials shift the second drop and restoration together
+by minus or plus 250 ms. Discard the temporary build after the study.

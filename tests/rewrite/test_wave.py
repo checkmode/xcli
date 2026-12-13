@@ -29,6 +29,24 @@ class Wave(unittest.TestCase):
         with self.assertRaises(ValueError):
             delivery(r)
 
+    def test_turns(self):
+        from check_turn import ORDER, audit
+        rows = []
+        for i,mode in enumerate(ORDER):
+            r = dict(sample("bounded"),core_build=True,compensation=True,
+                     client="mihomo", client_sha256="b"*64,turn=mode,
+                     waits=[[1000,1,int(mode=="first")]]*72)
+            r["fresh"][0][1] += i
+            rows.append(r)
+        def verify(data):
+            return audit(data,"turn-step","a"*64,"b"*64)
+        self.assertEqual(verify(rows)["arms"]["first"]["promoted"],216)
+        for v in ([1000,1,1],[-1,0,0],[0,0,1]):
+            with self.assertRaises(ValueError):
+                verify([dict(rows[0],waits=[v]*72)]+rows[1:])
+        with self.assertRaises(ValueError):
+            verify(rows[::-1])
+
     def test_flight_caps(self):
         from check_flightcap import ORDER, audit
         rows = [dict(sample(c), core_build=True, compensation=True, client="mihomo",
