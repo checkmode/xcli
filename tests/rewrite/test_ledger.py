@@ -25,6 +25,17 @@ class Ledger(unittest.TestCase):
         self.assertEqual(len(data["contrasts"]), 3)
         self.assertEqual(data["contrasts"][2]["rapid"]["d"], 0)
 
+    def test_last_open_before_change(self):
+        from check_ledger import transitions
+        row = samples()[0]
+        row["fresh"][47][1] = row["fresh"][47][0]+300_000_000
+        row["fresh"][15][1] = row["fresh"][15][0]+10_000_000
+        result = transitions([row])
+        self.assertEqual(result["25@48"]["over_245"], 1)
+        self.assertEqual(result["25@48"]["across"], 1)
+        self.assertEqual(result["35@16"]["across"], 0)
+        self.assertEqual(result["other"]["count"], 68)
+
     def test_invalid_trace(self):
         for arm, column, value in ((0, 0, 0), (0, 1, 0), (1, 2, 100), (1, 3, NOMINAL+1),
                                    (2, 3, NOMINAL*5//4+1), (2, 4, 0), (2, 5, 10**9+1), (0, 5, 1)):

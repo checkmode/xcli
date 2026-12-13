@@ -59,12 +59,36 @@ def compare(rows, profile, digest):
     return dict(profile=profile, digest=digest, arms=arms, contrasts=contrasts, runs=runs)
 
 
+def transitions(rows):
+    """Describe the last scheduled open before each measured tc change."""
+    groups = {}
+    for row in rows:
+        positions = {}
+        for rate, start, end in row["changes"]:
+            prior = max(i for i, (a, _) in enumerate(row["fresh"]) if a < start)
+            positions[prior] = (str(rate)+"@"+str(prior+1), end)
+        for i, (a, b) in enumerate(row["fresh"]):
+            name, end = positions.get(i, ("other", None))
+            samples = groups.setdefault(name, [])
+            samples.append((round((b-a)/1e6, 3), end is not None and b > end))
+    return {k: dict(count=len(v), first_ms=latency([t for t, _ in v]),
+                    across=sum(done for _, done in v), over_245=sum(t > 245 for t, _ in v))
+            for k, v in groups.items()}
+
+
+def sustain(rows, profile, digest):
+    check(profile in SUSTAIN, "wrong compensated profile")
+    result = continuous(rows, profile, digest)
+    result["transitions"] = transitions(rows)
+    return result
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", choices=PROFILES+SUSTAIN)
     parser.add_argument("data", type=Path)
     parser.add_argument("digest")
     args = parser.parse_args()
-    checker = continuous if args.profile in SUSTAIN else compare
+    checker = sustain if args.profile in SUSTAIN else compare
     rows = [json.loads(s) for s in args.data.read_text().splitlines()]
     print(json.dumps(checker(rows, args.profile, args.digest), indent=2))
