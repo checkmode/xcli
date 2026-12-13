@@ -71,6 +71,20 @@ def watch_bbr(log, start, done):
             time.sleep(0.005)
 
 
+def minimum_events(path, origin, first):
+    events = []
+    for line in path.read_bytes().splitlines():
+        if line.startswith(b"LAB_MIN "):
+            _, stamp, event, age, previous, sample, expired, quiet = line.split()
+            if expired not in (b"true", b"false") or quiet not in (b"true", b"false"):
+                raise ValueError("invalid minimum RTT flags")
+            t = int(stamp) / 1e9 - origin
+            if t >= 0 or first:
+                events.append([round(t, 6), event.decode("ascii"), int(age), int(previous),
+                               int(sample), int(expired == b"true"), int(quiet == b"true")])
+    return events
+
+
 def sentinel(s, seq):
     start = now()
     token = seq.to_bytes(16, "big")
@@ -188,6 +202,7 @@ def run(stock, server, mode, count, offset=10):
                         elapsed=now() - started,
                         marks=marks,
                         up=seconds,
+                        minimum=minimum_events(root / "client.log", origin, index == 0),
                         bbr=monitor.result(timeout=1) if monitor else None,
                         sent=relative(sent),
                         received=relative(target.upload_trace),

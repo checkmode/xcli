@@ -3500,3 +3500,37 @@ initial block but excludes waiting for the opcode. Polling client output
 every 5 ms gives observed phase boundaries, subject to scheduling delay.
 Only intervals ending in a recorded phase transition contribute to overlap.
 No packet payloads, real endpoints or raw client logs are exported.
+
+### HY2 client minimum RTT expiry
+
+Use the pinned Go module and Go 1.27.5 from the scoped sender procedure.
+The diagnostic build copies the source and overlays the BBR sender only.
+This build targets Linux arm64 and is for synthetic tests only.
+
+```sh
+python3 -B tests/rewrite/build_hy2_bbr_trace.py "$src" ./trace
+python3 -B tests/rewrite/test_hy2_minimum.py
+```
+
+Follow the fresh-process phase comparison above with /lab/trace as
+the client. Use offsets 10 and 13, reversing the initial roles for 13.
+Run an additional pair of three-session loops at 13 using /lab/stock.
+Keep the same server, shaper, payloads and heartbeat schedule. Run the
+following checks against unedited stdout from each container.
+
+```sh
+python3 -B tests/rewrite/check_hy2_minimum.py min-10a.jsonl min-10b.jsonl min-13a.jsonl min-13b.jsonl
+python3 -B tests/rewrite/check_hy2_upload_phases.py bounded 13 min-orig13a.jsonl min-orig13b.jsonl
+```
+
+The optional minimum array records Linux monotonic time relative to
+window start in seconds, event name, internal timestamp age in ns,
+previous minimum and incoming sample in ns, expiry flag and exit from
+quiescence flag. Entry/exit records use zero sample. A new lower sample
+restarts the ten-second clock. Expiry requires a subsequent valid sample
+strictly after the deadline. A sender exiting quiescence can update the
+minimum without entering PROBE_RTT. Phase exit also refreshes the clock.
+The reported due time extrapolates the last pre-upload reset only.
+Later samples can invalidate that projection. Read intervals directly
+for observed transitions. Minimum events come from the diagnostic
+client only. Neither debug logging nor this overlay is for deployment.
