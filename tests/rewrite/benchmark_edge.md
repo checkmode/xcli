@@ -1674,3 +1674,44 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 python3 build_reserve.py "$XRAY_SOURCE" "$
 
 Keep the fixture-only executable outside service directories. The
 Pulse results use the standalone pacing build, without this option.
+
+### Factorial comparison of exit preparation and Rapid
+
+Use the combined --pacing --meter --cohort build above. The first
+component of each arm name is the Hysteria2 sender, stock or Rapid.
+The second is the fixed synthetic SOCKS exit, stock or warm. A warm
+slot has completed TCP setup and method selection only. The application
+must still authenticate, request CONNECT, and receive its own response.
+The fixture never shares authenticated streams. Only synthetic clients
+and the loopback exit are eligible.
+
+Each of three blocks runs all four arms in the order checked by
+check_factor.py. Every arm creates a fresh process pair and private
+network. The warm transport carries one sentinel, 72 fresh requests
+and two 64 MiB bulk transfers, download then upload. Count all TCP
+accepts at the exit separately from the 75 completed handshakes.
+Extra accepts must reconcile with expired unused slots. The controller
+and exit overlay both reside in the same binary in every arm.
+
+From tests/rewrite, with an empty output directory containing paired,
+run
+
+```sh
+set -e
+sha=$(shasum -a 256 "$OUT/paired" | cut -d ' ' -f1)
+for profile in steady step weak fixed; do
+    for block in 1 2 3; do
+        python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-factor-$profile-$block" --trial-server "$OUT/paired" > "$OUT/$profile-$block.jsonl"
+    done
+    cat "$OUT/$profile-1.jsonl" "$OUT/$profile-2.jsonl" "$OUT/$profile-3.jsonl" > "$OUT/$profile.jsonl"
+    python3 check_factor.py "$profile" "$OUT/$profile.jsonl" "$sha" > "$OUT/$profile.json"
+done
+```
+
+Access and exit have 40 ms RTT each. Steady holds 100 Mbps. The other
+profiles use the downstream 35/100/25/100 Mbps steps at 2/4/6/8 seconds.
+Weak adds 0.25% random access loss. Fixed turns off loss compensation
+for every arm, holding the same configured 60 Mbps sender ceiling.
+Do not compare across profiles to estimate a treatment effect. The
+contrasts use within-block differences and ratios, including warm
+versus stock with Rapid already enabled.

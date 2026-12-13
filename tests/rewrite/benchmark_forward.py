@@ -202,6 +202,11 @@ CONTROL = os.getenv("BENCH_CONTROL", "off")
 WAVE = os.getenv("BENCH_WAVE") == "1"
 WINDOWS = int(os.getenv("BENCH_WINDOWS", "1"))
 SHARE = os.getenv("BENCH_SHARE") == "1"
+FACTOR = int(os.getenv("BENCH_FACTOR", "0"))
+if FACTOR and not (FACTOR in (1, 2, 3) and PLAIN_PATH and WAVE and WINDOWS == 1 and not SHARE
+                   and not PATTERN and DEMAND == "off" and CONTROL in ("stock", "rapid")
+                   and (RESERVE, GROUP, METER) in (("stock", "off", "stock"), ("warm", "recovery", "mapped"))):
+    raise ValueError("invalid combined pacing and exit trial")
 STAGGER = int(os.getenv("BENCH_STAGGER", "0"))
 if STAGGER and not (SHARE and STAGGER == 2 and CONTROL in ("rapid", "balance", "catchup")):
     raise ValueError("invalid shared offset")
@@ -215,8 +220,8 @@ if WINDOWS != 1 and not (WINDOWS == 45 and WAVE and CONTROL in ("stock", "rapid"
 if (WAVE and CONTROL == "off") or (not WAVE and CONTROL in ("flight", "rapid", "credit", "carry", "balance", "catchup", "pulse")):
     raise ValueError("invalid wave profile")
 if CONTROL != "off" and (CONTROL not in ("stock", "adaptive", "flight", "rapid", "credit", "carry", "balance", "catchup", "pulse") or not TRIAL_SERVER
-        or RESERVE != "off" or os.getenv("BENCH_FLOW") != "3" or os.getenv("BENCH_FLOW_CAP") != "100"
-        or RATE != 60 or ROLLOVER or os.getenv("BENCH_STEP") not in ("0", "1")):
+        or (not FACTOR and (RESERVE != "off" or ROLLOVER)) or os.getenv("BENCH_FLOW") != "3" or os.getenv("BENCH_FLOW_CAP") != "100"
+        or RATE != 60 or os.getenv("BENCH_STEP") not in ("0", "1")):
     raise ValueError("invalid controller profile")
 if TRIAL_SERVER and CONTROL == "off" and (RESERVE == "off" or SOAK not in (0, 1800)):
     raise ValueError("requires the native exit fixture")
@@ -317,7 +322,7 @@ if FLOW and (not EXIT_EDGE or LAYER != "hysteria" or HTTP_EXIT
 FIRST_WAVE = os.getenv("BENCH_FIRST_WAVE") == "1"
 JOINT = os.getenv("BENCH_JOINT", "off")
 REPAIR = JOINT in ("failure", "late", "quiet", "regular", "resume", "peer")
-if GROUP == "recovery" and not (REPAIR or CHAIN):
+if GROUP == "recovery" and not (REPAIR or CHAIN or FACTOR):
     raise ValueError("recovery requires the matched comparison")
 if REPAIR and (GROUP not in ("observed", "recovery")
                or RESERVE != ("cut" if JOINT in ("failure", "late") else "warm")):
@@ -397,6 +402,7 @@ class ExitServer(socketserver.ThreadingTCPServer):
     def server_activate(self):
         self.phases = []
         self.accepts = []
+        self.authenticated = []
         if FAST in ("exit", "both"):
             self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_FASTOPEN, 128)
         super().server_activate()
@@ -460,6 +466,8 @@ class Target(socketserver.BaseRequestHandler):
             s.sendall(bytes([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]))
             if FIRST_WAVE:
                 connected = time.monotonic_ns()
+        if FACTOR:
+            self.server.authenticated.append(time.monotonic_ns())
         target = self.server
         if SHARE:
             actor = receive(s, 1)[0]
@@ -994,8 +1002,10 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
                 extra["queues"] = {k: {name: n-previous[k][name] for name, n in q.items()}
                                    for k, q in totals.items()}
             previous.update(totals)
-    if CHAIN:
+    if CHAIN or FACTOR:
         extra.update(outbound=reserve_metrics(None, start_cpu), accepts=len(target.accepts))
+    if FACTOR:
+        extra.update(block=FACTOR, authenticated=len(target.authenticated))
     stream_size = FLOW_TOTAL//PARALLEL if LONG_FLOW else len(BLOCKS)
     result = dict(**extra, layer=LAYER, width=PARALLEL, bytes_per_stream=stream_size,
                           rate=RATE, loss=os.environ["BENCH_LOSS"], exit_rtt_ms=2*int(os.environ["BENCH_EXIT_DELAY"]),

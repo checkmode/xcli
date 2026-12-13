@@ -279,6 +279,7 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-joint-cut", "dial-hy2-joint-pairs", "dial-hy2-joint-quads",
                 "dial-hy2-joint-boundary", "dial-hy2-joint-feedback",
                 "dial-hy2-fixed", "dial-hy2-fixed-weak",
+                *(f"dial-hy2-factor-{case}-{i}" for case in ("weak", "steady", "step", "fixed") for i in range(1, 4)),
                 "dial-hy2-duet", "dial-hy2-duet-step",
                 "dial-hy2-wave-pulse", "dial-hy2-wave-pulse-narrow", "dial-hy2-wave-pulse-weak",
                 "dial-hy2-wave-pulse-steady",
@@ -322,6 +323,21 @@ class EdgeModes(unittest.TestCase):
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
+                    if mode.startswith("dial-hy2-factor-"):
+                        from check_factor import ARMS, ORDERS
+                        block = int(mode[-1])
+                        self.assertEqual([r["CONTROL"]+"-"+r["RESERVE"] for r in rows],
+                                         [ARMS[i] for i in ORDERS[block-1]])
+                        for r in rows:
+                            self.assertEqual(r["FACTOR"], str(block))
+                            self.assertEqual(r["COMPENSATION"], "0" if "fixed" in mode else "1")
+                            self.assertEqual((r["FLOW"], r["WAVE"], r["PLAIN_PATH"]), ("3", "1", "1"))
+                            self.assertEqual(r["STEP"], "0" if "steady" in mode else "1")
+                            self.assertEqual(r["LOSS"], "0.25%" if "weak" in mode else "0%")
+                            self.assertEqual((r["GROUP"], r["METER"]),
+                                             ("recovery", "mapped") if r["RESERVE"] == "warm" else ("off", "stock"))
+                        continue
+                    self.assertTrue(all(r["FACTOR"] == "0" for r in rows))
                     if mode.startswith(("dial-hy2-share", "dial-hy2-balance", "dial-hy2-catchup", "dial-hy2-duet")):
                         a, b = ("rapid", "balance") if "balance" in mode else ("stock", "rapid")
                         if "duet" in mode:

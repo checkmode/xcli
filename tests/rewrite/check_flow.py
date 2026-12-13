@@ -66,7 +66,7 @@ def event(record, width, op, chain=False, sustained=False, *, offset=0):
                 max_beat_ms=max(active+idle), slow=sum(t > 200 for t in active+idle))
 
 
-def reserve(row, arm, digest):
+def reserve(row, arm, digest, *, requests=7):
     out = row["outbound"]
     warm = arm == "warm"
     check(out["digest"] == digest and out["layer"] == "hysteria" and not out["direct"]
@@ -78,11 +78,11 @@ def reserve(row, arm, digest):
     if warm:
         check(set(stats) == {"hit", "miss", "stale", "prepared", "failed", "cut"}
               and all(type(n) is int and n >= 0 for n in stats.values())
-              and stats["hit"] + stats["miss"] == 7 and stats["cut"] == stats["failed"] == 0
+              and stats["hit"] + stats["miss"] == requests and stats["cut"] == stats["failed"] == 0
               and stats["prepared"] == stats["hit"] + stats["stale"], "invalid reserve accounting")
     else:
         check(stats == {}, "unexpected reserve")
-    check(row["accepts"] == 7+stats.get("stale", 0), "unexpected dials")
+    check(row["accepts"] == requests+stats.get("stale", 0), "unexpected dials")
     return dict(policy=out["reserve"], stats=stats, accepts=row["accepts"])
 
 
