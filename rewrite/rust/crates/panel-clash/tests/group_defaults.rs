@@ -485,3 +485,68 @@ fn early_data_rejects_ambiguous_or_malformed_scope_before_rendering() {
         assert!(fixed_ws_early_data(&mixed, &id).is_err());
     }
 }
+
+#[test]
+fn early_data_pairs_are_exact_and_never_grant_nodes() {
+    let mut input = settings();
+    input["residential_exits"].as_array_mut().unwrap().push(json!({
+        "tag":"residential-43","label":"US B","country":"US","exit_ip":"1.1.1.1",
+        "ws_path":"/connect/test/residential-43"
+    }));
+    let policy = factory_spec("independent").unwrap();
+    let mut other = user();
+    other.id = "b".repeat(32);
+    let mut control = user();
+    control.id = "c".repeat(32);
+    let key = "clash_fixed_ws_early_data_pairs";
+    for restricted in [false, true] {
+        let selected = user();
+        for (u, target) in [(&selected, "41"), (&other, "43"), (&control, "")] {
+            let render = |s: &Value| xcli_panel_clash::build_with_access(s, u, &[], true, &policy, restricted).unwrap();
+            let original = render(&input);
+            let mut scoped = input.clone();
+            scoped[key] = json!([
+                {"user_id":user().id,"tag":"residential-41"},
+                {"user_id":other.id,"tag":"residential-43"},
+                {"user_id":control.id,"tag":"residential-42"},
+                {"user_id":control.id,"tag":"residential-99"}
+            ]);
+            let mut expected = original.clone();
+            if !target.is_empty() {
+                let path = format!("/connect/test/residential-{target}");
+                let opts = &mut expected["proxies"].as_array_mut().unwrap().iter_mut()
+                    .find(|p| p["ws-opts"]["path"] == path).unwrap()["ws-opts"];
+                opts["max-early-data"] = json!(2048);
+                opts["early-data-header-name"] = json!("Sec-WebSocket-Protocol");
+            }
+            assert_eq!(render(&scoped), expected);
+            scoped[key] = json!([]);
+            assert_eq!(render(&scoped), original);
+        }
+    }
+}
+
+#[test]
+fn early_data_pairs_reject_partial_or_mixed_scopes() {
+    let mut s = settings();
+    let key = "clash_fixed_ws_early_data_pairs";
+    let pair = json!({"user_id":user().id,"tag":"residential-41"});
+    let check = |s: &Value| xcli_panel_clash::fixed_ws_early_data(s, &user().id);
+    for bad in [
+        json!(null), json!([pair,pair]), json!([{"user_id":user().id}]),
+        json!([{"user_id":user().id,"tag":"residential-*"}]),
+        json!([{"user_id":user().uuid,"tag":"residential-41"}]),
+        json!([{"user_id":user().id,"tag":"residential-41","ignored":true}]),
+        json!((0..1001).map(|n| json!({"user_id":format!("{n:032x}"),"tag":"residential-41"})).collect::<Vec<_>>()),
+    ] {
+        s[key] = bad;
+        assert!(check(&s).is_err());
+    }
+    s[key] = json!([pair]);
+    assert!(!check(&s).unwrap());
+    for (k, v) in [("clash_fixed_ws_early_data",json!(false)),("clash_fixed_ws_early_data_users",json!([]))] {
+        let mut mixed = s.clone();
+        mixed[k] = v;
+        assert!(check(&mixed).is_err());
+    }
+}

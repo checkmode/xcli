@@ -113,6 +113,28 @@ leg of fixed VLESS exits. The Hysteria2 preference, destination, node
 names and user permissions stay unchanged. No changes are needed to the
 Shadowrocket or generic subscription.
 
+For a single fixed exit per test user, omit both the global and user-list
+keys. Use the internal user ID and the exact managed exit tag. Example
+with synthetic values only
+
+```json
+{
+  "clash_fixed_ws_early_data_pairs": [
+    {"user_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tag":"residential-41"}
+  ]
+}
+```
+
+Up to 1,000 distinct pairs are accepted. The renderer checks both fields
+on each authorized fixed WebSocket. Missing and dynamic exits have no effect.
+Selection follows the tag, so remove stale entries before reassigning tags.
+Clear the array, reload settings and refresh the affected subscriptions to
+roll back. Existing connections retain their original transport. Compare
+the same fixed HTTPS exit before and after refreshing, with an unchanged
+control user. Record which transport actually carried the request, since
+normal fallback still prefers HY2. Never log handshake header values.
+Keep the global, per-user and pair settings mutually exclusive.
+
 For a limited rollout, omit the global key entirely and set
 `clash_fixed_ws_early_data_users` to an array of internal panel user IDs
 (up to 1,000 distinct 32-character lowercase hexadecimal strings). Do not

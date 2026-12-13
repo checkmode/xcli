@@ -21,14 +21,14 @@ def port():
         return s.getsockname()[1]
 
 
-def render(driver, public_port, account, uid, scope):
+def render(driver, public_port, account, uid, scope, key=KEY):
     settings = dict(public_ip=HOST, public_port=public_port, domain="panel.example.com",
                     hysteria2_port=8443, ws_path="/connect/test", reality_sni="www.example.com",
                     reality_public="p" * 43, short_id="0123456789abcdef",
                     residential_exits=[dict(tag="residential-41", label="US", exit_ip="8.8.4.4",
                                             country="US", ws_path=PATH, hysteria2=True)])
     if scope is not None:
-        settings[KEY] = scope
+        settings[key] = scope
     req = dict(settings=settings, user=dict(id=uid, uuid=account),
                policy=dict(base="standard", ai_outbound="proxy", rules="", managed=True))
     reply = json.loads(subprocess.check_output([driver], input=json.dumps(req).encode()))
@@ -107,11 +107,17 @@ async def run(args, root):
                 ready.close()
                 uid = "a" * 32
                 original, _ = render(args.driver, public, account, uid, None)
-                for name, user, scope, enabled in [
-                    ("control", uid, None, False), ("selected", uid, [uid], True),
-                    ("unselected", "b" * 32, [uid], False), ("rollback", uid, [], False),
+                pairs = "clash_fixed_ws_early_data_pairs"
+                match = [dict(user_id=uid, tag="residential-41")]
+                for name, user, scope, enabled, key in [
+                    ("control", uid, None, False, KEY), ("selected", uid, [uid], True, KEY),
+                    ("unselected", "b" * 32, [uid], False, KEY), ("rollback", uid, [], False, KEY),
+                    ("pair", uid, match, True, pairs),
+                    ("other-user", "b" * 32, match, False, pairs),
+                    ("other-exit", uid, [dict(user_id=uid, tag="residential-43")], False, pairs),
+                    ("clear-pairs", uid, [], False, pairs),
                 ]:
-                    yaml, proxy = render(args.driver, public, account, user, scope)
+                    yaml, proxy = render(args.driver, public, account, user, scope, key)
                     if (yaml != original) != enabled:
                         raise RuntimeError("unexpected subscription change")
                     # Pin only the ephemeral lab certificate in this isolated client.

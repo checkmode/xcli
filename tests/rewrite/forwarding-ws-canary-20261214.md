@@ -144,3 +144,19 @@ python3 -B /lab/check_ws_startup.py cold.jsonl 30
 python3 -B /lab/check_ws_nginx.py /lab --cold-rounds 12 --probe > probe.jsonl
 python3 -B /lab/check_ws_startup.py probe.jsonl 12 --probe
 ```
+
+## 按用户和固定出口同时选择
+
+在 79b0e7a 后追加。使用上面的命令和相同版本的原版客户端、服务端，
+Rust 三个 crate 共 46 项通过。回环握手检查扩展到八组，原四组结果
+不变。新增精确匹配、更换用户、更换出口、清空组合四组，只有精确
+匹配时收到 Early Data。各组 65552 字节回显均通过。Rust 另以同一份
+配置的两个固定出口、一个动态出口和三个用户检查完整输出，覆盖普通及
+受限用户。没有改变协议选择顺序。此次未重测生产服务或吞吐。
+
+从 79b0e7a 导出 rewrite/rust 并用独立 Cargo target 目录重建旧版
+clash_driver。复用同一个构建目录时 Cargo 曾复用同一二进制，已舍弃
+该次对照。使用相同临时账号比较完整 YAML 和节点对象。旧版收到新键
+仍保持关闭。新版精确匹配与旧版单出口按用户开启的输出相同，未选中
+或清空与旧版关闭时相同。省略配置、全局开关、原用户名单行为不变。
+这只验证渲染器回退，客户端仍需刷新。标签复用前须先移除旧名单项。
