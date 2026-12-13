@@ -85,7 +85,7 @@ if __name__ == "__main__":
             [r for r in rows if r["profile"] == profile and r["variant"] == v] for v in (0, 1)
         )
         print(profile, "baseline", json.dumps(summary(baseline)))
-        print(profile, "recall", json.dumps(summary(trial)))
+        print(profile, "trial", json.dumps(summary(trial)))
         print(
             "paired goodput changes (%)",
             *[round(100 * (times(a)[-1] / times(b)[-1] - 1), 3) for a, b in zip(baseline, trial)]
