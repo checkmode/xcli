@@ -9,8 +9,11 @@ from check_hy2_scoped_soak import check, latency, number, require, stats, timing
 LIMITS = (105, 50, 25)
 
 
-def order():
-    return [n for i in range(3) for n in LIMITS[i:]+LIMITS[:i]]
+STREAMS = (8192, 768, 640)
+
+
+def order(levels=LIMITS):
+    return [n for i in range(3) for n in levels[i:]+levels[:i]]
 
 
 def samples(windows, indices):
@@ -21,14 +24,17 @@ def samples(windows, indices):
                 observations=[[q[0],q[1],round(d+t,3) if n else None] for (d,t,n),q in probes])
 
 
-def verify(data):
+def verify(data, *, stream_rtt=None):
     require(len(data) == 9)
     hashes = data[0][0]["hashes"]
     traces = {k:set() for k in ("marks","sent","received")}
-    groups = {n:[] for n in LIMITS}
-    for run, limit in zip(data, order(), strict=True):
+    levels = STREAMS if stream_rtt is not None else LIMITS
+    groups = {n:[] for n in levels}
+    for run, level in zip(data, order(levels), strict=True):
+        limit = 105 if stream_rtt is not None else level
         head = run[0]
-        require(head["hashes"] == hashes and head["rtt_ms"] == 100)
+        require(head["hashes"] == hashes and head["rtt_ms"] == (stream_rtt or 100))
+        require(head.get("stream_kib") == (level if stream_rtt is not None else None))
         require(head["upload_offset"] == 10 and head["upstream_ms"] == limit)
         windows = check(run, "bounded", 2)
         for w in windows:
@@ -39,12 +45,12 @@ def verify(data):
                 values = tuple(w[key])
                 require(values not in seen)
                 seen.add(values)
-        groups[limit].extend(windows)
+        groups[level].extend(windows)
     return groups
 
 
-def compare(data):
-    groups = verify(data)
+def compare(data, *, stream_rtt=None):
+    groups = verify(data, stream_rtt=stream_rtt)
     result = {}
     for phase in (0,1):
         # One prefix for all nine uploads in this phase.
@@ -62,10 +68,16 @@ def compare(data):
                 overflow=[w["drops"][0] for w in ws],
                 common_count=n, active=samples(ws,range(n)),
                 early=samples(ws,range(3,6)), at_2500=samples(ws,[10]) if n>=11 else None)
+            if stream_rtt is not None:
+                result[phase][limit]["by_run"] = [
+                    samples([w],range(n))["latency"] for w in ws
+                ]
     return result
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", nargs=9, type=Path)
-    print(json.dumps(compare([serial(p) for p in parser.parse_args().logs]),indent=2))
+    parser.add_argument("--stream-rtt", type=int, choices=(40,100,160))
+    args = parser.parse_args()
+    print(json.dumps(compare([serial(p) for p in args.logs], stream_rtt=args.stream_rtt),indent=2))

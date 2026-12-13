@@ -4817,3 +4817,35 @@ the specific datagram's wait. Use the common prefix of starts before
 all nine completions per phase. Early samples are positions 3 to 5,
 chosen from the prior upload tail study. Retain errors and the full
 five-second windows as well as the restricted comparisons.
+
+### Server stream receive credit at two propagation delays
+
+Use the preceding ARM64 Rebound guest setup with the original Xray client.
+Run each matrix at 100 ms and 160 ms RTT separately. Keep both FIFO
+limits at 105 ms. In each of three concurrent sequences start a fresh
+guest per stream window size. Use 8192, 768, 640 KiB for sequence 0,
+768, 640, 8192 for sequence 1 and 640, 8192, 768 for sequence 2.
+
+```sh
+python3 -B /tests/rewrite/hy2_scoped_soak.py /binlab/stock /binlab/rebound bounded \
+ --rtt "$rtt" --trace-windows 2 --upstream-ms 105 --stream-kib "$kib"
+```
+
+Set both initStreamReceiveWindow and maxStreamReceiveWindow on the
+single server listener. Leave the connection receive limits and client
+settings untouched. Omit --stream-kib for the original generated profile.
+Use the same FINISHED marker and file ordering as the preceding test.
+From tests/rewrite on the host, for each RTT, substitute the appropriate
+serial log names in the following command.
+
+```sh
+python3.13 -B check_hy2_upstream.py --stream-rtt "$rtt" \
+  0x8192.log 0x768.log 0x640.log 1x768.log 1x640.log 1x8192.log \
+  2x640.log 2x8192.log 2x768.log
+```
+
+Results are keyed by phase (0 or 1) and stream size in KiB. Compare
+throughput and stalls as well as dispatch-time queue occupancy. Check
+the first and second phases independently and compare the same prefix
+of probe positions within each RTT. A small receive cap can harm a
+longer path even when the access rate is unchanged.

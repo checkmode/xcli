@@ -21,6 +21,30 @@ def fixture():
 
 
 class Upstream(unittest.TestCase):
+    def test_stream_window_isolation(self):
+        from hy2_scoped_soak import set_stream_window
+        params = dict(congestion="force-brutal", brutalUp="60 mbps")
+        srv = dict(inbounds=[dict(streamSettings=dict(finalmask=dict(quicParams=params)))])
+        set_stream_window(srv, 640)
+        self.assertEqual(params, dict(congestion="force-brutal", brutalUp="60 mbps",
+                                      initStreamReceiveWindow=655360, maxStreamReceiveWindow=655360))
+        with self.assertRaises(ValueError):
+            set_stream_window(srv, 0)
+
+    def test_stream_matrix(self):
+        from check_hy2_upstream import STREAMS
+        data = fixture()
+        for run, kib in zip(data,order(STREAMS)):
+            run[0].update(stream_kib=kib, upstream_ms=105)
+        self.assertEqual(set(verify(data,stream_rtt=100)),set(STREAMS))
+        self.assertEqual(len(compare(data, stream_rtt=100)[0][640]["by_run"]),3)
+        for key,value in (("rtt_ms",160),("stream_kib",640),("upstream_ms",25)):
+            old = data[0][0][key]
+            data[0][0][key] = value
+            with self.assertRaises(ValueError):
+                verify(data,stream_rtt=100)
+            data[0][0][key] = old
+
     def test_snapshot(self):
         with patch("hy2_scoped_soak.now",return_value=7.0):
             self.assertEqual(queue_snapshot(SimpleNamespace(tails=[7.012,6.9])),[12,0])
