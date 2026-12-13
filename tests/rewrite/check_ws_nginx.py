@@ -68,7 +68,10 @@ def process(*command):
                 proc.kill()
 
 
-def edge_config(root):
+def edge_config(root, bounded=False):
+    limits = {False: "", True: " sndbuf=384k rcvbuf=384k",
+              "send": " sndbuf=640k", "receive": " rcvbuf=768k",
+              "wide": " sndbuf=640k rcvbuf=768k"}[bounded]
     return f"""
 daemon off;
 pid {root}/pid;
@@ -80,7 +83,7 @@ http {{
     log_format flags '$status $sent $received';
     access_log {root}/flags flags;
     server {{
-        listen {HOST}:{PUBLIC} ssl;
+        listen {HOST}:{PUBLIC} ssl{limits};
         ssl_certificate {root}/cert;
         ssl_certificate_key {root}/key;
         location = {PATH} {{
@@ -270,12 +273,12 @@ async def steady(client, request, response):
         await writer.wait_closed()
 
 
-async def replay(lab, root, rounds, probe, benchmark=None):
+async def replay(lab, root, rounds, probe, benchmark=None, bounded=False):
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                     "-subj", "/CN=panel.example.com", "-addext", "subjectAltName=DNS:panel.example.com",
                     "-keyout", root / "key", "-out", root / "cert"], check=True, stderr=subprocess.DEVNULL)
     conf = root / "nginx.conf"
-    conf.write_text(edge_config(root))
+    conf.write_text(edge_config(root, bounded))
     with process("nginx", "-p", root, "-c", conf) as edge:
         _, ready = await connect(edge, PUBLIC)
         ready.close()

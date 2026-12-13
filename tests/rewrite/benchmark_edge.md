@@ -4013,3 +4013,63 @@ The --legacy verifier option is solely for the archived first experiment
 at c71c7b0, where a slow request could delay the next window. Never pool
 these two scheduler versions. The reported second slot is the planned
 500 ms offset even when launch is late. Check both dispatch lag arrays.
+
+### WebSocket direction and listener buffer comparison
+
+Use the same offline ARM64 guest setup, filters, default netem queue
+limit and shared 100 Mbps rate as the mixed-load endurance experiment.
+Include bench_ws_direction.py along with the soak files. Keep the selected
+profile with Early Data enabled throughout. For each scenario start
+three fresh guests numbered 0, 1 and 2. Run one pair per guest. The
+middle guest runs the modified listener first. In the other two the
+original listener runs first. Execute only inside a disposable guest
+with no NIC. After adding the filters:
+
+```sh
+set -eu
+case "$scenario" in
+    direction)
+        # Guest defaults for both socket limits are 212992 bytes.
+        python3 -B /bench_ws_direction.py /lab "$rep"
+        ;;
+    widedir)
+        # These settings last for this diskless guest only, for both arms.
+        echo 2097152 > /proc/sys/net/core/wmem_max
+        echo 2097152 > /proc/sys/net/core/rmem_max
+        python3 -B /bench_ws_direction.py /lab "$rep" --wide
+        ;;
+    *) exit 2 ;;
+esac
+tc -s qdisc show dev lo
+echo FINISHED
+```
+
+Save serial output as direction0.log through direction2.log and widedir0.log
+through widedir2.log. Use Python 3.13 in the guest and on the host.
+
+```sh
+python3.13 -B tests/rewrite/test_ws_direction.py
+python3.13 -B tests/rewrite/check_ws_direction.py direction[012].log
+python3.13 -B tests/rewrite/check_ws_direction.py --wide widedir[012].log
+```
+
+Each arm runs 16 five-second windows. Each group of four contains
+idle, download, upload and simultaneous transfer once. Each mode
+occupies every position once. Transfer sizes are 4 MiB per direction.
+Ten fresh short requests per window use fixed half-second spacing.
+The scheduled 500 ms slot has 12 observations per mode per arm across
+the three guests. The overall percentiles for each mode use all 120
+short requests per arm. Queue backlog is a single tc snapshot for each
+window, starting 450 ms after its scheduled launch. The verifier requires
+the read to complete before the 500 ms slot. This includes packets held
+for emulated propagation. The wide calibration reads back SO_SNDBUF and
+SO_RCVBUF on a separate local test socket and does not inspect Nginx file
+descriptors. The listener options are lab-only. Shut down the disposable
+guest to discard all changes.
+
+For the third experiment, repeat the widedir guest setup including both
+guest-only ceilings. Replace --wide with --split. Each of the three guests
+rotates the order of unmodified, send-only and receive-only listeners.
+Save as splitdir0.log through splitdir2.log. Compare these arms against
+the unmodified listener from the same guest series. Use
+`python3.13 -B tests/rewrite/check_ws_direction.py --split splitdir[012].log`.
