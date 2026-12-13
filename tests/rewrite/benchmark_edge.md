@@ -4753,3 +4753,35 @@ samples use actual dispatch before both paired completions, with latency
 from the intended start. Compare aggregate payload rates using total
 bytes divided by total active time per direction. This is periodic burst
 traffic with an uninterrupted heartbeat, not 30 minutes of saturation.
+
+### Rebound upload tails by cycle and receiver progress
+
+Use the same 100 ms guest and builds as the endurance pair above. Keep
+both complete serial logs. Start three independent guest sequences
+concurrently. In each sequence boot a fresh guest for each of the two
+modes in order. At offsets 8 and 12 use stock then bounded, and at
+offset 10 use bounded then stock. Print FINISHED only on success.
+
+```sh
+python3 -B /tests/rewrite/hy2_scoped_soak.py /binlab/stock /binlab/rebound "$mode" \
+  --rtt 100 --trace-windows 4 --upload-offset "$offset"
+```
+
+Pass the serial logs in canonical stock then bounded order for each
+offset regardless of launch order. Run from tests/rewrite on the host.
+
+```sh
+python3.13 -B check_hy2_upload_tail.py long-stock.log long-bounded.log --replicate \
+  offsetrb8stock.log offsetrb8bounded.log offsetrb10stock.log offsetrb10bounded.log \
+  offsetrb12stock.log offsetrb12bounded.log
+```
+
+The paired prefix uses actual dispatch before either transfer ends.
+Receiver progress is complete 64 KiB blocks at that dispatch. Bin labels
+0, 48, 96, 144 and 192 are inclusive lower bounds. The last bucket
+represents a fully received upload still awaiting confirmation. The
+experiment uses post-hoc 150 and 200 ms thresholds. Circular resampling
+uses 2,000 draws of paired cycles with replacement at each of lengths
+1, 5 and 10, seeds 20261214 plus block length. Each draw includes 60
+cycles and recomputes the pooled P95 difference. This is a sensitivity
+analysis of one session, not a population confidence interval.
