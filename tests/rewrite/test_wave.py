@@ -296,3 +296,36 @@ class Timeline(unittest.TestCase):
         stages["arrived"][3] = stages["ready"][3]+1
         with self.assertRaises(ValueError):
             align(row)
+
+
+class RetryAttribution(unittest.TestCase):
+    def test_exact_range(self):
+        from check_retransmit import join, MIB, MS
+        start,end=MIB+100,MIB+1500
+        loss=[1,start,end,42*MS,MS,0]
+        retry=[2,start,end,43*MS,0,0]
+        gap=[3,start,end,23*MS,0,0]
+        fill=[4,start,end,64*MS,0,0]
+        stages=dict(arrived=[MS]*16+[34*MS],ready=[MS]*16+[64*MS+100])
+        events=dict(server=[loss,retry],client=[gap,fill])
+        result=join(events,stages)
+        self.assertEqual((result["slow"],result["linked"]),(1,1))
+        self.assertEqual(result["matches"][0]["retry"],43*MS)
+        for client in ([gap], [gap,fill,fill], [[3,start,end+1,23*MS,0,0],fill]):
+            self.assertFalse(join(dict(events,client=client),stages)["matches"])
+        for bad in ([retry,loss], [[1,start,end,42*MS,43*MS,0]], [gap]):
+            with self.assertRaises(ValueError):
+                join(dict(events,server=bad),stages)
+
+    def test_merged_hole_split_retry(self):
+        from check_retransmit import join, MIB, MS
+        def rec(k,a,b,t,prior=0):
+            return [k,MIB+a,MIB+b,t*MS,prior*MS,0]
+        stages = dict(arrived=[],ready=[])
+        events=dict(server=[rec(1,0,100,42,1),rec(1,100,200,43,2),
+                            rec(2,0,100,44),rec(2,100,150,45),rec(2,150,200,46)],
+                    client=[rec(3,0,200,24),rec(4,0,100,65),rec(4,150,200,66),rec(4,100,150,67)])
+        r, = join(events,stages)["matches"]
+        self.assertEqual((r["frames"],r["fragments"],r["retry"],r["fill"]),(2,3,45*MS,67*MS))
+        for side in events:
+            self.assertFalse(join({**events,side:events[side][:-1]},stages)["matches"])

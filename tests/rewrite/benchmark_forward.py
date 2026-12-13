@@ -276,6 +276,9 @@ CORE_BUILD = os.getenv("BENCH_CORE_BUILD") == "1"
 RECOVERY_MODES = ("fbbase", "fbfast", "fback")
 PROBE_MODES = ("rttbase", "rttprobe")
 TIMELINE = os.getenv("BENCH_TIMELINE") == "1"
+RETRY_TRACE = os.getenv("BENCH_RETRY_TRACE") == "1"
+if RETRY_TRACE and not TIMELINE:
+    raise ValueError("requires timeline")
 if TIMELINE and not (CORE_BUILD and CONTROL in (*PROBE_MODES,"rttloose") and WINDOWS==1):
     raise ValueError("invalid timeline trial")
 DECISION_MODES = RECOVERY_MODES + PROBE_MODES + ('rttloose',)
@@ -1309,6 +1312,18 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
                             stamps = json.loads(Path(key+".marks").read_text())
                             stages[key] = [v-clock_offset-origin for v in stamps]
                         extra.update(stages=stages)
+                        if RETRY_TRACE:
+                            retry = {}
+                            for side in ("server","client"):
+                                events_log = json.loads(Path(side+".retry").read_text())
+                                if events_log is None:
+                                    events_log = []
+                                for event in events_log:
+                                    event[3] -= clock_offset+origin
+                                    if event[4]:
+                                        event[4] -= clock_offset+origin
+                                retry[side] = events_log
+                            extra.update(retry=retry)
         extra.update(control=CONTROL, digest=os.environ["BENCH_NATIVE_DIGEST"])
     if FLOW_CAP:
         queues = json.loads(subprocess.check_output(["tc", "-s", "-j", "qdisc", "show", "dev", "lo"]))

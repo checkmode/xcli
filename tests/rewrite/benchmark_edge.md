@@ -3071,3 +3071,29 @@ A sustained interval completes when two adjacent 768 KiB ranges,
 both wholly in the first second after restoration, each cover at
 least 95% of the nominal 62.91456 Mbps. Missing measurements stay
 missing. Compare counts and matched byte totals alongside these times.
+
+### QUIC loss and retry timing
+
+Use the same pinned source, disposable build and isolated lab as the
+offset timeline above. Start with new output paths.
+
+```sh
+set -eu
+python3 -B tests/rewrite/build_timeline.py --retry "$src"
+python3 -B tests/rewrite/build_timeline.py --retry "$src" ./retry-trial
+digest=$(sha256sum ./retry-trial | cut -d' ' -f1)
+for profile in step early-weak late-weak; do
+    python3 -B tests/rewrite/run_edge_remote.py "$lab" "dial-hy2-retransmit-$profile" --trial-server ./retry-trial > "$profile.jsonl"
+    python3 -B tests/rewrite/check_retransmit.py "$profile" "$profile.jsonl" "$digest" > "$profile.json"
+done
+```
+
+The optional overlay records stream byte ranges and callback times
+on both endpoints without payload. The sender retains the last 4096
+frame selections per stream. The checker requires exact coverage of
+an observed gap by lost frames and by corresponding retry and arrival
+fragments. Ambiguous or incomplete joins stay out of timing estimates.
+The last arriving fragment defines closure. Selection precedes actual
+transmission and a loss callback need not mean a physical packet drop.
+Use only on the single lab host with a common clock. Discard the test
+executables to remove recording.

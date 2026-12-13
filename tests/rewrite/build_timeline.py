@@ -16,7 +16,7 @@ HASHES = {
 }
 
 
-def add_marks(source, tmp, spec, run_tests):
+def add_marks(source, tmp, spec, run_tests, retry=False):
     package = Path(subprocess.check_output(
         ["go","list","-mod=readonly","-f","{{.Dir}}","github.com/apernet/quic-go"],
         cwd=source,env=dict(os.environ,GOWORK="off",GOFLAGS="",GOTOOLCHAIN="local",GOENV="off"),
@@ -63,6 +63,17 @@ def add_marks(source, tmp, spec, run_tests):
                 }
             }
             '''+anchor)
+        if retry:
+            if name=="send_stream.go":
+                s = change(s,"marks *offsetMarks","marks *offsetMarks\n retry retryLog")
+                s = change(s,"markRange(&s.marks,", "s.retry.selectRange(s.writeOffset,s.writeOffset+f.DataLen(),false)\n markRange(&s.marks,")
+                s = change(s,"sf.DataLenPresent = true", "s.retry.lost(sf.Offset,sf.Offset+sf.DataLen(),len(s.retransmissionQueue))\n sf.DataLenPresent = true")
+                anchor = "// We always claim that we have more data to send."
+                s = change(s,anchor,"s.retry.selectRange(f.Offset,f.Offset+f.DataLen(),true)\n "+anchor)
+                s += Path(__file__).with_name("retransmit.go.inc").read_text()
+            else:
+                s = change(s,"contiguous protocol.ByteCount","contiguous protocol.ByteCount\n retry retryLog")
+                s = change(s,"markRange(&s.arrived,", "s.retry.arrival(frame.Offset,maxOffset)\n markRange(&s.arrived,")
         target = tmp/name
         target.write_text(s)
         subprocess.run(["gofmt","-w",target],check=True)
@@ -71,6 +82,9 @@ def add_marks(source, tmp, spec, run_tests):
         # Use the actual QUIC package with a single local test and no upstream test dependencies.
         test = tmp/"timeline_test.go"
         test.write_bytes(Path(__file__).with_name("timeline_test.go.inc").read_bytes())
+        if retry:
+            with test.open("a") as stream:
+                stream.write(Path(__file__).with_name("retransmit_test.go.inc").read_text())
         overlay["Replace"][str(package/test.name)] = str(test)
         for path in package.glob("*_test.go"):
             overlay["Replace"][str(path)] = ""
@@ -82,10 +96,10 @@ def add_marks(source, tmp, spec, run_tests):
     return spec
 
 
-def main(source,output):
+def main(source,output,retry=False):
     original = build.overlay
     try:
-        build.overlay = lambda src,tmp:add_marks(src,tmp,original(src,tmp),output is None)
+        build.overlay = lambda src,tmp:add_marks(src,tmp,original(src,tmp),output is None,retry)
         with tempfile.TemporaryDirectory() as root:
             build.verify(source)
             local = Path(shutil.copytree(source,Path(root)/"core"))
@@ -98,5 +112,6 @@ if __name__=="__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source",type=Path)
     parser.add_argument("output",nargs="?",type=Path)
+    parser.add_argument("--retry",action="store_true")
     args = parser.parse_args()
-    main(args.source,args.output)
+    main(args.source,args.output,args.retry)
