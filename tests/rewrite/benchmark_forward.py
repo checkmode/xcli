@@ -291,22 +291,26 @@ DUAL_RUN = ((DUAL_REPEAT or (WINDOWS == 45 and os.getenv("BENCH_LOSS") == "0%"))
             and not FLIGHT_TRACE and MARGIN in ("base", "elastic", "lease") and LIGHT_PEER
             and os.getenv("BENCH_DROP_TEST") == "normal")
 STREAM_KIB = int(os.getenv("BENCH_STREAM_KIB", "0"))
-if STREAM_KIB and not (DUAL_REPEAT and DUAL_RUN and GROUP == "cadence" and PROBE_US == 30000
+if STREAM_KIB and not (DUAL_REPEAT and DUAL_RUN and GROUP in ("cadence", "center") and PROBE_US == 30000
                        and STREAM_KIB in (8192, 704, 1152) and not UPLOAD_MIB):
     raise ValueError("invalid shared receive window")
 RX_MODE = os.getenv("BENCH_RX_MODE", "off")
 RX_DETAIL = os.getenv("BENCH_RX_DETAIL") == "1"
-if (RX_DETAIL and RX_MODE not in ("base", "adaptive", "early", "glide", "restore")) or (RX_MODE in ("early", "glide", "restore") and not RX_DETAIL):
+if (RX_DETAIL and RX_MODE not in ("base", "adaptive", "early", "glide", "restore", "step")) or (RX_MODE in ("early", "glide", "restore", "step") and not RX_DETAIL):
     raise ValueError("invalid early receive comparison")
-if RX_MODE != "off" and (RX_MODE, STREAM_KIB) not in (("base", 8192), ("fixed", 704), ("adaptive", 704), ("early", 704), ("glide", 8192), ("restore", 8192)):
+if RX_MODE != "off" and (RX_MODE, STREAM_KIB) not in (("base", 8192), ("fixed", 704), ("adaptive", 704), ("early", 704), ("glide", 8192), ("restore", 8192), ("step", 8192)):
     raise ValueError("invalid receive mode")
 SHIFT = int(os.getenv("BENCH_IDLE_SHIFT", "0"))
+STAGE_TRACE = bool(TRACE_OPEN and GROUP == "center" and SHIFT and STREAM_KIB == 8192
+                   and RX_DETAIL and RX_MODE in ("base", "glide", "step"))
+if (RX_MODE == "step" or (GROUP == "center" and STREAM_KIB)) and not STAGE_TRACE:
+    raise ValueError("missing stage trace")
 if SHIFT and not (TRACE_OPEN and WINDOWS == 4 and SHIFT in (1, 2, 3) and GROUP in ("forecast", "center")):
     raise ValueError("invalid idle shift")
 if GROUP == "center" and not (SHIFT or (IDLE_TEST and os.getenv("BENCH_LOSS") == "0.25%")):
     raise ValueError("invalid shifted comparison")
 if (TRACE_OPEN or GROUP == "forecast") and not (TRACE_OPEN and DUAL_REPEAT and DUAL_RUN
-        and GROUP in ("forecast", "cadence", "center") and PROBE_US == 30000 and not STREAM_KIB):
+        and GROUP in ("forecast", "cadence", "center") and PROBE_US == 30000 and (not STREAM_KIB or STAGE_TRACE)):
     raise ValueError("invalid forecast comparison")
 if SHARE and not (WAVE and (WINDOWS == 1 or DUAL_RUN) and CONTROL in ("stock", "rapid", "balance", "catchup", "pulse", "bounded", "slope")):
     raise ValueError("invalid shared profile")
@@ -505,6 +509,7 @@ class ExitServer(socketserver.ThreadingTCPServer):
         self.authenticated = []
         self.unused = []
         self.heads = []
+        self.stages = []
         if FAST in ("exit", "both"):
             self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_FASTOPEN, 128)
         super().server_activate()
@@ -637,8 +642,13 @@ class Target(socketserver.BaseRequestHandler):
                     break
                 if TRACE_OPEN and actor == 1 and len(prefix) < 8:
                     prefix += data[:8-len(prefix)]
-                    if prefix == bytes(8):
-                        self.server.heads.append((accepted, greeting, auth, command, time.monotonic_ns()))
+                    if len(prefix) == 8 and (STAGE_TRACE or prefix == bytes(8)):
+                        stages = (accepted, greeting, auth, command, time.monotonic_ns())
+                        if prefix == bytes(8):
+                            self.server.heads.append(stages)
+                        # The persistent echo starts with "init", outside the fresh sequence.
+                        if STAGE_TRACE and (number := int.from_bytes(prefix, "big")) < 72:
+                            self.server.stages.append((number, stages))
                 s.sendall(data)
 
 
@@ -1074,6 +1084,12 @@ def sustained_peers(ports, target, processes, gate, start_cpu):
                 if len(heads) != 2:
                     raise RuntimeError("missing peer head")
                 opening.update(raw_listeners=raw, carried=carried, heads=heads)
+                if STAGE_TRACE:
+                    stages = [[n, *(t-target.origin for t in h)] for n, h in target.secondary.stages]
+                    target.secondary.stages.clear()
+                    if len(stages) != 144:
+                        raise RuntimeError("incomplete peer stage trace")
+                    opening["stages"] = stages
                 if IDLE_TEST or SHIFT:
                     opening.update(idle_ms=idle_ms, idle_ns=idle_ns)
                     if index == WINDOWS-1:

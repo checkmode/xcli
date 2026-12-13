@@ -355,6 +355,36 @@ class Shared(unittest.TestCase):
         self.assertEqual(result["runs"][2]["arm"], "center")
         with self.assertRaises(ValueError):
             forecast(shifted, "clean", "a"*64)
+        from check_stage import ORDER as modes, compare as stage
+        staged = []
+        for i, mode in enumerate(modes):
+            for row in deepcopy(shifted[i//3*8:i//3*8+4]):
+                row["outbound"]["group"] = "center"
+                row.update(rx_mode=mode, stream_kib=8192, stages=[],
+                           credit=[8192<<10, 50000, 0, 100000, 0, 0, 0, 0, 0,
+                                   (8192 if mode == "base" else 704)<<10, 31, 0, 0])
+                for peer in row["peers"]:
+                    for key in ("fresh", "upload_fresh"):
+                        if peer.get(key):
+                            peer[key][0][1] += 10000*i
+                for phase, field in enumerate(("fresh", "upload_fresh")):
+                    for j, (a, b) in enumerate(row["peers"][1][field]):
+                        times = [20*10**9*phase+a+(b-a)*k//6 for k in range(1,6)]
+                        row["stages"].append([j, *(times if j else row["heads"][phase])])
+                staged.append(row)
+        staged[8]["credit"][4:10] = [1, 1, 150000, 500000, 8192<<10, 896<<10]
+        result = stage(staged, "clean", "a"*64)
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["runs"][2]["traces"][0]["final"], 896<<10)
+        self.assertFalse(stage(staged[:5], "clean", "a"*64, True)["complete"])
+        for obj, key, bad in ((staged[8]["credit"],9,8192<<10), (staged[0]["stages"][1],0,0),
+                              (staged[0]["stages"][0],1,42), (staged[1]["stages"][4],5,0),
+                              (staged[0],"stages",[]), (staged[0],"rx_mode","step")):
+            saved = obj[key]
+            obj[key] = bad
+            with self.assertRaises(ValueError):
+                stage(staged, "clean", "a"*64)
+            obj[key] = saved
         shifted[10]["idle_ms"] = 100
         with self.assertRaises(ValueError):
             forecast(shifted, "clean", "a"*64, center=True)

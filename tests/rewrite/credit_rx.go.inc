@@ -9,13 +9,14 @@ var rxDetail = os.Getenv("XCLI_RX_DETAIL") == "1"
 // The initial offset advertised to the peer is unchanged. Only the
 // local refill target is smaller. Let the initial grant drain naturally.
 func refillSize(initial, maximum protocol.ByteCount) protocol.ByteCount {
-    if (rxMode == "glide" || rxMode == "restore") && initial == 8<<20 && maximum == initial { return 704<<10 }
+    if (rxMode == "glide" || rxMode == "restore" || rxMode == "step") && initial == 8<<20 && maximum == initial { return 704<<10 }
     return initial
 }
 
 func (c *receiveFlowController) holdRefill() bool {
+    if rxMode == "step" && c.receiveWindowSize == 896<<10 && c.maxReceiveWindowSize == 8<<20 { return true }
     if c.receiveWindowSize != 704<<10 { return false }
-    if (rxMode == "glide" || rxMode == "restore") { return c.maxReceiveWindowSize == 8<<20 }
+    if (rxMode == "glide" || rxMode == "restore" || rxMode == "step") { return c.maxReceiveWindowSize == 8<<20 }
     return (rxMode == "adaptive" || rxMode == "early") && c.maxReceiveWindowSize == 2048<<10
 }
 
@@ -88,5 +89,11 @@ func (c *streamFlowController) grantCredit() {
     if !c.holdRefill() || c.rx.trigger == 0 || c.rx.promoted != 0 ||
         !c.hasWindowUpdate() { return }
     c.rx.promoted = c.highestReceived
-    c.receiveWindowSize = c.maxReceiveWindowSize
+    // Give reordered streams a bounded extra margin without the
+    // eight MiB steady-state refill. Never shrink published credit.
+    if rxMode == "step" {
+        c.receiveWindowSize = 896<<10
+    } else {
+        c.receiveWindowSize = c.maxReceiveWindowSize
+    }
 }

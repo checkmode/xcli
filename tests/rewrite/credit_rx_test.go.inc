@@ -91,3 +91,25 @@ func TestRestoreOnDeepFrame(t *testing.T) {
     if c.rx.promoted != 3<<20 || c.rx.deep != 2 { t.Fatal("repeated growth") }
     if refillSize(704<<10, 8<<20) != 704<<10 { t.Fatal("unrelated stream") }
 }
+
+func TestStepLimitsRefill(t *testing.T) {
+    prior := rxMode
+    defer func(){ rxMode = prior }()
+    rxMode = "step"
+    c := newStreamFlowController(1, nil, 8<<20, 8<<20, 0, nil, nil)
+    c.highestReceived = 8<<20
+    c.observeCredit((8<<20)-(128<<10))
+    c.bytesRead = (8<<20)-(528<<10)-1
+    c.grantCredit()
+    if c.rx.promoted != 0 || c.receiveWindowSize != 704<<10 { t.Fatal("premature update") }
+    c.bytesRead++
+    c.grantCredit()
+    if c.rx.promoted != 8<<20 || c.receiveWindowSize != 896<<10 || !c.holdRefill() { t.Fatal("wrong step") }
+    if c.getWindowUpdate(0) != (8<<20)+(368<<10) { t.Fatal("wrong offset") }
+    c.bytesRead += (224<<10)-1
+    if c.hasWindowUpdate() { t.Fatal("early update") }
+    c.bytesRead++
+    c.highestReceived += 224<<10
+    c.grantCredit()
+    if c.getWindowUpdate(0) != c.bytesRead+(896<<10) || c.rx.promoted != 8<<20 { t.Fatal("repeated growth") }
+}

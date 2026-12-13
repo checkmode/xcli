@@ -305,6 +305,7 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-rx-clean", "dial-hy2-rx-weak",
                 "dial-hy2-creditwide-clean", "dial-hy2-creditwide-weak",
                 "dial-hy2-creditpair-clean", "dial-hy2-creditpair-weak",
+                "dial-hy2-stage-clean", "dial-hy2-stage-weak",
                 "dial-hy2-center-clean", "dial-hy2-center-weak",
                 "dial-hy2-forecast-clean", "dial-hy2-forecast-weak",
                 "dial-hy2-follow-clean", "dial-hy2-follow-weak",
@@ -441,6 +442,14 @@ class EdgeModes(unittest.TestCase):
                         self.assertEqual((r["GROUP"], r["WINDOWS"], r["PROBE_US"]), ("cadence", "45", "30000"))
                         self.assertEqual((r["FLIGHT_LIMIT"], r["LIGHT_PEER"], r["SPLIT_EXIT"]), ("lease", "1", "1"))
                         self.assertEqual(r["LOSS"], "0.25%" if "weak" in mode else "0%")
+                        continue
+                    if mode.startswith("dial-hy2-stage-"):
+                        order = "base glide step glide step base step base glide".split()
+                        self.assertEqual([r["RX_MODE"] for r in rows], order)
+                        for i, r in enumerate(rows):
+                            self.assertEqual((r["TRACE_OPEN"], r["IDLE_SHIFT"], r["GROUP"]), ("1", str(1+i//3), "center"))
+                            self.assertEqual((r["RX_DETAIL"], r["STREAM_KIB"], r["WINDOWS"]), ("1", "8192", "4"))
+                            self.assertEqual(r["LOSS"], "0.25%" if mode.endswith("weak") else "0%")
                         continue
                     if mode.startswith("dial-hy2-rx-"):
                         order = "base fixed adaptive fixed adaptive base adaptive base fixed".split()

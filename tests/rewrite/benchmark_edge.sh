@@ -243,6 +243,7 @@ case "${1:-baseline}" in
     dial-hy2-rx-clean|dial-hy2-rx-weak|\
     dial-hy2-creditwide-clean|dial-hy2-creditwide-weak|\
     dial-hy2-creditpair-clean|dial-hy2-creditpair-weak|\
+    dial-hy2-stage-clean|dial-hy2-stage-weak|\
     dial-hy2-center-clean|dial-hy2-center-weak|\
     dial-hy2-forecast-clean|dial-hy2-forecast-weak|\
     dial-hy2-follow-clean|dial-hy2-follow-weak|dial-hy2-recur-clean|dial-hy2-recur-weak)
@@ -280,6 +281,20 @@ case "${1:-baseline}" in
             case "$1" in dial-hy2-creditwide-*) candidate=1152 ;; esac
             for stream_kib in 8192 "$candidate" "$candidate" 8192 8192 "$candidate"; do
                 run_case 1 hysteria 0 "$loss" 0
+            done
+            exit 0 ;;
+        esac
+        case "$1" in dial-hy2-stage-*)
+            probe_us=30000 trace_open=1 group=center rx_detail=1 stream_kib=8192
+            for idle_shift in 1 2 3; do
+                case "$idle_shift" in
+                    1) order="base glide step" ;;
+                    2) order="glide step base" ;;
+                    3) order="step base glide" ;;
+                esac
+                for rx_mode in $order; do
+                    run_case 1 hysteria 0 "$loss" 0
+                done
             done
             exit 0 ;;
         esac

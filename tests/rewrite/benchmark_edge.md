@@ -2826,3 +2826,34 @@ Run `python3 check_forecastsoak.py weak weak-forecast.jsonl weak-center.jsonl SH
 Do not substitute a Forecast arm from a different binary or pair
 a short-session file with a sustained run. The two comparison modes
 share the same traffic, timestamp and accounting checks.
+
+### Peer stages under bounded stream refill
+
+Build a fresh pinned server with --pacing --meter --cohort
+--split-exit --credit. Run `dial-hy2-stage-clean` and
+`dial-hy2-stage-weak` using --trial-server. Validate both files
+with `python3 check_stage.py PROFILE FILE SHA256`. The profiles
+use Center on separate synthetic exits. Each group of three
+sessions uses the same idle shifts as one centered-lease pair.
+The arms rotate Base, Glide and Step in ABC BCA CAB order.
+
+All arms advertise 8 MiB. Base keeps that target. Glide and Step
+initially refill 704 KiB. After a non-final frame ends at least
+128 KiB behind the high-water mark, the next eligible update
+changes the refill target once. Glide restores 8 MiB and Step
+raises the target to 896 KiB. The normal 25% consumption threshold
+then gives Step a nominal 224 KiB update interval. Neither arm
+withdraws credit. The update count is local to the receiver.
+
+Capture timestamps for all 72 fresh peer requests per phase
+using their synthetic sequence numbers. Validate phase, order of
+stage times, head consistency and dispatch-to-reply containment.
+Authentication includes time from dispatch through receipt of
+the authentication request. It includes access delay and any
+exit setup delay. CONNECT, payload and reply measure intervals
+after authentication. Method receipt before dispatch indicates
+advance preparation. These measurements cannot isolate individual
+kernel queues. Compare positions 2–40 separately from the first
+open, the complete first 40 and all 72. The paired checker
+requires the first 40 positions to overlap payload delivery
+in both arms. Replay only complete rotations for reporting.

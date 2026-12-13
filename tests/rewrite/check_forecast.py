@@ -45,7 +45,7 @@ def openings(rows, arm, *, count=4):
     return result
 
 
-def idle_schedule(rows, delays):
+def idle_schedule(rows, delays, *, stages=False):
     end = 0
     for i, row in enumerate(rows):
         delay = delays[i]
@@ -54,7 +54,8 @@ def idle_schedule(rows, delays):
               "incorrect idle duration")
         check(not i or row["offset_ns"]-end >= actual, "idle exceeds gap")
         end = row["offset_ns"]+max(p["elapsed_ns"] for p in row["peers"])
-        check(not {"credit", "rx_mode", "stream_kib"}.intersection(row) and ("drained" in row) == (i == len(delays)-1),
+        fields = {"credit", "rx_mode", "stream_kib", "stages"}
+        check(fields.intersection(row) == (fields if stages else set()) and ("drained" in row) == (i == len(delays)-1),
               "unexpected overlay or missing final drain")
     if len(rows) == len(delays):
         last = rows[-1]

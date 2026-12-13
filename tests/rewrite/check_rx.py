@@ -16,7 +16,7 @@ MIB = KIB*KIB
 
 
 def observation(row, mode, *, detail=False):
-    kib = 8192 if mode in ("base", "glide", "restore") else 704
+    kib = 8192 if mode in ("base", "glide", "restore", "step") else 704
     raw = row["credit"]
     check(row["rx_mode"] == mode and row["stream_kib"] == kib, "wrong credit arm")
     fields = FIELDS+list(DETAIL) if detail else FIELDS
@@ -27,13 +27,14 @@ def observation(row, mode, *, detail=False):
     check(deep <= late and bool(late) == bool(largest) and bool(deep) == (largest >= 128*KIB)
           and bool(deep) == bool(trigger) and max(largest, trigger) < 64*MIB, "late offset accounting")
     check(not trigger or trigger >= 128*KIB, "impossible trigger")
-    check(not promoted or (mode in ("adaptive", "early", "glide", "restore") and 0 < trigger <= promoted < 64*MIB), "invalid promotion")
-    if mode in ("glide", "restore"):
+    check(not promoted or (mode in ("adaptive", "early", "glide", "restore", "step") and 0 < trigger <= promoted < 64*MIB), "invalid promotion")
+    if mode in ("glide", "restore", "step"):
         if mode == "restore":
             check(promoted == trigger, "restore must follow the first deep frame immediately")
         else:
             check(not promoted or promoted >= initial-528*KIB, "premature large refill")
-        check(final == (initial if promoted else 704*KIB), "wrong refill target")
+        target = 896*KIB if mode == "step" else initial
+        check(final == (target if promoted else 704*KIB), "wrong refill target")
     else:
         check(final == (2048*KIB if promoted else initial), "unexplained receive window")
     if detail:
