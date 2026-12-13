@@ -21,6 +21,7 @@ def prepare(source, temp, race):
                     copy_function=shutil.copyfile)
     root.chmod(0o700)
     text = raw.decode().replace('import (', 'import (\n "os"', 1)
+    text = text.replace("receiveWindowSize:    receiveWindow,", "receiveWindowSize: refillSize(receiveWindow, maxReceiveWindow),")
     text = text.replace('type streamFlowController struct {', 'type streamFlowController struct {\n rx rxObservation')
     text = text.replace('if offset == c.highestReceived {', '''if rxMode != "" && !final { c.observeCredit(offset) }
     if offset == c.highestReceived {''')
@@ -42,9 +43,9 @@ def prepare(source, temp, race):
     if c.earlyCredit() { return bytesRemaining <= c.receiveWindowSize*15/16 }""")
     if raw_base.count(anchor) != 1:
         raise ValueError("unexpected auto tuning")
-    # For this one specific stream window pair only, defer normal growth
+    # For the two lab stream window pairs, defer normal growth
     # until an observed deep reordering event. Other controllers are stock.
-    base.write_text(raw_base.replace(anchor, '''if !rxAdaptive() || c.receiveWindowSize != 704<<10 || c.maxReceiveWindowSize != 2048<<10 {
+    base.write_text(raw_base.replace(anchor, '''if !c.holdRefill() {
         c.maybeAdjustWindowSize(now)
     }'''))
     if race:

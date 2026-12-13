@@ -6,7 +6,18 @@ var rxMode = os.Getenv("XCLI_CREDIT_RX")
 
 var rxDetail = os.Getenv("XCLI_RX_DETAIL") == "1"
 
-func rxAdaptive() bool { return rxMode == "adaptive" || rxMode == "early" }
+// The initial offset advertised to the peer is unchanged. Only the
+// local refill target is smaller. Let the initial grant drain naturally.
+func refillSize(initial, maximum protocol.ByteCount) protocol.ByteCount {
+    if rxMode == "glide" && initial == 8<<20 && maximum == initial { return 704<<10 }
+    return initial
+}
+
+func (c *receiveFlowController) holdRefill() bool {
+    if c.receiveWindowSize != 704<<10 { return false }
+    if rxMode == "glide" { return c.maxReceiveWindowSize == 8<<20 }
+    return (rxMode == "adaptive" || rxMode == "early") && c.maxReceiveWindowSize == 2048<<10
+}
 
 // Use the previous grant watermark, not bytesRead. Crossing the boundary
 // between scheduling and emitting MAX_STREAM_DATA must not cancel it.
@@ -25,7 +36,7 @@ func (c *streamFlowController) observeCredit(offset protocol.ByteCount) {
     t := &c.rx
     if t.recorded { return }
     if t.initial == 0 {
-        t.initial = c.receiveWindowSize
+        t.initial = c.receiveWindow
         t.minimum = t.initial
     }
     if offset < c.highestReceived {
@@ -62,8 +73,7 @@ func (c *streamFlowController) observeCredit(offset protocol.ByteCount) {
 // Called under the flow-controller lock. Do not revoke published credit,
 // exceed the configured maximum, or bypass connection-level flow control.
 func (c *streamFlowController) grantCredit() {
-    if !rxAdaptive() || c.rx.trigger == 0 || c.rx.promoted != 0 ||
-        c.receiveWindowSize != 704<<10 || c.maxReceiveWindowSize != 2048<<10 ||
+    if !c.holdRefill() || c.rx.trigger == 0 || c.rx.promoted != 0 ||
         !c.hasWindowUpdate() { return }
     c.rx.promoted = c.highestReceived
     c.receiveWindowSize = c.maxReceiveWindowSize

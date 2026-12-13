@@ -16,7 +16,7 @@ MIB = KIB*KIB
 
 
 def observation(row, mode, *, detail=False):
-    kib = 8192 if mode == "base" else 704
+    kib = 8192 if mode in ("base", "glide") else 704
     raw = row["credit"]
     check(row["rx_mode"] == mode and row["stream_kib"] == kib, "wrong credit arm")
     fields = FIELDS+list(DETAIL) if detail else FIELDS
@@ -27,8 +27,12 @@ def observation(row, mode, *, detail=False):
     check(deep <= late and bool(late) == bool(largest) and bool(deep) == (largest >= 128*KIB)
           and bool(deep) == bool(trigger) and max(largest, trigger) < 64*MIB, "late offset accounting")
     check(not trigger or trigger >= 128*KIB, "impossible trigger")
-    check(not promoted or (mode in ("adaptive", "early") and 0 < trigger <= promoted < 64*MIB), "invalid promotion")
-    check(final == (2048*KIB if promoted else initial), "unexplained receive window")
+    check(not promoted or (mode in ("adaptive", "early", "glide") and 0 < trigger <= promoted < 64*MIB), "invalid promotion")
+    if mode == "glide":
+        check(not promoted or promoted >= initial-528*KIB, "premature large refill")
+        check(final == (initial if promoted else 704*KIB), "wrong refill target")
+    else:
+        check(final == (2048*KIB if promoted else initial), "unexplained receive window")
     if detail:
         updates, early, startup_low = raw[len(FIELDS):]
         check(0 < updates <= advances and early <= updates and startup_low <= low, "update counts")
@@ -38,10 +42,11 @@ def observation(row, mode, *, detail=False):
     return dict(zip(fields, raw))
 
 
-def compare(rows, profile, digest, partial=False, *, verify_build=False, early=False):
-    check(not (early and verify_build), "early comparison needs three rounds")
-    order = EARLY_ORDER if early else ORDER
-    candidate = "early" if early else "adaptive"
+def compare(rows, profile, digest, partial=False, *, verify_build=False, early=False, glide=False):
+    check(sum((early, glide, verify_build)) <= 1, "conflicting comparisons")
+    detail = early or glide
+    candidate = "glide" if glide else "early" if early else "adaptive"
+    order = [candidate if arm == "early" else arm for arm in EARLY_ORDER] if detail else ORDER
     expected = 12 if verify_build else 36
     check(profile in ("clean", "weak"), "unknown profile")
     check(len(rows) == expected or (partial and 0 < len(rows) < expected), "incomplete rotations")
@@ -50,7 +55,7 @@ def compare(rows, profile, digest, partial=False, *, verify_build=False, early=F
         block = rows[i*4:i*4+4]
         if not block:
             break
-        traces = [observation(row, mode, detail=early) for row in block]
+        traces = [observation(row, mode, detail=detail) for row in block]
         for row in block:
             for peer in row["peers"]:
                 for field in ("fresh", "upload_fresh"):
@@ -65,7 +70,7 @@ def compare(rows, profile, digest, partial=False, *, verify_build=False, early=F
             rates[op] = round(len(block)*64*MIB*8000/total, 4)
         beats = [(b-a)/1e6 for row in block for a,b in row["peers"][1]["events"][1]["beats"][:20]]
         run.update(mode=mode, traces=traces, rates=rates, prefix_echo=latency(beats))
-        if early:
+        if detail:
             # Include launch through the first chunk, then use disjoint
             # chunk ranges and report the final application ack separately.
             run["segments_ms"] = []
@@ -78,7 +83,7 @@ def compare(rows, profile, digest, partial=False, *, verify_build=False, early=F
             positions = {order[j]: samples(rows[4*j:4*j+4]) for j in range(i-2, i+1)}
             by_mode = {r["mode"]: r for r in runs[-3:]}
             triplet = {}
-            for ref in ("base", "adaptive" if early else "fixed"):
+            for ref in ("base", "adaptive" if detail else "fixed"):
                 pair = matched(positions[ref], positions[candidate])
                 for side, name in (("reference", ref), ("candidate", candidate)):
                     original = by_mode[name]["summary"]["latency"]["upload_active"]
@@ -100,6 +105,7 @@ if __name__ == "__main__":
     parser.add_argument("--partial", action="store_true")
     parser.add_argument("--verify-build", action="store_true", help="check one separate build rotation only")
     parser.add_argument("--early", action="store_true", help="compare startup update thresholds")
+    parser.add_argument("--glide", action="store_true", help="compare initial and refill credit")
     args = parser.parse_args()
     print(json.dumps(compare([json.loads(s) for s in args.path.read_text().splitlines()],
-                             args.profile, args.digest, args.partial, verify_build=args.verify_build, early=args.early), indent=2))
+                             args.profile, args.digest, args.partial, verify_build=args.verify_build, early=args.early, glide=args.glide), indent=2))

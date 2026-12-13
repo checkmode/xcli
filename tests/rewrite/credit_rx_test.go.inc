@@ -50,3 +50,27 @@ func TestEarlyCreditWatermark(t *testing.T) {
     c.maxReceiveWindowSize = c.receiveWindowSize
     if c.hasWindowUpdate() { t.Fatal("changed fixed grant") }
 }
+
+func TestGlideHonorsInitialGrant(t *testing.T) {
+    prior := rxMode
+    defer func(){ rxMode = prior }()
+    rxMode = "glide"
+    c := newStreamFlowController(1, nil, 8<<20, 8<<20, 0, nil, nil)
+    c.observeCredit(1<<20)
+    if c.rx.initial != 8<<20 || c.receiveWindowSize != 704<<10 { t.Fatal(c.rx) }
+    c.bytesRead = (8<<20)-(528<<10)-1
+    if c.hasWindowUpdate() || c.getWindowUpdate(0) != 0 { t.Fatal("early refill") }
+    c.bytesRead++
+    old := c.receiveWindow
+    if c.getWindowUpdate(0) != old+(176<<10) { t.Fatal("invalid next offset") }
+    c.rx.trigger = 1<<20
+    c.highestReceived = 8<<20
+    c.grantCredit()
+    if c.rx.promoted != 0 { t.Fatal("growth before next eligible grant") }
+    c.bytesRead += 176<<10
+    c.grantCredit()
+    if c.receiveWindowSize != 8<<20 || c.rx.promoted == 0 { t.Fatal("missed growth") }
+    if refillSize(2048<<10, 8<<20) != 2048<<10 { t.Fatal("changed unrelated stream") }
+    rxMode = "base"
+    if refillSize(8<<20, 8<<20) != 8<<20 { t.Fatal("changed control") }
+}

@@ -291,9 +291,9 @@ if STREAM_KIB and not (DUAL_REPEAT and DUAL_RUN and GROUP == "cadence" and PROBE
     raise ValueError("invalid shared receive window")
 RX_MODE = os.getenv("BENCH_RX_MODE", "off")
 RX_DETAIL = os.getenv("BENCH_RX_DETAIL") == "1"
-if (RX_DETAIL and RX_MODE not in ("base", "adaptive", "early")) or (RX_MODE == "early" and not RX_DETAIL):
+if (RX_DETAIL and RX_MODE not in ("base", "adaptive", "early", "glide")) or (RX_MODE in ("early", "glide") and not RX_DETAIL):
     raise ValueError("invalid early receive comparison")
-if RX_MODE != "off" and (RX_MODE, STREAM_KIB) not in (("base", 8192), ("fixed", 704), ("adaptive", 704), ("early", 704)):
+if RX_MODE != "off" and (RX_MODE, STREAM_KIB) not in (("base", 8192), ("fixed", 704), ("adaptive", 704), ("early", 704), ("glide", 8192)):
     raise ValueError("invalid receive mode")
 if SHARE and not (WAVE and (WINDOWS == 1 or DUAL_RUN) and CONTROL in ("stock", "rapid", "balance", "catchup", "pulse", "bounded", "slope")):
     raise ValueError("invalid shared profile")

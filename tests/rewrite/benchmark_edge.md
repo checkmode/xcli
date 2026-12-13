@@ -2652,3 +2652,23 @@ The segments_ms arrays report time through 2 MiB, then 2–4,
 4–8, 8–16 and 16–64 MiB, then the acknowledgement interval.
 Require a successful runner exit and complete=true. The abbreviated
 build verification is not part of this comparison.
+
+## Separate initial and refill credit
+
+Repeat the early stream credit build at the revision containing
+Glide. Replace dial-hy2-rx-early- with dial-hy2-rx-glide- and
+pass --glide in place of --early. Keep an independent output
+directory and verify the new digest. The three arms are the
+8 MiB base, prior adaptive policy and Glide in ABC BCA CAB
+order. The client, traffic and exit configuration stay the same.
+
+Glide advertises 8 MiB at stream start but uses a 704 KiB
+refill target. It lets the original grant drain until at most
+528 KiB remains before the next update. Without a deep late
+frame the next limit increases by at least 176 KiB, with a
+further 704 KiB available from the latest read offset. With
+a qualifying late frame the next eligible update restores
+the full 8 MiB target once. No issued credit is withdrawn.
+The initial field measures the advertised limit, final measures
+the local refill target. The recorded early update count must
+be zero. Do not pool observations with the earlier binary.

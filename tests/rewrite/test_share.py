@@ -301,6 +301,22 @@ class Shared(unittest.TestCase):
                 rx(trial, "clean", "a"*64, early=True)
             credit[field] = saved
 
+        for row in trial:
+            if row["rx_mode"] == "early":
+                row["rx_mode"] = "glide"
+                row["stream_kib"] = 8192
+                row["credit"][0] = 8192<<10
+                row["credit"][11] = 0
+        self.assertTrue(rx(trial, "clean", "a"*64, glide=True)["complete"])
+        with self.assertRaises(ValueError):
+            rx(trial, "clean", "a"*64, glide=True, early=True)
+        row = trial[8]
+        row["credit"][4:10] = [1, 1, 150000, 500000, 600000, 8192<<10]
+        with self.assertRaises(ValueError):
+            rx(trial, "clean", "a"*64, glide=True)
+        row["credit"][8] = 8192<<10
+        self.assertTrue(rx(trial, "clean", "a"*64, glide=True)["complete"])
+
     def test_credit_promotion_requires_deep_offset(self):
         from check_rx import observation
         row = dict(rx_mode="adaptive", stream_kib=704,
