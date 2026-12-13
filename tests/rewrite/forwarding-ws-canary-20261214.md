@@ -53,3 +53,51 @@ macOS 三个客户端相关 crate 共 44 项通过。面板服务原有 disk_pro
 固定 HTTPS 节点的新建连接、失败率和 P95/P99。出现连接失败、尾延迟
 持续增加或握手头记录风险时，按客户端说明回退并验证订阅已刷新。
 HY2、住宅出口 TFO 和 DNS 均不应与本次灰度同时改动。
+
+## 完整配置解析与本地 Nginx 回环补测
+
+使用上述 Rust 驱动生成四份完整合成订阅。每份先原样执行 Mihomo
+配置检查。回显时仅对临时副本固定自签证书指纹、添加回环目标直达指定
+HTTPS 节点的优先规则、将自动探测的 fallback 组换为手动选择组。
+保留其余节点、规则和 DNS 配置。原样检查验证解析，回显验证握手和转发。
+本次没有验证原始分组选择、外部 DNS、移动端、真实出口或客户端热更新。
+
+在断网 Linux ARM64 临时容器中使用 Python 3.13、OpenSSL、Nginx
+1.22.1、原版 Xray 1b1647c ARM64 和经 Rosetta 执行的 Mihomo
+1.19.33 AMD64。Nginx 只写状态码和请求、上游响应头的存在标记。
+每次回显校验 16 字节及 64 KiB，检查 SOCKS 出口请求及 HTTP 101。
+每组启动独立客户端和服务端，每轮重建 Nginx 和证书。三轮均通过。
+
+组别 | 完整配置检查 | 连接成功 | 请求及上游响应均有协议头
+---|---|---|---
+原始 | 3/3 | 96/96 | 0
+选中 | 3/3 | 96/96 | 96
+未选中 | 3/3 | 96/96 | 0
+清空名单 | 3/3 | 96/96 | 0
+
+调试中曾将 SOCKS 返回的绑定地址误当成目标地址，已纠正。
+仅将探测改为 lazy 时 8 次回显出现 9 次握手，故隔离自动探测。
+首次手动组测试在回退组读到连接重置，原条件重跑一次通过。
+正式三轮在监听可连接后等待 300 ms 才发业务请求，没有失败重试。
+重置原因未定位，不能据此证明冷启动可靠性或公网延迟收益。
+
+复现时在新目录放置 Mihomo 和 Xray 可执行文件，分别命名为
+mihomo 和 xray，另放 Country.mmdb、geoip.dat、geosite.dat。
+准备步骤在项目根目录执行。将该目录只读挂载到断网临时 Linux
+环境的 /lab，确保其中 Nginx 可用、临时目录可写且测试端口空闲。
+
+```sh
+python3 -B tests/rewrite/check_ws_nginx.py "$lab" --prepare "$driver"
+cp tests/rewrite/check_ws_canary.py tests/rewrite/check_ws_nginx.py "$lab/"
+# 以下在断网测试环境执行
+set -e
+for i in 1 2 3
+do
+    python3 -B /lab/check_ws_nginx.py /lab
+done
+```
+
+本次使用的二进制 SHA-256
+
+- Xray 0263bd5bac2329ba421e59a04f989fedaf2937a66531626c7b7d7ada7120890c
+- Mihomo 09c2cb429cf45fb56884ceb91a0e5b17cc8b2c866c07811bcf75dfb59fef7662
