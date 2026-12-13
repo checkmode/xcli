@@ -146,7 +146,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lab", type=Path)
     parser.add_argument("rep", type=int, choices=range(4))
-    parser.add_argument("policy", choices=("base-off", "base-on", "fast-off", "fast-on", "warm-on", "warm-off", *UPSTREAM, *DOWNSTREAM, "hostfq-on"))
+    parser.add_argument("policy", choices=("base-off", "base-on", "fast-off", "fast-on", "fast-guard-on", "warm-on", "warm-off", *UPSTREAM, *DOWNSTREAM, "hostfq-on"))
     parser.add_argument("--sender", choices=("cubic", "bbr"))
     parser.add_argument("--reserve", action="store_true")
     parser.add_argument("--smoke", action="store_true")

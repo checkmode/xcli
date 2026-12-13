@@ -10,13 +10,16 @@ from check_ws_soak import number, percentiles, require
 POLICIES = ("base-off", "base-on", "fast-off", "fast-on")
 
 
-def verify_exit(row, policy, support, *, unused=0):
+def verify_exit(row, policy, support, *, unused=0, blocked=False):
     fast = policy.startswith("fast-")
     require(row["support"] is support and row["tfo"] is fast, "wrong Fast Open profile")
     require(row["accepted"] == 177 + unused and row["auth"] == 177, "authentication count")
     require(type(row["first"]) is bool and type(row["syn"]) is int, "invalid SYN evidence")
-    if support and fast:
-        require(row["syn"] == 176 + row["first"], "missing warm SYN data")
+    if support and fast and not blocked:
+        if policy == "fast-guard-on":
+            require(0 < row["syn"] <= 176 + row["first"], "invalid guarded SYN count")
+        else:
+            require(row["syn"] == 176 + row["first"], "missing warm SYN data")
     else:
         require(not row["first"] and row["syn"] == 0, "unexpected SYN data")
     start, end = row["start"], row["end"]
@@ -29,7 +32,7 @@ def verify_exit(row, policy, support, *, unused=0):
     require(end["bytes"] - start["bytes"] >= 64 * 2**20, "insufficient exit traffic")
 
 
-def read(text, rep, support, trace_check=None, *, policies=POLICIES, verify=verify_exit, client="cubic", queues=None):
+def read(text, rep, support, trace_check=None, *, policies=POLICIES, verify=verify_exit, client="cubic", queues=None, fault=None):
     lines = text.splitlines()
     require(lines.count("mtu 1500") == lines.count("FINISHED") == 1
             and "Traceback" not in text and "exception was never retrieved" not in text, "guest failure")
@@ -50,6 +53,8 @@ def read(text, rep, support, trace_check=None, *, policies=POLICIES, verify=veri
         cold = group[1]["cold_ms"]
         require(number(cold) and cold > 0, "initial request")
         queue = queues[policy] if queues else "fifo"
+        if fault:
+            evidence = {**(evidence or {}), **fault(group, policy, ext)}
         r = arm(group, rep, policy, queue_policy=queue, loss=.0025)
         require(r["parentdrops"] > 0 and (queue != "fifo" or not r["leafdrops"]), "unexpected drops")
         if queues:

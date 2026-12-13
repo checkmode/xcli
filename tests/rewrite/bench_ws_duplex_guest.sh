@@ -19,7 +19,7 @@ case "${experiment:-}" in
         esac ;;
 esac
 case "${experiment:-}" in
-    fixed|reserve|upstream|downstream|limits)
+    guard|guardloss|blackhole|fixed|reserve|upstream|downstream|limits)
         for module in inet_diag tcp_diag tcp_bbr; do insmod "/$module.ko"; done
         case "$experiment" in downstream|limits) insmod /sch_fq.ko ;; esac
         echo 3 > /proc/sys/net/ipv4/tcp_fastopen
@@ -53,6 +53,10 @@ case "${experiment:-queues}-$rep" in
     reserve-1) order="base-on warm-off base-off warm-on" ;;
     reserve-2) order="warm-off warm-on base-on base-off" ;;
     reserve-3) order="warm-on base-off warm-off base-on" ;;
+    guard-0|guard-2|guardloss-0|guardloss-2) order="fast-on fast-guard-on" ;;
+    guard-1|guard-3|guardloss-1|guardloss-3) order="fast-guard-on fast-on" ;;
+    blackhole-0|blackhole-2) order="base-on fast-on" ;;
+    blackhole-1|blackhole-3) order="fast-on base-on" ;;
     fixed-0) order="base-off base-on fast-on fast-off" ;;
     fixed-1) order="base-on fast-off base-off fast-on" ;;
     fixed-2) order="fast-off fast-on base-on base-off" ;;
@@ -76,6 +80,14 @@ for policy in $order; do
         clean-*) loss=0% ;;
         *) loss=0.25% ;;
     esac
+    case "${experiment:-}" in
+        blackhole|guardloss) bands=5 ;;
+    esac
+    case "${experiment:-}" in
+        guard|guardloss)
+            export XCLI_LAB_TFO_GUARD=off
+            if [ "$policy" = fast-guard-on ]; then export XCLI_LAB_TFO_GUARD=on; fi ;;
+    esac
     /sbin/tc qdisc add dev lo root handle 1: prio bands "$bands" priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
     for lane in 2 3; do
         field=dport
@@ -92,7 +104,16 @@ for policy in $order; do
         esac
         /sbin/tc qdisc add dev lo parent "${lane}1:1" handle "${lane}2:" "$@"
     done
-    if [ "$bands" = 4 ]; then
+    if [ "$bands" = 5 ]; then
+        # Synthetic loopback only. Drop expanded IPv4 SYNs with a TCP
+        # header >=48 bytes (cached cookie), preserving normal retries.
+        /sbin/tc filter add dev lo parent 1: protocol ip prio 1 u32 \
+            match ip protocol 6 0xff match ip dport 19444 0xffff \
+            match u8 0x45 0xff at 0 match u8 0x02 0x12 at 33 \
+            match u8 0xc0 0xc0 at 32 flowid 1:5
+        /sbin/tc qdisc add dev lo parent 1:5 handle 50: netem loss 100%
+    fi
+    if [ "$bands" -ge 4 ]; then
         for field in dport sport; do
             /sbin/tc filter add dev lo parent 1: protocol ip prio 4 u32 match ip "$field" 19444 0xffff flowid 1:4
         done

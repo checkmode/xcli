@@ -4433,3 +4433,51 @@ Report changes relative to the first policy in each series, not
 between groups of independent VMs. A snapshot of fq flows is not a
 cumulative activation count. Keep queue and random-loss counters
 separate, and include every window in the full workload results.
+
+### Silent loss after SOCKS Fast Open cookie acquisition
+
+Use the [authenticated fixed exit setup](#authenticated-fixed-socks-and-websocket-handshakes)
+with four fresh diskless Debian ARM64 guests per series. Build with Go
+1.27.5 and the matching gofmt. XRAY_SOURCE is the pinned pristine Xray
+module used by rewrite/core/build.py. From tests/rewrite run
+
+```sh
+python3.13 -B build_tfo_guard.py "$XRAY_SOURCE" "$OUT/guardcore"
+python3.13 -B -m unittest discover -p 'test_ws_*.py'
+```
+
+The builder verifies the source tree before and after copying it. It
+runs the native race test and emits only an experimental Linux ARM64
+executable. Use the following PID 1 variables before sourcing
+bench_ws_duplex_guest.sh with rep from 0 through 3. Leave sender, smoke
+and fallback unset. Each guest has only lo. The experiment programs
+disposable guest loopback queues and has no external network dependency.
+
+experiment | /lab/xray | log prefix | treatment
+---|---|---|---
+blackhole | original 1b1647c | black | ordinary TCP versus Fast Open under fault
+guardloss | guardcore | guardloss | Fast Open with guard off/on under fault
+guard | guardcore | guard | Fast Open with guard off/on without fault
+
+The extra loss lane selects loopback IPv4 SYNs without ACK to 19444
+with a 20 byte IP header and TCP header length at least 48 bytes.
+This is a cookie-sized header proxy specific to this guest, not a
+general payload classifier. Ordinary SYNs and short cookie requests
+use the normal path. Verify the loss counter, receiver TCP_INFO flags,
+SYN retransmission totals and the exit connection count together.
+Normal access loss remains independent. Recheck the trace as follows
+
+```sh
+python3.13 -B check_ws_blackhole.py black[0123].log
+python3.13 -B check_ws_blackhole.py --mode guardloss guardloss[0123].log
+python3.13 -B check_ws_blackhole.py --mode guard guard[0123].log
+```
+
+XCLI_LAB_TFO_GUARD=on is set only in the trial guest treatment.
+The first two outbound exchanges are admitted one at a time for
+Fast Open. Concurrent arrivals during either trial use ordinary TCP.
+A dial or SOCKS handshake error, or 800 ms total time to complete
+CONNECT, suppresses Fast Open on that client instance for five minutes.
+The original request is never replayed by this logic. A slow target
+can also trip the guard. No claim of attribution to the TCP layer
+follows from this signal. Remove the experimental binary to roll back.
