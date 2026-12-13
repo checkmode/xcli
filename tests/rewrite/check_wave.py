@@ -32,7 +32,7 @@ def recovery(streams, changes):
     return windows
 
 
-def opens(row, steady, *, reused=False, restore=100):
+def opens(row, steady, *, reused=False, restore=100, first_us=62500):
     changes = row["changes"]
     expected = () if steady else ((2, 35), (4, restore), (6, 25), (8, restore))
     check(len(changes) == len(expected), "wrong change count")
@@ -42,7 +42,7 @@ def opens(row, steady, *, reused=False, restore=100):
     check(row["accepts"] == (74 if reused else 75) and len(row["fresh"]) == 72, "missing independent opens")
     sent, times, lag = [], [], []
     for i, (a, b) in enumerate(row["fresh"]):
-        due = 62_500_000+i*125_000_000
+        due = 62_500_000+i*125_000_000 if i else first_us*1000
         check(type(a) is int and type(b) is int and due <= a < due+50_000_000
               and a < b < 20*SECOND, "invalid request timing")
         sent.append(a)

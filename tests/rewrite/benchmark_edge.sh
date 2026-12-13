@@ -48,7 +48,7 @@ run_case() {
         streams=$1 layer=$2 mux=$3 loss=$4 soak=$5
         systemd-run --expand-environment=no --quiet --wait --collect --pipe \
             --setenv="XRAY=${XRAY:-/usr/local/lib/xcli/xray}" \
-            --setenv="BENCH_PATH_PAIR=${path_pair:-0}" --setenv="BENCH_FACTOR=${factor:-0}" --setenv="BENCH_STAGGER=${stagger:-0}" --setenv="BENCH_SHARE=${share:-0}" --setenv="BENCH_RESTORE=${restore:-100}" --setenv="BENCH_WINDOWS=${windows:-1}" --setenv="BENCH_WAVE=${wave:-0}" \
+            --setenv="BENCH_PROBE_US=${probe_us:-62500}" --setenv="BENCH_PATH_PAIR=${path_pair:-0}" --setenv="BENCH_FACTOR=${factor:-0}" --setenv="BENCH_STAGGER=${stagger:-0}" --setenv="BENCH_SHARE=${share:-0}" --setenv="BENCH_RESTORE=${restore:-100}" --setenv="BENCH_WINDOWS=${windows:-1}" --setenv="BENCH_WAVE=${wave:-0}" \
             --setenv="BENCH_COMPENSATION=${compensation:-1}" --setenv="BENCH_CONTROL=${control:-off}" --setenv="BENCH_STEP=${step:-0}" \
             --setenv="BENCH_FLOW_CAP=${flow_cap:-0}" --setenv="BENCH_BRUTAL_MBPS=${flow_rate:-60}" \
             --setenv="BENCH_FLOW=${flow:-0}" --setenv="BENCH_GROUP=${group:-off}" --setenv="BENCH_PATTERN=${pattern:-0}" --setenv="BENCH_DEMAND=${demand:-off}" --setenv="BENCH_METER=${meter:-off}" --setenv="BENCH_PLAIN_PATH=${plain_path:-0}" --setenv="BENCH_RESERVE_BURST=${reserve_burst:-0}" --setenv="BENCH_TRIAL_SERVER=${BENCH_TRIAL_SERVER:-}" \
@@ -138,11 +138,17 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
+    dial-hy2-arrival-20-30000|dial-hy2-arrival-20-62500|dial-hy2-arrival-40-30000|dial-hy2-arrival-40-62500|dial-hy2-arrival-40-95000|\
     dial-hy2-join-20|dial-hy2-join-40|dial-hy2-join-60)
         test -n "${BENCH_TRIAL_SERVER:-}"
         flow=3 flow_cap=100 exit_edge=1 exit_delay=20 step=1 wave=1
         plain_path=1 rollover=4 factor=6 reserve=warm meter=mapped control=bounded
-        access_delay=$((${1##*-} / 2))
+        case "$1" in
+            dial-hy2-arrival-*)
+                probe_us=${1##*-}
+                case "$1" in dial-hy2-arrival-20-*) exit_delay=10 ;; esac ;;
+            *) access_delay=$((${1##*-} / 2)) ;;
+        esac
         for group in recovery join join recovery recovery join; do
             run_case 1 hysteria 0 0% 0
         done ;;

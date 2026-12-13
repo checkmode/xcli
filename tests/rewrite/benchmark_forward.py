@@ -212,6 +212,10 @@ WAVE = os.getenv("BENCH_WAVE") == "1"
 WINDOWS = int(os.getenv("BENCH_WINDOWS", "1"))
 SHARE = os.getenv("BENCH_SHARE") == "1"
 FACTOR = int(os.getenv("BENCH_FACTOR", "0"))
+PROBE_US = int(os.getenv("BENCH_PROBE_US", "62500"))
+ARRIVAL = FACTOR == 6 and CONTROL == "bounded" and GROUP in ("recovery", "join")
+if PROBE_US != 62500 and not (ARRIVAL and PROBE_US in (30000, 95000)):
+    raise ValueError("unsupported first probe offset")
 if GROUP == "cadence" and not (FACTOR == 7 and CONTROL == "bounded" and RESERVE == "warm"):
     raise ValueError("invalid burst prediction trial")
 if GROUP == "join" and not (RESERVE == "warm" and (
@@ -343,7 +347,7 @@ if FLOW and (not EXIT_EDGE or LAYER != "hysteria" or HTTP_EXIT
                                      and (RATE == 0 or (RATE == 85 and FLOW_CAP))))
              or (not CHAIN and CONTROL == "off" and (TRIAL_SERVER or ROLLOVER)) or MIHOMO or SOAK or DUAL != "off"
              or os.getenv("BENCH_EXIT_DELAY") not in ("10", "20")
-             or ((CHAIN or LONG_FLOW) and os.getenv("BENCH_EXIT_DELAY") != "20")
+             or ((CHAIN or LONG_FLOW) and not ARRIVAL and os.getenv("BENCH_EXIT_DELAY") != "20")
              or os.getenv("BENCH_FIRST_WAVE") == "1"):
     raise ValueError("flow comparison requires the stock isolated Hysteria2 profile")
 
@@ -879,7 +883,7 @@ def fresh_requests(connect, origin):
     with ThreadPoolExecutor(max_workers=40) as workers:
         tasks = []
         for i in range(72):
-            due = origin + 62_500_000 + i*125_000_000
+            due = origin + (62_500_000 + i*125_000_000 if i else PROBE_US*1000)
             time.sleep(max(0, (due-time.monotonic_ns())/1e9))
             tasks.append(workers.submit(request, i))
         return [task.result() for task in tasks]
@@ -1045,7 +1049,7 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
         trace = [list(map(int, line.split())) for line in Path("sender.trace").read_text().splitlines()]
         for point in trace:
             point[0] -= clock_offset+origin
-        extra.update(trace=trace, clock_drift_ns=drift)
+        extra.update(trace=trace, clock_drift_ns=drift, first_probe_us=PROBE_US)
     if FACTOR:
         extra.update(block=FACTOR, authenticated=len(target.authenticated))
     stream_size = FLOW_TOTAL//PARALLEL if LONG_FLOW else len(BLOCKS)

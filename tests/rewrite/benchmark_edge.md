@@ -1969,3 +1969,27 @@ Separate the first window, the first recurrence and the remaining
 latency, bulk rates, FD counts, memory and exit accounting. The
 second window is the first chance to observe an idle return after
 an upload. Nothing in the sender or exit code reads the schedule.
+
+### First request offset and exit delay
+
+Use the ff852b2 paired build. Each mode compares recovery and join
+with bounded pacing in AB, BA, AB order. The first number is the exit
+RTT in ms and the last is the first fresh probe offset in microseconds.
+Access RTT stays at 40 ms. Only the first fresh probe changes time.
+The second remains at 187.5 ms and the rest follow every 125 ms.
+Reject a run if the first probe starts 5 ms late or more.
+
+```sh
+set -e
+sha=$(shasum -a 256 "$OUT/paired" | cut -d ' ' -f1)
+for spec in 20-30000 20-62500 40-30000 40-62500 40-95000; do
+    m=arrival-$spec
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-$m" --trial-server "$OUT/paired" > "$OUT/$m.jsonl"
+    python3 check_ledger.py "$m" "$OUT/$m.jsonl" "$sha" > "$OUT/$m.json"
+done
+```
+
+The first probe follows the sentinel and bulk open. Compare paired
+latencies and actual exit counts within each mode. No arrival offset
+is passed to the server controller. An idle echo validates the total
+access plus exit delay in each phase.

@@ -17,18 +17,19 @@ def measure(row, profile, block, arm, digest):
     return measure_arm(row, profile, block, ARMS[arm], digest)
 
 
-def measure_arm(row, profile, block, name, digest, *, group="recovery"):
+def measure_arm(row, profile, block, name, digest, *, group="recovery", exit_rtt=40, first_us=62500):
     sender, policy = name.split("-")
     check(row["block"] == block and row["control"] == sender and row["digest"] == digest
           and row.get("compensation", True) is (profile != "fixed") and "window" not in row, "wrong treatment")
     check(type(row["authenticated"]) is int and row["authenticated"] == 75, "expected 75 completed exit handshakes")
-    exit_info = reserve(row, policy, digest, requests=75, group=group)
+    exit_info = reserve(row, policy, digest, requests=75, group=group, exit_rtt=exit_rtt)
     # A prepared socket can expire before authentication. Count these
     # separately, while checking the number of successful application opens.
     verified = dict(row, accepts=row["authenticated"])
-    opened = opens(verified, profile == "steady", restore=65 if profile == "narrow" else 100)
+    check(row.get("first_probe_us", 62500) == first_us, "wrong first probe offset")
+    opened = opens(verified, profile == "steady", restore=65 if profile == "narrow" else 100, first_us=first_us)
     verified.pop("outbound")
-    result = trial(verified, "0.25%" if profile == "weak" else "0%", "cap", 1, 60)
+    result = trial(verified, "0.25%" if profile == "weak" else "0%", "cap", 1, 60, exit_rtt)
     return dict(**result, **opened, arm=name, block=block, exit=exit_info,
                 recovery=recovery(row["events"][0]["streams"], row["changes"]))
 

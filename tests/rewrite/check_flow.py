@@ -66,11 +66,11 @@ def event(record, width, op, chain=False, sustained=False, *, offset=0):
                 max_beat_ms=max(active+idle), slow=sum(t > 200 for t in active+idle))
 
 
-def reserve(row, arm, digest, *, requests=7, group="recovery"):
+def reserve(row, arm, digest, *, requests=7, group="recovery", exit_rtt=40):
     out = row["outbound"]
     warm = arm == "warm"
     check(out["digest"] == digest and out["layer"] == "hysteria" and not out["direct"]
-          and out["brutal_mbps"] == 60 and out["exit_rtt_ms"] == 40 and out["soak"] == 0
+          and out["brutal_mbps"] == 60 and out["exit_rtt_ms"] == exit_rtt and out["soak"] == 0
           and out["reserve"] == arm
           and out["meter"] == ("mapped" if warm else "stock")
           and out.get("group") == (group if warm else None), "bad chain profile")

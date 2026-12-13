@@ -280,6 +280,7 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-joint-cut", "dial-hy2-joint-pairs", "dial-hy2-joint-quads",
                 "dial-hy2-joint-boundary", "dial-hy2-joint-feedback",
                 "dial-hy2-fixed", "dial-hy2-fixed-weak",
+                *(f"dial-hy2-arrival-{case}" for case in ("20-30000", "20-62500", "40-30000", "40-62500", "40-95000")),
                 *(f"dial-hy2-join-{rtt}" for rtt in (20, 40, 60)),
                 *(f"dial-hy2-bounded-{case}" for case in ("step", "weak", "narrow", "steady", "rtt20", "rtt60")),
                 *(f"dial-hy2-ledger-{case}" for case in ("step", "steady", "weak", "fixed", "narrow")),
@@ -330,11 +331,16 @@ class EdgeModes(unittest.TestCase):
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
-                    if mode.startswith("dial-hy2-join-"):
+                    if mode.startswith(("dial-hy2-join-", "dial-hy2-arrival-")):
                         self.assertEqual([r["GROUP"] for r in rows], "recovery join join recovery recovery join".split())
                         for r in rows:
                             self.assertEqual((r["CONTROL"], r["FACTOR"], r["RESERVE"]), ("bounded", "6", "warm"))
-                            self.assertEqual(int(r["ACCESS_DELAY"])*2, int(mode.split("-")[-1]))
+                            if "arrival" in mode:
+                                exit_ms, offset = mode.split("-")[-2:]
+                                self.assertEqual((r["PROBE_US"], r["ACCESS_DELAY"]), (offset, "20"))
+                                self.assertEqual(int(r["EXIT_DELAY"])*2, int(exit_ms))
+                            else:
+                                self.assertEqual(int(r["ACCESS_DELAY"])*2, int(mode.split("-")[-1]))
                         continue
                     if mode.startswith(("dial-hy2-ledger-", "dial-hy2-bounded-")):
                         from check_ledger import ORDERS, rotations

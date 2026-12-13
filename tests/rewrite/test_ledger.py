@@ -65,6 +65,26 @@ class Ledger(unittest.TestCase):
         with self.assertRaises(ValueError):
             join_comparison(rows, "join-20", "a"*64)
 
+    def test_arrival_controls(self):
+        from check_ledger import ARRIVALS, JOIN_ORDER, join_comparison
+        for mode, (rtt, offset) in ARRIVALS.items():
+            rows = samples()[:6]
+            for row, policy in zip(rows, JOIN_ORDER):
+                row.update(control="bounded", access_rtt_ms=40, exit_rtt_ms=rtt, first_probe_us=offset)
+                row["outbound"].update(group=policy, exit_rtt_ms=rtt)
+                row["fresh"][0] = [offset*1000, offset*1000+180_000_000]
+                for event in row["events"]:
+                    event["beats"] = [[a, a+(rtt+41)*10**6] for a, _ in event["beats"]]
+            result = join_comparison(rows, mode, "a"*64)
+            self.assertEqual(result["arms"]["join"]["probes"], [180]*3)
+            rows[0]["fresh"][0][0] += 6_000_000
+            with self.assertRaises(ValueError):
+                join_comparison(rows, mode, "a"*64)
+            rows[0]["fresh"][0][0] -= 6_000_000
+            rows[0]["outbound"]["exit_rtt_ms"] = 60
+            with self.assertRaises(ValueError):
+                join_comparison(rows, mode, "a"*64)
+
     def test_access_rtt(self):
         for delay in (20, 60):
             rows = samples()

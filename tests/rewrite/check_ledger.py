@@ -11,6 +11,8 @@ PROFILES = ("step", "weak", "narrow", "fixed", "steady")
 ARMS = ("stock", "rapid", "ledger")
 SUSTAIN = tuple("sustain-"+a for a in (*ARMS, "bounded", "join", "cadence"))
 JOIN = {f"join-{ms}": ms for ms in (20, 40, 60)}
+ARRIVALS = {f"arrival-{rtt}-{offset}": (rtt, offset)
+            for rtt, offset in ((20, 30000), (20, 62500), (40, 30000), (40, 62500), (40, 95000))}
 JOIN_ORDER = ("recovery", "join", "join", "recovery", "recovery", "join")
 RTTS = {"bounded-rtt20": 20, "bounded-rtt60": 60}
 BOUNDED = tuple("bounded-"+p for p in PROFILES if p != "fixed") + tuple(RTTS)
@@ -54,12 +56,17 @@ def verify_delay(row, result, delay):
 
 
 def join_comparison(rows, profile, digest):
-    check(profile in JOIN and len(rows) == len(JOIN_ORDER), "incomplete pending comparison")
+    check((profile in JOIN or profile in ARRIVALS) and len(rows) == len(JOIN_ORDER), "incomplete pending comparison")
     check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad digest")
+    exit_rtt, first_us = ARRIVALS.get(profile, (40, 62500))
     runs, pairs = [], []
     for row, policy in zip(rows, JOIN_ORDER):
-        r = measure_arm(row, "step", 6, "bounded-warm", digest, group=policy)
-        verify_delay(row, r, JOIN[profile])
+        r = measure_arm(row, "step", 6, "bounded-warm", digest, group=policy,
+                        exit_rtt=exit_rtt, first_us=first_us)
+        verify_delay(row, r, JOIN.get(profile, 40))
+        if profile in ARRIVALS:
+            check(row.get("first_probe_us") == first_us and row["fresh"][0][0] < (first_us+5000)*1000,
+                  "missed arrival window")
         r.update(policy=policy, sender=telemetry(row, "step"), probe_ms=r["windows"]["initial"]["first"][0])
         runs.append(r)
         if len(runs) % 2 == 0:
@@ -143,12 +150,12 @@ def sustain(rows, profile, digest):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=PROFILES+SUSTAIN+BOUNDED+tuple(JOIN))
+    parser.add_argument("profile", choices=PROFILES+SUSTAIN+BOUNDED+tuple(JOIN)+tuple(ARRIVALS))
     parser.add_argument("data", type=Path)
     parser.add_argument("digest")
     args = parser.parse_args()
     checker = sustain if args.profile in SUSTAIN else compare
-    if args.profile in JOIN:
+    if args.profile in JOIN or args.profile in ARRIVALS:
         checker = join_comparison
     rows = [json.loads(s) for s in args.data.read_text().splitlines()]
     print(json.dumps(checker(rows, args.profile, args.digest), indent=2))
