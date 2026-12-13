@@ -2612,3 +2612,43 @@ to check_rx.py. Use a separate directory and the new binary's
 digest. This executes exactly one ABC rotation per profile.
 The audit returns build_verified=true and complete=false on
 success. This abbreviated series cannot satisfy a full comparison.
+
+## Early stream credit updates
+
+Build the same split-exit credit overlay from this revision using
+the commands under Late-frame receive credit. Use the new SHA,
+an empty output directory, and the following runner modes.
+
+```sh
+set -eu
+for profile in clean weak; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-rx-early-$profile" --trial-server "$OUT/trial" > "$OUT/$profile.jsonl"
+    python3 check_rx.py "$profile" "$OUT/$profile.jsonl" "$sha" --early > "$OUT/$profile.json"
+done
+```
+
+Each ABC BCA CAB rotation compares A (fixed 8 MiB), B (the
+previous adaptive policy) and C (adaptive with earlier credit
+updates). Both B and C start at 704 KiB and can grow to 2 MiB
+after a frame arrives at least 128 KiB behind the greatest end
+offset observed. Only C can update after consuming 1/16 instead
+of 1/4 of the stream window. This applies while the prior grant's
+read position is below 8 MiB and the stream has not grown. The
+prior position is used so a queued grant cannot disappear when
+the current read position crosses the boundary.
+
+Three extra counters follow the original ten in each trace.
+They count positive stream limit updates, the subset emitted
+under the early threshold, and low-headroom advances through
+8 MiB. These are local controller observations. A grant can
+be coalesced or delayed before reaching a sender. Each early
+grant consumes at least 44 KiB, limiting the early count to
+187 per upload. Keep any zero counts on streams that grew before
+their first such grant.
+
+Compare time through 8 MiB, the first 16 MiB, summed-duration
+upload goodput and fixed-prefix peer P95 against both controls.
+The segments_ms arrays report time through 2 MiB, then 2–4,
+4–8, 8–16 and 16–64 MiB, then the acknowledgement interval.
+Require a successful runner exit and complete=true. The abbreviated
+build verification is not part of this comparison.

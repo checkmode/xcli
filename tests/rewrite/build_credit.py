@@ -25,16 +25,26 @@ def prepare(source, temp, race):
     text = text.replace('if offset == c.highestReceived {', '''if rxMode != "" && !final { c.observeCredit(offset) }
     if offset == c.highestReceived {''')
     text = text.replace('offset := c.getWindowUpdate(now)', '''c.grantCredit()
-    offset := c.getWindowUpdate(now)''')
+    early := c.earlyCredit()
+    offset := c.getWindowUpdate(now)
+    if offset > 0 && rxDetail {
+        c.rx.updates++
+        if early { c.rx.early++ }
+    }''')
     (root/name).write_text(text + Path(__file__).with_name("credit_rx.go.inc").read_text())
     base = root/"flow_controller_base.go"
     anchor = "c.maybeAdjustWindowSize(now)"
     raw_base = base.read_text()
+    if hashlib.sha256(raw_base.encode()).hexdigest() != "3475d2b69996afe6446494313c31cbb76d2ed8f7f2548cb4d2f704c8247e5f0c":
+        raise ValueError("requires pinned receive controller")
+    raw_base = raw_base.replace("bytesRemaining := c.receiveWindow - c.bytesRead", """
+    bytesRemaining := c.receiveWindow - c.bytesRead
+    if c.earlyCredit() { return bytesRemaining <= c.receiveWindowSize*15/16 }""")
     if raw_base.count(anchor) != 1:
         raise ValueError("unexpected auto tuning")
     # For this one specific stream window pair only, defer normal growth
     # until an observed deep reordering event. Other controllers are stock.
-    base.write_text(raw_base.replace(anchor, '''if rxMode != "adaptive" || c.receiveWindowSize != 704<<10 || c.maxReceiveWindowSize != 2048<<10 {
+    base.write_text(raw_base.replace(anchor, '''if !rxAdaptive() || c.receiveWindowSize != 704<<10 || c.maxReceiveWindowSize != 2048<<10 {
         c.maybeAdjustWindowSize(now)
     }'''))
     if race:

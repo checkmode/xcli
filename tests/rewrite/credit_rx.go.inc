@@ -4,7 +4,19 @@
 // callbacks nor packet writers access this diagnostic state.
 var rxMode = os.Getenv("XCLI_CREDIT_RX")
 
+var rxDetail = os.Getenv("XCLI_RX_DETAIL") == "1"
+
+func rxAdaptive() bool { return rxMode == "adaptive" || rxMode == "early" }
+
+// Use the previous grant watermark, not bytesRead. Crossing the boundary
+// between scheduling and emitting MAX_STREAM_DATA must not cancel it.
+func (c *receiveFlowController) earlyCredit() bool {
+    return rxMode == "early" && c.receiveWindowSize == 704<<10 &&
+        c.maxReceiveWindowSize == 2048<<10 && c.receiveWindow-c.receiveWindowSize < 8<<20
+}
+
 type rxObservation struct {
+    updates, early, startupLow protocol.ByteCount
     initial, late, deep, largest, trigger, promoted, low, samples, minimum protocol.ByteCount
     recorded bool
 }
@@ -29,13 +41,19 @@ func (c *streamFlowController) observeCredit(offset protocol.ByteCount) {
     remaining := c.receiveWindow-offset
     t.samples++
     t.minimum = min(t.minimum, remaining)
-    if remaining < 64<<10 { t.low++ }
+    if remaining < 64<<10 {
+        t.low++
+        if offset <= 8<<20 { t.startupLow++ }
+    }
     if offset >= 64<<20 {
         t.recorded = true
         f, err := os.OpenFile("credit.trace", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
         if err != nil { panic(err) }
-        _, err = fmt.Fprintln(f, t.initial, t.samples, t.low, t.minimum, t.late, t.deep, t.largest,
-            t.trigger, t.promoted, c.receiveWindowSize)
+        detail := ""
+        if rxDetail { detail = fmt.Sprintf(" %d %d %d", t.updates, t.early, t.startupLow) }
+        _, err = fmt.Fprintf(f, "%d %d %d %d %d %d %d %d %d %d%s\n",
+            t.initial, t.samples, t.low, t.minimum, t.late, t.deep, t.largest,
+            t.trigger, t.promoted, c.receiveWindowSize, detail)
         if err != nil { panic(err) }
         if err := f.Close(); err != nil { panic(err) }
     }
@@ -44,7 +62,7 @@ func (c *streamFlowController) observeCredit(offset protocol.ByteCount) {
 // Called under the flow-controller lock. Do not revoke published credit,
 // exceed the configured maximum, or bypass connection-level flow control.
 func (c *streamFlowController) grantCredit() {
-    if rxMode != "adaptive" || c.rx.trigger == 0 || c.rx.promoted != 0 ||
+    if !rxAdaptive() || c.rx.trigger == 0 || c.rx.promoted != 0 ||
         c.receiveWindowSize != 704<<10 || c.maxReceiveWindowSize != 2048<<10 ||
         !c.hasWindowUpdate() { return }
     c.rx.promoted = c.highestReceived

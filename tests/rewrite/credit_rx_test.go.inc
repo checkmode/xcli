@@ -23,3 +23,30 @@ func TestCreditTrigger(t *testing.T) {
         if c.receiveWindow != 704<<10 || c.receiveWindowSize > c.maxReceiveWindowSize { t.Fatal(c.rx) }
     }
 }
+
+func TestEarlyCreditWatermark(t *testing.T) {
+    prior := rxMode
+    defer func(){ rxMode = prior }()
+    rxMode = "early"
+    c := receiveFlowController{receiveWindowSize: 704<<10, maxReceiveWindowSize: 2048<<10}
+    c.receiveWindow = c.receiveWindowSize
+    c.bytesRead = (44<<10)-1
+    if c.hasWindowUpdate() { t.Fatal("premature grant") }
+    c.bytesRead++
+    if !c.hasWindowUpdate() { t.Fatal("missing early grant") }
+    c.receiveWindow += (8<<20)-1
+    c.bytesRead += (8<<20)-1
+    if !c.hasWindowUpdate() { t.Fatal("lost queued grant at 8 MiB") }
+    c.receiveWindow = c.bytesRead+c.receiveWindowSize
+    c.bytesRead += 44<<10
+    if c.hasWindowUpdate() { t.Fatal("late grant still using startup threshold") }
+    c.bytesRead += 132<<10
+    if !c.hasWindowUpdate() { t.Fatal("normal grant missing") }
+    c.receiveWindow = c.receiveWindowSize
+    c.bytesRead = 44<<10
+    rxMode = "adaptive"
+    if c.hasWindowUpdate() { t.Fatal("changed reference") }
+    rxMode = "early"
+    c.maxReceiveWindowSize = c.receiveWindowSize
+    if c.hasWindowUpdate() { t.Fatal("changed fixed grant") }
+}

@@ -290,7 +290,10 @@ if STREAM_KIB and not (DUAL_REPEAT and DUAL_RUN and GROUP == "cadence" and PROBE
                        and STREAM_KIB in (8192, 704, 1152) and not UPLOAD_MIB):
     raise ValueError("invalid shared receive window")
 RX_MODE = os.getenv("BENCH_RX_MODE", "off")
-if RX_MODE != "off" and (RX_MODE, STREAM_KIB) not in (("base", 8192), ("fixed", 704), ("adaptive", 704)):
+RX_DETAIL = os.getenv("BENCH_RX_DETAIL") == "1"
+if (RX_DETAIL and RX_MODE not in ("base", "adaptive", "early")) or (RX_MODE == "early" and not RX_DETAIL):
+    raise ValueError("invalid early receive comparison")
+if RX_MODE != "off" and (RX_MODE, STREAM_KIB) not in (("base", 8192), ("fixed", 704), ("adaptive", 704), ("early", 704)):
     raise ValueError("invalid receive mode")
 if SHARE and not (WAVE and (WINDOWS == 1 or DUAL_RUN) and CONTROL in ("stock", "rapid", "balance", "catchup", "pulse", "bounded", "slope")):
     raise ValueError("invalid shared profile")
@@ -2531,7 +2534,7 @@ def run():
             if UPLOAD_MIB:
                 params.update(initStreamReceiveWindow=UPLOAD_MIB << 20, maxStreamReceiveWindow=UPLOAD_MIB << 20)
             if STREAM_KIB:
-                params.update(initStreamReceiveWindow=STREAM_KIB << 10, maxStreamReceiveWindow=(2048 if RX_MODE == "adaptive" else STREAM_KIB) << 10)
+                params.update(initStreamReceiveWindow=STREAM_KIB << 10, maxStreamReceiveWindow=(2048 if RX_MODE in ("adaptive", "early") else STREAM_KIB) << 10)
             hy_in = dict(
                 listen=HOST, port=hy_port, protocol="hysteria",
                 settings=dict(
@@ -2640,7 +2643,7 @@ def run():
                               XCLI_CUT_ALL="1" if ALL_CUT else "0", XCLI_PACING_TRACE="1" if FACTOR == 6 else "0", XCLI_PACING_FIXTURE=CONTROL, XCLI_RESERVE_FIXTURE=RESERVE, XCLI_RESERVE_METER=METER,
                               XCLI_RESERVE_DEMAND=DEMAND, XCLI_RESERVE_GROUP=GROUP)
         if RX_MODE != "off":
-            server_env.update(XCLI_CREDIT_RX=RX_MODE)
+            server_env.update(XCLI_CREDIT_RX=RX_MODE, XCLI_RX_DETAIL="1" if RX_DETAIL else "0")
         if UPLOAD_MIB:
             server_env.update(XCLI_UPLOAD_TRACE="1")
         if PATH_PAIR:

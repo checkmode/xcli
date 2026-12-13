@@ -281,6 +281,26 @@ class Shared(unittest.TestCase):
         with self.assertRaises(ValueError):
             rx(trial[12:24]+trial[:12]+trial[24:], "clean", "a"*64)
 
+        from check_rx import EARLY_ORDER
+        for i, row in enumerate(trial):
+            mode = EARLY_ORDER[i//4]
+            row["rx_mode"] = mode
+            row["credit"].extend([400, 175 if mode == "early" else 0, 0])
+        early = rx(trial, "clean", "a"*64, early=True)
+        self.assertEqual(len(early["rotations"]), 3)
+        self.assertEqual(early["rotations"][1]["adaptive"]["rate_change_pct"]["u"], 0)
+        self.assertEqual(early["runs"][0]["segments_ms"][0], [176,176,352,704,4224,68])
+        with self.assertRaises(ValueError):
+            rx(trial, "clean", "a"*64)
+        with self.assertRaises(ValueError):
+            rx(trial[:12], "clean", "a"*64, early=True, verify_build=True)
+        for i, field, bad in ((0,11,1), (8,11,0), (8,11,188), (8,10,70), (8,12,1)):
+            credit = trial[i]["credit"]
+            saved, credit[field] = credit[field], bad
+            with self.assertRaises(ValueError):
+                rx(trial, "clean", "a"*64, early=True)
+            credit[field] = saved
+
     def test_credit_promotion_requires_deep_offset(self):
         from check_rx import observation
         row = dict(rx_mode="adaptive", stream_kib=704,
