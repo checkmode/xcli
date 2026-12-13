@@ -1,7 +1,12 @@
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from copy import deepcopy
 
-from check_hy2_cycles import BLOCKS, SCHEDULES, blocks, matched, summarize
+from check_hy2_cycles import BLOCKS, SCHEDULES, blocks, matched, summarize, main
 from hy2_cycles import capacity
 from test_hy2_fair import fixture
 
@@ -44,6 +49,17 @@ class Cycles(unittest.TestCase):
         for r in retry:
             r["marks"][0][-1] += 0.01
         self.assertEqual(matched(rows, [retry])[0]["lag99_ms"], 1)
+
+    def test_command(self):
+        rows = series()
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "rows.jsonl"
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            with redirect_stdout(StringIO()) as out:
+                main([path])
+            self.assertIn("accepted", out.getvalue())
+            self.assertEqual(summarize(rows[:1])["recovery_blocks"], 192)
+            self.assertEqual(summarize(rows[:1])["low_blocks"], 480)
 
     def test_late_token(self):
         rows = series()

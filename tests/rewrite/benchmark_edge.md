@@ -3675,3 +3675,14 @@ each one-second window. A trial with shaper P99 at least 5 ms or probe
 dispatch at least 50 ms requires a fresh matched pair. Rerun the same
 rep with just the affected profiles, concatenate in original order,
 and append the replacement file to the checker. Preserve every attempt.
+
+For a separate guarded series, replace `--relief` with `--guarded` in
+the candidate build. Require both TestRelief and TestGuarded in the
+race test log. Keep the same scoped control and rerun all pairs.
+The guarded reference is the higher of delivery and base pacing rate
+at the pressure observation, capped at 125% of that delivery. All
+subsequent growth conditions use that reference. Neither controller
+has access to the simulator schedule. Aggregate low_blocks and
+recovery_blocks are sums over the four cycle windows using the same
+clock in both profiles, including hold where there is no actual
+restoration. These counts describe the common first 20 seconds.

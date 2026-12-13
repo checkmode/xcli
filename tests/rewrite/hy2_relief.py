@@ -5,7 +5,7 @@ import subprocess
 import build
 
 
-def patch(tmp, dual=False):
+def patch(tmp, dual=False, guarded=False):
     path = tmp / "brutal.go"
     s = build.replace(path.read_text(), "import (", 'import (\n "golang.org/x/sys/unix"')
     s = build.replace(s, "type boundedControl struct {", """type boundedControl struct {
@@ -41,6 +41,10 @@ def patch(tmp, dual=False):
         if d.queued > 0""")
         s = build.replace(s, "d.queued+d.queued/16", "reference+reference/16")
         s = build.replace(s, "delay, d.queued, delivered", "delay, reference, delivered")
+    if guarded:
+        s = build.replace(s, "d.queued, d.pressure, d.increases = delivered, now, 0",
+            """reference := max(delivered, min(d.rate, delivered+delivered/4))
+            d.queued, d.pressure, d.increases = reference, now, 0""")
     path.write_text(s)
     tests = tmp / "bounded_test.go"
     tests.write_text(tests.read_text() + """
@@ -68,6 +72,22 @@ func TestRelief(t *testing.T) {
     now+=time.Second
     ack(190000,0)
     if d.queued!=0 {t.Fatal("idle reset")}
+}
+""")
+    if guarded:
+        tests.write_text(build.replace(tests.read_text(), "rate:2100000", "rate:2000000") + """
+func TestGuarded(t *testing.T) {
+    d:=&boundedControl{rate:2700000,start:time.Second,last:time.Second}
+    ack:=func(n int,size congestion.ByteCount,delay time.Duration) {
+        d.observe(time.Second+time.Duration(n)*80*time.Millisecond,40*time.Millisecond,
+            40*time.Millisecond+delay,8000000,[]congestion.AckedPacketInfo{{BytesAcked:size}})
+    }
+    ack(1,160000,12*time.Millisecond)
+    if d.queued!=2500000 {t.Fatal("reference cap",d)}
+    ack(2,186000,2*time.Millisecond)
+    if d.increases!=0 {t.Fatal("unconfirmed increase",d)}
+    ack(3,220000,2*time.Millisecond)
+    if d.increases!=1 {t.Fatal("missed recovery",d)}
 }
 """)
     if dual:

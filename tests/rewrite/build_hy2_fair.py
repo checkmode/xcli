@@ -23,6 +23,7 @@ TESTS = {
     "backoff": ("TestHeadroom", "TestTailSample", "TestProbeBackoff"),
     "relief": ("TestRelief",),
     "dual": ("TestRelief", "TestTwoSamples"),
+    "guarded": ("TestRelief", "TestGuarded"),
 }
 
 
@@ -116,10 +117,10 @@ def pair(source, out, arch, variant=None):
             import hy2_headroom
 
             hy2_headroom.patch(tmp, variant != "headroom", variant == "backoff")
-        if variant in ("relief", "dual"):
+        if variant in ("relief", "dual", "guarded"):
             import hy2_relief
 
-            hy2_relief.patch(tmp, variant == "dual")
+            hy2_relief.patch(tmp, dual=variant == "dual", guarded=variant == "guarded")
         if variant == "trace-rate":
             path = tmp / "brutal.go"
             body = build.replace(path.read_text(), "import (", 'import (\n "golang.org/x/sys/unix"')

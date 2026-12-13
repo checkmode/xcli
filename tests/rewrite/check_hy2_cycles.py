@@ -76,6 +76,8 @@ def summarize(group):
     rate = capacity(SCHEDULES[group[0]["profile"]])
     changes = [event[0] for r in group for event in r["relief"]]
     return dict(
+        low_blocks=sum(blocks(r, t, u) for r in group for t, u in SCHEDULES["cycles"]),
+        recovery_blocks=sum(blocks(r, t, t+1) for r in group for t in ENDS),
         mbps=round(len(group) * BITS / sum(times(r)[-1] for r in group), 4),
         latency=latency, errors=errors, decisions=len(changes),
         constrained=sum(rate(t) == 16 for t in changes),
@@ -102,11 +104,16 @@ def report(rows):
         print(profile, json.dumps([summarize(group) for group in arms]))
 
 
-if __name__ == "__main__":
-    files = [[json.loads(line) for line in Path(path).read_text().splitlines()] for path in sys.argv[1:]]
-    accepted = matched(*files)
+def main(paths):
+    require(len(paths) > 0)
+    files = [[json.loads(line) for line in Path(path).read_text().splitlines()] for path in paths]
+    accepted = matched(files[0], files[1:])
     if len(files) > 1:
         print("original")
         report(files[0])
     print("accepted")
     report(accepted)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
