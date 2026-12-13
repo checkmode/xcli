@@ -2394,3 +2394,49 @@ least one start inside a gap and one outside. The delta is the
 mean inside latency minus the mean outside latency for that cell.
 No matching across policies or interpolation of missing cells
 is allowed. Cells can share a trial and are not independent.
+
+## Sustained two-user comparison
+
+Use the independent fixed exits setup above. Each mode runs one
+uninterrupted process group for 45 windows and takes just over
+30 minutes. Use a fresh output directory.
+
+```sh
+set -eu
+OUT=$(mktemp -d)
+GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH) CGO_ENABLED=1 \
+    python3 build_reserve.py "$XRAY_SOURCE" --race --pacing --meter --cohort --split-exit
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+    python3 build_reserve.py "$XRAY_SOURCE" "$OUT/trial" --pacing --meter --cohort --split-exit
+sha=$(shasum -a 256 "$OUT/trial" | cut -d ' ' -f1)
+for arm in base elastic lease; do
+    mode=dualrun-$arm
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-$mode" --trial-server "$OUT/trial" > "$OUT/$mode.jsonl"
+    python3 check_dualrun.py "$arm" "$OUT/$mode.jsonl" "$sha" > "$OUT/$mode.json"
+done
+```
+
+Base uses Bounded, Elastic enables the conditional flight window,
+and Lease adds immediate revocation. Each user keeps one socket
+from the first through the last window. Each 40 s window sends
+160 numbered heartbeat payloads per user. The driver also checks
+an application echo on the original sockets at entry and exit.
+Expected routed opens on the two listeners are 75 and 145 in
+window zero and 74 and 144 thereafter. Extra or missing opens,
+mismatched route identities and a failed echo abort the run.
+
+The second capacity reduction and restoration alternate between
+the original timing in even zero-based windows and 31 ms later in
+odd windows. Both use the same zero-loss stepped bottleneck.
+Preparation counters and kernel queue counts are per-window
+deltas. The same cumulative preparation counters must reconcile
+with every preceding window. Process CPU is cumulative. Both
+observers sample the same three processes, so count one only.
+
+The checker requires exactly 45 consecutive windows by default.
+The optional --partial flag checks a live prefix for diagnosis.
+Require complete=true and a successful runner exit before using
+a run as endurance evidence. Compare per-offset statistics and
+the three successive 15-window blocks. Windows share controller
+history and sockets, so they are repeated measures within one
+session per policy.

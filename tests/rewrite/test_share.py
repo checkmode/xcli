@@ -137,6 +137,46 @@ class Shared(unittest.TestCase):
             stream[:] = [0, 1]+[i*17_500_000 for i in range(1,257)]+[4_500_000_000]
         return rows
 
+    def test_dualrun_continuity(self):
+        from check_dualrun import audit
+        rows = self.light_rows(["bounded"]*45)
+        totals = {}
+        for i, row in enumerate(rows):
+            counts = [74+int(i == 0), 144+int(i == 0)]
+            changes = sample("rapid")["changes"]
+            if i % 2:
+                for c in changes[2:]:
+                    c[1] += 31_000_000
+                    c[2] += 31_000_000
+            for peer, n in zip(row["peers"], counts):
+                peer["accepts"] = n
+            stats = dict(hit=sum(counts)-6, miss=6, prepared=sum(counts)-2, stale=4, failed=0, cut=0)
+            totals = {k: totals.get(k, 0)+v for k,v in stats.items()}
+            row.update(margin="elastic", timing="far" if i % 2 else "normal", unused=[2, 2],
+                       listeners=[n+2 for n in counts], changes=changes, window=i,
+                       continuity=[i, 45+i], cumulative=totals, offset_ns=i*40*10**9,
+                       lease_trial=True, cross_window=True)
+            row["outbound"] = dict(digest="a"*64, layer="hysteria", direct=False, soak=0,
+                brutal_mbps=60, exit_rtt_ms=40, group="recovery", reserve="warm", meter="mapped", stats=stats)
+        r = audit(rows, "elastic", "a"*64)
+        self.assertTrue(r["complete"])
+        self.assertEqual(r["elapsed_s"], 1800)
+        self.assertEqual(r["summary"]["latency"]["peer1"]["n"], 3240)
+        self.assertEqual(r["phases"]["far"]["windows"], 22)
+        self.assertEqual(r["stats"]["hit"]+r["stats"]["miss"], 9812)
+        self.assertFalse(audit(rows[:2], "elastic", "a"*64, True)["complete"])
+        with self.assertRaises(ValueError):
+            audit(rows[:-1], "elastic", "a"*64)
+        for obj, key, bad in ((rows[1], "continuity", [0,45]), (rows[1]["peers"][1], "accepts", 145),
+                              (rows[1], "timing", "normal"), (rows[2]["cumulative"], "hit", 1),
+                              (rows[1], "offset_ns", 42*10**9), (rows[1], "margin", "base"),
+                              (rows[1], "window", 2), (rows[1]["peers"][0]["events"][0], "beats", [])):
+            old = obj[key]
+            obj[key] = bad
+            with self.assertRaises(ValueError):
+                audit(rows, "elastic", "a"*64)
+            obj[key] = old
+
     def test_margin_trace(self):
         rows = self.light_rows(["bounded"]*6)
         for row, arm in zip(rows, "base trim trim base base trim".split()):

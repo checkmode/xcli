@@ -85,7 +85,7 @@ def pair(data, profile, digest, arm):
                    for i, op in enumerate("du")})
 
 
-def light_trial(data, profile, digest, arm):
+def light_trial(data, profile, digest, arm, *, reused=False):
     """Measure the interactive peer independently of bulk throughput."""
     check(len(data["peers"]) == 2, "missing peer")
     bulk, peer = data["peers"]
@@ -95,9 +95,9 @@ def light_trial(data, profile, digest, arm):
               and r.get("compensation", True) is True and "outbound" not in r, "wrong shared sender")
     result = trial(bulk, loss, "cap", 1, 60, shared=True)
     bulk_opens = opens(dict(bulk, changes=data["changes"]), profile in ("light", "light-weak", "split-steady", "margin-steady", "lease-steady"),
-                       timing=SCHEDULES[data["timing"]] if profile in TIMING+SHIFTED else None)
+                       reused=reused, timing=SCHEDULES[data["timing"]] if profile in TIMING+SHIFTED else None)
     check(peer["width"] == peer["bytes_per_stream"] == peer["throttles"] == 0
-          and peer["accepts"] == 145 and peer["loss"] == loss and peer["rate"] == 60
+          and peer["accepts"] == 145-int(reused) and peer["loss"] == loss and peer["rate"] == 60
           and peer["layer"] == "hysteria" and peer["cap_mbps"] == 100 and peer["exit_rtt_ms"] == 40
           and 40*SECOND <= peer["elapsed_ns"] < 41*SECOND and len(peer["events"]) == 2,
           "wrong interactive profile")
@@ -159,9 +159,10 @@ def light_comparison(rows, profile, digest):
     return dict(profile=profile, digest=digest, arms=arms, gain_pct=gains, runs=runs)
 
 
-def split_trial(data, profile, digest, arm):
+def split_trial(data, profile, digest, arm, *, reused=False):
     bulk = profile == "split-bulk"
-    expected = [75, 75 if bulk else 145]
+    check(not reused or profile in CROSS, "invalid persistent comparison")
+    expected = [75-int(reused), (75 if bulk else 145)-int(reused)]
     listeners, unused = data["listeners"], data["unused"]
     check(len(listeners) == len(unused) == 2
           and all(type(x) is int and x >= 0 for x in listeners+unused)
@@ -207,7 +208,7 @@ def split_trial(data, profile, digest, arm):
         cpu, peak = run["cpu"], run["peak"]
         rates = {op: run[op]["total_mbps"] for op in "du"}
     else:
-        run = light_trial(data, profile, digest, "bounded")
+        run = light_trial(data, profile, digest, "bounded", reused=reused)
         cpu, peak = run["usage"]["total_cpu_s"], run["usage"]["sampled_peak_mib"]
         rates = {op: run[op]["mbps"] for op in "du"}
         samples.update(upload_active=run["u"]["active"], upload_idle=run["u"]["idle"],
@@ -422,6 +423,7 @@ def compare(rows, profile, digest):
     check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad digest")
     check(all(("timing" in row) == (profile in TIMING+SHIFTED) for row in rows), "unexpected timing metadata")
     for row in rows:
+        check(not {"continuity", "cumulative", "window", "offset_ns"}.intersection(row), "unexpected long run")
         check(row.get("cross_window", False) is (profile in CROSS), "unexpected factorial comparison")
         check(row.get("lease_trial", False) is (profile in LEASE+CROSS), "unexpected lease trial")
         check(("margin" in row) == (profile in WINDOW_TESTS), "unexpected flight metadata")

@@ -298,6 +298,7 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-catchup", "dial-hy2-catchup-step", "dial-hy2-catchup-weak", "dial-hy2-catchup-late",
                 "dial-hy2-balance", "dial-hy2-balance-step", "dial-hy2-balance-weak",
                 "dial-hy2-balance-fixed", "dial-hy2-balance-late",
+                *(f"dial-hy2-dualrun-{suffix}" for suffix in ("base", "elastic", "lease")),
                 *(f"dial-hy2-cross-{suffix}" for suffix in ("step", "trace", "far", "weak")),
                 *(f"dial-hy2-lease-{suffix}" for suffix in ("steady", "step", "trace", "far", "weak")),
                 *(f"dial-hy2-margin-{suffix}" for suffix in ("steady", "step", "trace", "far", "weak")),
@@ -413,6 +414,15 @@ class EdgeModes(unittest.TestCase):
                                              ("recovery", "mapped") if r["RESERVE"] == "warm" else ("off", "stock"))
                         continue
                     self.assertTrue(all(r["FACTOR"] == "0" for r in rows))
+                    if mode.startswith("dial-hy2-dualrun-"):
+                        self.assertEqual(len(rows), 1)
+                        r = rows[0]
+                        self.assertEqual(r["FLIGHT_LIMIT"], mode.split("-")[-1])
+                        self.assertEqual((r["WINDOWS"], r["STEP"], r["LEASE"]), ("45", "1", "2"))
+                        self.assertEqual((r["DROP_TEST"], r["FLIGHT_TRACE"]), ("normal", "0"))
+                        self.assertEqual((r["GROUP"], r["RESERVE"], r["CONTROL"]), ("recovery", "warm", "bounded"))
+                        self.assertEqual((r["LIGHT_PEER"], r["SPLIT_EXIT"], r["LOSS"]), ("1", "1", "0%"))
+                        continue
                     if mode.startswith(("dial-hy2-margin-", "dial-hy2-lease-", "dial-hy2-cross-")):
                         lease = mode.startswith("dial-hy2-lease-")
                         cross = mode.startswith("dial-hy2-cross-")

@@ -277,9 +277,12 @@ if STAGGER and not (SHARE and STAGGER == 2 and CONTROL in ("rapid", "balance", "
     raise ValueError("invalid shared offset")
 if CONTROL in ("balance", "catchup") and not SHARE:
     raise ValueError("balance requires a single shared fixture")
-if SHARE and not (WAVE and WINDOWS == 1 and CONTROL in ("stock", "rapid", "balance", "catchup", "pulse", "bounded", "slope")):
+DUAL_RUN = (WINDOWS == 45 and SHARE and CROSS_WINDOW and SPLIT_EXIT and not FACTOR
+            and not FLIGHT_TRACE and MARGIN in ("base", "elastic", "lease") and LIGHT_PEER
+            and os.getenv("BENCH_DROP_TEST") == "normal" and os.getenv("BENCH_LOSS") == "0%")
+if SHARE and not (WAVE and (WINDOWS == 1 or DUAL_RUN) and CONTROL in ("stock", "rapid", "balance", "catchup", "pulse", "bounded", "slope")):
     raise ValueError("invalid shared profile")
-if FACTOR == 7:
+if FACTOR == 7 or DUAL_RUN:
     if os.getenv("BENCH_COMPENSATION") != "1" or os.getenv("BENCH_STEP") != "1":
         raise ValueError("invalid compensated stability trial")
 elif WINDOWS != 1 and not ((WINDOWS == 45 or FACTOR == 5) and WAVE and CONTROL in ("stock", "rapid")
@@ -976,6 +979,56 @@ def second_client(server, client, local):
     return peer
 
 
+def peer_socket(port, actor):
+    sock = socket.create_connection((HOST, port), timeout=10)
+    try:
+        sock.sendall(bytes([actor]))
+        return sock
+    except OSError:
+        sock.close()
+        raise
+
+
+def sustained_peers(ports, target, processes, gate, start_cpu):
+    # Keep both sockets and the three processes alive across all windows.
+    listeners = (target, target.secondary)
+    queues = [{}, {}]
+    last_stats = {}
+    with contextlib.ExitStack() as stack, ThreadPoolExecutor(max_workers=2) as pool:
+        sockets = [stack.enter_context(peer_socket(port, i)) for i, port in enumerate(ports)]
+        for index in range(WINDOWS):
+            def actor(i):
+                def connect():
+                    return peer_socket(ports[i], i)
+                return flow_window(connect, target.peers[i], processes, sockets[i], index,
+                                   queues[i], shared=(gate, target, i))
+
+            peers = list(pool.map(actor, range(2)))
+            # The initial echo opens one exit per actor only in window zero.
+            expected = [74+int(index == 0), 144+int(index == 0)]
+            counts = [len(s.accepts) for s in listeners]
+            unused = [len(s.unused) for s in listeners]
+            if [p["accepts"] for p in peers] != expected or [a-u for a, u in zip(counts, unused)] != expected:
+                raise RuntimeError("unexpected exit or persistent reconnect")
+            out = reserve_metrics(None, start_cpu)
+            totals = out["stats"]
+            out["stats"] = {k: v-last_stats.get(k, 0) for k, v in totals.items()}
+            last_stats = totals
+            for live in sockets:
+                # Verify liveness at the end as well, including after minute 30.
+                verify_live(live, WINDOWS+index)
+            if any(p.poll() is not None for p in processes.values()):
+                raise RuntimeError("fixture process exited")
+            print(json.dumps(dict(peers=peers, listeners=counts, unused=unused, outbound=out,
+                                  margin=MARGIN, lease_trial=True, cross_window=True,
+                                  continuity=[index, WINDOWS+index], cumulative=totals)), flush=True)
+            for listener, peer in zip(listeners, target.peers):
+                listener.accepts.clear()
+                listener.unused.clear()
+                peer.accepts.clear()
+                peer.phases.clear()
+
+
 def shared_flow(ports, target, processes):
     from types import SimpleNamespace
     start_cpu = time.process_time()
@@ -990,15 +1043,12 @@ def shared_flow(ports, target, processes):
 
     gate = threading.Barrier(2, action=ready, timeout=10)
 
+    if DUAL_RUN:
+        return sustained_peers(ports, target, processes, gate, start_cpu)
+
     def actor(i):
         def connect():
-            sock = socket.create_connection((HOST, ports[i]), timeout=10)
-            try:
-                sock.sendall(bytes([i]))
-                return sock
-            except OSError:
-                sock.close()
-                raise
+            return peer_socket(ports[i], i)
         return flow_window(connect, target.peers[i], processes, shared=(gate, target, i))
 
     with ThreadPoolExecutor(max_workers=2) as pool:

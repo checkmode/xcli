@@ -38,6 +38,8 @@ def main():
         if count not in (1, 45) and not (count == 3 and os.getenv("BENCH_FACTOR") == "5"):
             raise ValueError("bad duration")
         for index in range(count):
+            if count == 45 and os.getenv("BENCH_SHARE") == "1":
+                timing = "far" if index % 2 else "normal"
             marker = child.stdout.readline()
             if not marker:
                 raise RuntimeError(f"fixture stopped before window {index}")
