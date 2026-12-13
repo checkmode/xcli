@@ -277,14 +277,20 @@ BLOCKS = CHUNK * COUNT
 
 
 CHAIN = os.getenv("BENCH_FLOW") == "2"
-FLOW = CHAIN or os.getenv("BENCH_FLOW") == "1"
+LONG_FLOW = os.getenv("BENCH_FLOW") == "3"
+FLOW_CAP = int(os.getenv("BENCH_FLOW_CAP", "0"))
+if FLOW_CAP and not (FLOW_CAP == 100 and LONG_FLOW and PARALLEL == 1):
+    raise ValueError("invalid capped flow")
+FLOW = CHAIN or LONG_FLOW or os.getenv("BENCH_FLOW") == "1"
 if CHAIN and (not PLAIN_PATH or PARALLEL != 1 or PATTERN or DEMAND != "off"
               or (RESERVE, GROUP, METER) not in (("stock", "off", "stock"), ("warm", "recovery", "mapped"))):
     raise ValueError("invalid dependent transfer trial")
-if FLOW and (not EXIT_EDGE or LAYER != "hysteria" or RATE != 60 or HTTP_EXIT
+if FLOW and (not EXIT_EDGE or LAYER != "hysteria" or HTTP_EXIT
+             or (RATE != 60 and not (LONG_FLOW and PARALLEL == 1
+                                     and (RATE == 0 or (RATE == 85 and FLOW_CAP))))
              or (not CHAIN and (TRIAL_SERVER or ROLLOVER)) or MIHOMO or SOAK or DUAL != "off"
              or os.getenv("BENCH_EXIT_DELAY") not in ("10", "20")
-             or (CHAIN and os.getenv("BENCH_EXIT_DELAY") != "20")
+             or ((CHAIN or LONG_FLOW) and os.getenv("BENCH_EXIT_DELAY") != "20")
              or os.getenv("BENCH_FIRST_WAVE") == "1"):
     raise ValueError("flow comparison requires the stock isolated Hysteria2 profile")
 
@@ -455,9 +461,9 @@ class Target(socketserver.BaseRequestHandler):
             if stream >= PARALLEL:
                 raise ValueError("wrong flow index")
             if op == b"d":
-                s.sendall(self.server.blocks[stream])
+                send_flow(s, self.server.blocks[stream])
             else:
-                times = timed_payload(s, self.server.blocks[stream])
+                times = read_flow(s, self.server.blocks[stream])
                 self.server.phases.append((stream, times))
                 s.sendall(b"K")
             return
@@ -764,6 +770,32 @@ def timed_payload(sock, expected):
     return points
 
 
+FLOW_CHUNK = 256 * 1024
+FLOW_TOTAL = 64 * 1024**2
+
+
+def send_flow(sock, block):
+    if not LONG_FLOW:
+        return sock.sendall(block)
+    for i in range(FLOW_TOTAL // PARALLEL // FLOW_CHUNK):
+        sock.sendall(block[:1] + bytes([i]) + block[2:FLOW_CHUNK])
+
+
+def read_flow(sock, block):
+    if not LONG_FLOW:
+        return timed_payload(sock, block)
+    # Bound allocations and record complete, verified chunks on one clock.
+    first = receive(sock, 1)
+    points = [time.monotonic_ns()]
+    for i in range(FLOW_TOTAL // PARALLEL // FLOW_CHUNK):
+        data = first + receive(sock, FLOW_CHUNK - len(first))
+        if data != block[:1] + bytes([i]) + block[2:FLOW_CHUNK]:
+            raise RuntimeError("bad flow chunk")
+        points.append(time.monotonic_ns())
+        first = b""
+    return points
+
+
 def measure_flow(connect, target, processes):
     check_fixture_child(processes["core"])
     target.blocks = [bytes([i])+BLOCKS[1:] for i in range(PARALLEL)]
@@ -786,9 +818,9 @@ def measure_flow(connect, target, processes):
         with connect() as sock:
             sock.sendall(op + bytes([stream]))
             if op == b"d":
-                points = timed_payload(sock, target.blocks[stream])
+                points = read_flow(sock, target.blocks[stream])
             else:
-                sock.sendall(target.blocks[stream])
+                send_flow(sock, target.blocks[stream])
                 if receive(sock, 1) != b"K":
                     raise RuntimeError("upload not acknowledged")
                 points = dict(target.phases)[stream]
@@ -822,9 +854,15 @@ def measure_flow(connect, target, processes):
     if sorted(i for i, _ in target.phases) != list(range(PARALLEL)):
         raise RuntimeError("incomplete uploads")
     extra = {}
+    if FLOW_CAP:
+        queues = json.loads(subprocess.check_output(["tc", "-s", "-j", "qdisc", "show", "dev", "lo"]))
+        extra.update(cap_mbps=FLOW_CAP, queues={
+            q["handle"]: {k: q[k] for k in ("packets", "drops", "bytes")}
+            for q in queues if q["kind"] == "netem" and q["handle"] in ("20:", "40:")})
     if CHAIN:
         extra.update(outbound=reserve_metrics(None, start_cpu), accepts=len(target.accepts))
-    print(json.dumps(dict(**extra, layer=LAYER, width=PARALLEL, bytes_per_stream=len(BLOCKS),
+    stream_size = FLOW_TOTAL//PARALLEL if LONG_FLOW else len(BLOCKS)
+    print(json.dumps(dict(**extra, layer=LAYER, width=PARALLEL, bytes_per_stream=stream_size,
                           rate=RATE, loss=os.environ["BENCH_LOSS"], exit_rtt_ms=2*int(os.environ["BENCH_EXIT_DELAY"]),
                           elapsed_ns=time.monotonic_ns()-origin, events=events, resources=records,
                           packets=udp_packets()-packet_start, throttles=throttles()-before)), flush=True)

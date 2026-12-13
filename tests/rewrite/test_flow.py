@@ -1,8 +1,11 @@
 import socket
 import unittest
+from unittest.mock import patch
+
+import benchmark_forward as bench
 
 from benchmark_forward import timed_payload
-from check_flow import CHAIN_ORDER, ORDER, TICK, VOLUME, compare
+from check_flow import CC_ORDER, LONG_VOLUME, CHAIN_ORDER, ORDER, TICK, VOLUME, compare, event as check_event
 
 
 def fixture(width):
@@ -71,6 +74,76 @@ class Flow(unittest.TestCase):
         rows[1]["accepts"] -= 1
         with self.assertRaises(ValueError):
             compare(rows, "0%", "a"*64)
+
+    def test_long_payload_and_cc(self):
+        for mode, order in (("long", ORDER), ("cc", CC_ORDER)):
+            rows = []
+            for arm in order:
+                width = arm if mode == "long" else 1
+                row = fixture(width)
+                row.update(bytes_per_stream=LONG_VOLUME//width, rate=arm if mode == "cc" else 60)
+                for event in row["events"]:
+                    event["streams"] = [[0, 10**6] +
+                        [i*10**7 for i in range(j+1, 257, width)] + [257*10**7]
+                        for j in range(width)]
+                rows.append(row)
+            with self.assertRaises(ValueError):
+                compare(rows, "0%")
+            report = compare(rows, "0%", mode=mode)
+            self.assertEqual(report["arms"][1]["d"]["active"], 33)
+            self.assertEqual(report["arms"][0]["u"]["echo_ms"]["p95"], 80)
+            for r in report["results"]:
+                self.assertEqual(r["d"]["middle_mbps"], 209.715)
+                self.assertEqual(r["d"]["middle_ms"], [80]*5)
+                self.assertEqual(r["u"]["max_gap_ms"], 10)
+            if mode == "cc":
+                for row in rows:
+                    row.update(cap_mbps=100, queues={
+                        k: dict(packets=50000, drops=1, bytes=LONG_VOLUME) for k in ("20:", "40:")})
+                compare(rows, "0%", mode="cap")
+                with self.assertRaises(ValueError):
+                    compare(rows, "0%", mode="cc")
+                for r in rows:
+                    r["rate"] = r["rate"] or 85
+                compare(rows, "0%", mode="paced")
+                with self.assertRaises(ValueError):
+                    compare(rows, "0%", mode="cap")
+                for r, rate in zip(rows, order):
+                    r["rate"] = rate
+                rows[2]["queues"]["40:"]["bytes"] -= 1
+                with self.assertRaises(ValueError):
+                    compare(rows, "0%", mode="cap")
+                for row in rows:
+                    del row["queues"], row["cap_mbps"]
+            rows[1]["events"][0]["streams"][0].pop(2)
+            with self.assertRaises(ValueError):
+                compare(rows, "0%", mode=mode)
+
+    def test_aggregate_progress_with_staggered_streams(self):
+        sample = fixture(4)["events"][0]
+        # Each stream completes its entire payload before the next one starts.
+        sample["streams"] = [[0, 10**6] +
+                             [i*10**7 for i in range(start, start+64)] + [257*10**7]
+                             for start in (193, 65, 1, 129)]
+        stats = check_event(sample, 4, "d", sustained=True)
+        self.assertEqual(stats["quarters_ms"], [639, 1279, 1919, 2559])
+        self.assertEqual(stats["middle_mbps"], 209.715)
+
+    def test_long_stream_sequence_and_integrity(self):
+        with patch.multiple(bench, LONG_FLOW=True, FLOW_TOTAL=128, FLOW_CHUNK=32, PARALLEL=1):
+            block = bytes(range(32))
+            tx, rx = socket.socketpair()
+            with tx, rx:
+                bench.send_flow(tx, block)
+                self.assertEqual(len(bench.read_flow(rx, block)), 5)
+                for offset in (0, 33, 127):
+                    data = bytearray(b"".join(bytes([0, i])+block[2:] for i in range(4)))
+                    data[offset] ^= 1
+                    left, right = socket.socketpair()
+                    with left, right, self.assertRaises(RuntimeError):
+                        left.sendall(data)
+                        left.shutdown(socket.SHUT_WR)
+                        bench.read_flow(right, block)
 
     def test_receiver_checks_every_quarter(self):
         payload = bytes(range(128))

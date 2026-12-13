@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+from statistics import median
 
 from check_native import latency, resources
 from check_rto import check
@@ -9,32 +10,43 @@ from check_rto import check
 ORDER = (1, 4, 4, 1, 1, 4)
 CHAIN_ORDER = ("stock", "warm", "warm", "stock", "stock", "warm")
 VOLUME = 4*1024**2
+LONG_VOLUME = 64*1024**2
+CC_ORDER = (60, 0, 0, 60, 60, 0)
 TICK = 250_000_000
 
 
-def event(record, width, op, chain=False):
+def event(record, width, op, chain=False, sustained=False):
+    volume = LONG_VOLUME if sustained else VOLUME
+    size = 256//width + 3 if sustained else (10 if chain else 7)
     streams = record["streams"]
     beats = record["beats"]
     check(record["op"] == op and len(beats) == 80 and len(streams) == width,
           "incomplete phase")
     for times in streams:
-        check(len(times) == (10 if chain else 7) and all(type(t) is int for t in times)
+        check(len(times) == size and all(type(t) is int for t in times)
               and 0 <= times[0] < 100_000_000 and times[-1] < 20_000_000_000
               and all(b > a for a, b in zip(times, times[1:])), "bad payload milestones")
     extra = {}
     if chain:
         t, = streams
         extra.update(prerequisite_ms=[round((t[i+1]-t[i])/1e6, 3) for i in range(2)],
-                     data_mbps=round(8*VOLUME*1000/(t[-1]-t[3]), 3),
+                     data_mbps=round(8*volume*1000/(t[-1]-t[3]), 3),
                      data_first_ms=round((t[4]-t[3])/1e6, 3))
         streams = [t[3:]]
     end = max(s[-1] for s in streams)
     first = min(s[1] for s in streams)
     payload_end = max(s[-2] for s in streams)
-    # A boundary is complete when every stream has crossed it.
-    # Faster streams may already be ahead, so these are timestamps,
-    # not rates for equal-sized aggregate chunks.
-    boundaries = [max(s[i] for s in streams) for i in range(2, 6)]
+    if sustained:
+        # Aggregate in completion order, even when streams progress unevenly.
+        chunks = sorted(t for stream in streams for t in stream[2:-1])
+        boundaries = chunks[63::64]
+        left, right = boundaries[0], boundaries[2]
+        extra.update(middle_mbps=round(4*volume*1000/(right-left), 3),
+                     middle_ms=[round((b-a)/1e6, 3) for a, b in beats if left <= a < right],
+                     max_gap_ms=round(max(b-a for a, b in zip([first]+chunks, chunks))/1e6, 3))
+    else:
+        # Faster streams may already be ahead at these per-stream boundaries.
+        boundaries = [max(s[i] for s in streams) for i in range(2, 6)]
     active, idle, scheduled = [], [], []
     previous = 0
     for i, (start, finish) in enumerate(beats):
@@ -45,9 +57,9 @@ def event(record, width, op, chain=False):
         (active if start < end else idle).append(round((finish-start)/1e6, 3))
         scheduled.append(round((finish-due)/1e6, 3))
     check(active and idle, "missing active or idle probes")
-    return dict(**extra, mbps=round(8*VOLUME*1000/end, 3), elapsed_ms=round(end/1e6, 3),
+    return dict(**extra, mbps=round(8*volume*1000/end, 3), elapsed_ms=round(end/1e6, 3),
                 first_ms=round(first/1e6, 3), last_first_ms=round(max(s[1] for s in streams)/1e6, 3),
-                receive_mbps=round(8*VOLUME*1000/(payload_end-first), 3),
+                receive_mbps=round(8*volume*1000/(payload_end-first), 3),
                 quarters_ms=[round((t-first)/1e6, 3) for t in boundaries],
                 tail_ms=round((end-payload_end)/1e6, 3),
                 active_ms=active, idle_ms=latency(idle), scheduled_ms=latency(scheduled),
@@ -74,33 +86,75 @@ def reserve(row, arm, digest):
     return dict(policy=out["reserve"], stats=stats, accepts=row["accepts"])
 
 
-def compare(rows, loss, digest=None, exit_rtt=40):
+def summarize(group):
+    summary = dict(cpu_s=median(r["usage"]["total_cpu_s"] for r in group),
+                   peak_mib=max(r["usage"]["sampled_peak_mib"] for r in group))
+    for op in "du":
+        beats = [t for r in group for t in r[op]["active_ms"]]
+        summary[op] = dict(active=len(beats), echo_ms=latency(beats), worst_ms=max(beats),
+                           **{k: median(r[op][k] for r in group) for k in
+                              ("mbps", "middle_mbps", "first_ms", "elapsed_ms")})
+    if "queues" in group[0]:
+        summary["drops"] = {key: sum(r["queues"][key]["drops"] for r in group)
+                            for key in ("20:", "40:")}
+    return summary
+
+
+def compare(rows, loss, digest=None, exit_rtt=40, mode="short"):
+    check(mode in ("short", "long", "cc", "cap", "paced"), "unknown comparison")
+    sustained = mode != "short"
+    volume = LONG_VOLUME if sustained else VOLUME
+    check(not sustained or (digest is None and exit_rtt == 40), "bad long comparison")
     check(loss in ("0%", "0.25%") and len(rows) == 6, "expected three pairs")
     results = []
     chain = digest is not None
     check(exit_rtt == 40 or (exit_rtt == 20 and not chain and loss == "0%"), "unknown exit profile")
     if chain:
         check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad digest")
-    order = CHAIN_ORDER if chain else ORDER
+    cc = mode in ("cc", "cap", "paced")
+    order = CHAIN_ORDER if chain else (CC_ORDER if cc else ORDER)
+    if mode == "paced":
+        order = (60, 85, 85, 60, 60, 85)
     for row, arm in zip(rows, order):
-        width = 1 if chain else arm
+        width = 1 if chain or cc else arm
+        rate = arm if cc else 60
         check(("outbound" in row) == chain, "wrong workload")
         extra = reserve(row, arm, digest) if chain else {}
-        check(row["layer"] == "hysteria" and row["rate"] == 60 and row["loss"] == loss
+        check(all(type(row[k]) is int for k in ("rate", "width", "bytes_per_stream", "throttles"))
+              and row["layer"] == "hysteria" and row["rate"] == rate and row["loss"] == loss
               and row["exit_rtt_ms"] == exit_rtt and row["width"] == width
-              and row["bytes_per_stream"]*width == VOLUME and row["throttles"] == 0
+              and row["bytes_per_stream"]*width == volume and row["throttles"] == 0
               and 40*10**9 <= row["elapsed_ns"] < 41*10**9 and len(row["events"]) == 2
               and type(row["packets"]) is int and row["packets"] > 0, "wrong profile")
         usage = resources(row["resources"], 14, interval=1, names=("client", "core"))
+        if sustained:
+            extra.update(rate=rate, congestion="force-brutal" if rate else "bbr", volume=volume)
+        if mode in ("cap", "paced"):
+            queues = row["queues"]
+            check(row["cap_mbps"] == 100 and set(queues) == {"20:", "40:"}, "missing access queues")
+            for q in queues.values():
+                check(all(type(q[k]) is int and q[k] >= 0 for k in ("packets", "drops", "bytes"))
+                      and q["bytes"] >= volume and q["packets"] > 0, "bad queue counters")
+            extra.update(cap_mbps=100, queues=queues)
+        else:
+            check("cap_mbps" not in row and "queues" not in row, "unexpected access cap")
         results.append(dict(**extra, width=width, usage=usage, packets=row["packets"],
-                            **{op: event(r, width, op, chain) for op, r in zip("du", row["events"])}))
+                            **{op: event(r, width, op, chain, sustained) for op, r in zip("du", row["events"])}))
     pairs = []
     for i in range(0, 6, 2):
         arms = dict(zip(order[i:i+2], results[i:i+2]))
         base, candidate = order[:2]
         pairs.append({op: round(100*(arms[candidate][op]["mbps"]/arms[base][op]["mbps"]-1), 2)
                       for op in "du"})
-    return dict(loss=loss, exit_rtt_ms=exit_rtt, results=results, gain_pct=pairs)
+        if sustained:
+            for op in "du":
+                pairs[-1]["middle_"+op] = round(100*(
+                    arms[candidate][op]["middle_mbps"]/arms[base][op]["middle_mbps"]-1), 2)
+    report = dict(loss=loss, exit_rtt_ms=exit_rtt, results=results, gain_pct=pairs)
+    if sustained:
+        report.update(mode=mode, arms=[summarize([r for r, value in zip(results, order) if value == arm])
+                                       for arm in order[:2]])
+    return report
 
 
 if __name__ == "__main__":
@@ -109,6 +163,7 @@ if __name__ == "__main__":
     parser.add_argument("path", type=Path)
     parser.add_argument("--digest")
     parser.add_argument("--exit-rtt", type=int, choices=(20, 40), default=40)
+    parser.add_argument("--mode", choices=("short", "long", "cc", "cap", "paced"), default="short")
     args = parser.parse_args()
     print(json.dumps(compare([json.loads(s) for s in args.path.read_text().splitlines()],
-                             args.loss, args.digest, args.exit_rtt), indent=2))
+                             args.loss, args.digest, args.exit_rtt, args.mode), indent=2))

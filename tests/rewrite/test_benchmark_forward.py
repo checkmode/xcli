@@ -278,6 +278,9 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-joint-repair", "dial-hy2-joint-spacing", "dial-hy2-joint-peer",
                 "dial-hy2-joint-cut", "dial-hy2-joint-pairs", "dial-hy2-joint-quads",
                 "dial-hy2-joint-boundary", "dial-hy2-joint-feedback",
+                "hy2-flow-paced", "hy2-flow-paced-weak",
+                "hy2-flow-cap", "hy2-flow-cap-weak",
+                "hy2-flow-long", "hy2-flow-long-weak", "hy2-flow-cc", "hy2-flow-cc-weak",
                 "hy2-flow", "hy2-flow-weak", "hy2-flow-short", "dial-hy2-flow-chain", "dial-hy2-flow-loss",
                 "hy2-lead-fault", "hy2-lead-http", "hy2-lead-socks",
                 "hy2-first-both", "hy2-first-wave", "hy2-first-access", "hy2-first-exit",
@@ -315,9 +318,15 @@ class EdgeModes(unittest.TestCase):
                             self.assertEqual(r["LOSS"], "0.25%" if mode.endswith("loss") else "0%")
                         continue
                     if mode.startswith("hy2-flow"):
-                        self.assertEqual([r["STREAMS"] for r in rows], list("144114"))
+                        capped = mode.startswith(("hy2-flow-cap", "hy2-flow-paced"))
+                        cc = capped or mode.startswith("hy2-flow-cc")
+                        rate = 85 if "-paced" in mode else 0
+                        self.assertEqual([r["STREAMS"] for r in rows], list("111111" if cc else "144114"))
+                        self.assertEqual([int(r["BRUTAL_MBPS"]) for r in rows],
+                                         [60, rate, rate, 60, 60, rate] if cc else [60]*6)
                         for r in rows:
-                            self.assertEqual(r["FLOW"], "1")
+                            self.assertEqual(r["FLOW_CAP"], "100" if capped else "0")
+                            self.assertEqual(r["FLOW"], "3" if cc or "-long" in mode else "1")
                             self.assertEqual(r["LAYER"], "hysteria")
                             self.assertEqual(r["EXIT_EDGE"], "1")
                             self.assertEqual(r["EXIT_DELAY"], "10" if mode.endswith("short") else "20")

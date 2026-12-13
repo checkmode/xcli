@@ -48,6 +48,7 @@ run_case() {
         streams=$1 layer=$2 mux=$3 loss=$4 soak=$5
         systemd-run --expand-environment=no --quiet --wait --collect --pipe \
             --setenv="XRAY=${XRAY:-/usr/local/lib/xcli/xray}" \
+            --setenv="BENCH_FLOW_CAP=${flow_cap:-0}" --setenv="BENCH_BRUTAL_MBPS=${flow_rate:-60}" \
             --setenv="BENCH_FLOW=${flow:-0}" --setenv="BENCH_GROUP=${group:-off}" --setenv="BENCH_PATTERN=${pattern:-0}" --setenv="BENCH_DEMAND=${demand:-off}" --setenv="BENCH_METER=${meter:-off}" --setenv="BENCH_PLAIN_PATH=${plain_path:-0}" --setenv="BENCH_RESERVE_BURST=${reserve_burst:-0}" --setenv="BENCH_TRIAL_SERVER=${BENCH_TRIAL_SERVER:-}" \
             --setenv="BENCH_NATIVE_CLIENT=${BENCH_NATIVE_CLIENT:-}" --setenv="BENCH_NATIVE_DIGEST=${BENCH_NATIVE_DIGEST:-}" \
             --setenv="BENCH_AGED=$aged" --setenv="BENCH_CROSSLOAD=$crossload" --setenv="BENCH_NATIVE=$native" --setenv="BENCH_REQUESTS=$requests" \
@@ -98,8 +99,13 @@ run_case() {
                     off) ;;
                     *) exit 2 ;;
                 esac
+                if [ "$BENCH_FLOW_CAP" = 100 ]; then bands=4 down=4; fi
                 tc qdisc add dev lo root handle 1: prio bands "$bands" priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
-                if [ "$BENCH_RTO" = mixed ] || [ "$BENCH_RTO" = paired ]; then
+                if [ "$BENCH_FLOW_CAP" = 100 ]; then
+                    for band in 2 4; do
+                        tc qdisc add dev lo parent 1:$band handle ${band}0: netem limit 320 delay 20ms loss "$BENCH_LOSS" rate 100mbit
+                    done
+                elif [ "$BENCH_RTO" = mixed ] || [ "$BENCH_RTO" = paired ]; then
                     for band in 2 4; do
                         handle=${band}0
                         tc qdisc add dev lo parent 1:$band handle $handle: netem delay 20ms 10ms loss "$BENCH_LOSS" seed "$((BENCH_SEED+band))"
@@ -135,10 +141,22 @@ case "${1:-baseline}" in
             if [ "$reserve" = warm ]; then group=recovery meter=mapped; fi
             run_case 1 hysteria 0 "$loss" 0
         done ;;
-    hy2-flow|hy2-flow-weak|hy2-flow-short)
+    hy2-flow-cc|hy2-flow-cc-weak|hy2-flow-cap|hy2-flow-cap-weak|hy2-flow-paced|hy2-flow-paced-weak)
+        flow=3 exit_edge=1 exit_delay=20 loss=0%
+        case "$1" in *-weak) loss=0.25% ;; esac
+        candidate=0
+        case "$1" in
+            hy2-flow-cap*) flow_cap=100 ;;
+            hy2-flow-paced*) flow_cap=100 candidate=85 ;;
+        esac
+        for flow_rate in 60 "$candidate" "$candidate" 60 60 "$candidate"; do
+            run_case 1 hysteria 0 "$loss" 0
+        done ;;
+    hy2-flow|hy2-flow-weak|hy2-flow-short|hy2-flow-long|hy2-flow-long-weak)
         flow=1 exit_edge=1 exit_delay=20 loss=0%
         if [ "$1" = hy2-flow-short ]; then exit_delay=10; fi
-        if [ "$1" = hy2-flow-weak ]; then loss=0.25%; fi
+        case "$1" in *-weak) loss=0.25% ;; esac
+        case "$1" in hy2-flow-long*) flow=3 ;; esac
         for width in 1 4 4 1 1 4; do
             run_case "$width" hysteria 0 "$loss" 0
         done ;;

@@ -1323,3 +1323,52 @@ steady-state link capacity. Idle gaps between transfers are excluded.
 Active echoes are those started before the operation finishes,
 including its setup. Only the uploaded or downloaded payload counts
 toward useful bits. The ordinary modes omit this instrumentation.
+
+## Longer Hysteria2 transfers and access queues
+
+Use the same isolated hosts and stock Xray as the short transfers.
+From tests/rewrite, with LAB_HOST and OUT set, run each series separately
+to minimize host interference.
+
+```sh
+for mode in long cc cap cap-weak paced paced-weak; do
+    case "$mode" in *-weak) loss=0.25% ;; *) loss=0% ;; esac
+    path="$OUT/hy2-flow-$mode"
+    python3 run_edge_remote.py "$LAB_HOST" "hy2-flow-$mode" > "$path.jsonl" || exit 1
+    python3 check_flow.py "$loss" "$path.jsonl" --mode "${mode%-weak}" > "$path.json" || exit 1
+done
+```
+
+Each AB BA AB comparison uses a fresh process pair per run. A is
+always one stream, server force-brutal at 60 Mbps. Access and exit
+each have 40 ms RTT. The client uses BBR in every run.
+
+| Mode | B | Access shaping in both arms |
+|---|---|---|
+| long | Four independent streams, same server | Delay only |
+| cc | Single stream, server BBR | Delay only |
+| cap | Single stream, server BBR | Separate 100 Mbps queues |
+| paced | Single stream, server force-brutal at 85 Mbps | Separate 100 Mbps queues |
+
+The optional -weak suffix requests unseeded 0.25% loss in both
+directions. Capped modes use netem limit 320 per direction. They
+record qdisc counters for the whole trial, including warm-up,
+echoes and ACKs. Handle 20: is client to server and 40: is server
+to client. Drops can reflect either configured loss or queue limits.
+Uncapped modes share a delay qdisc and do not collect these counters.
+Changing congestion mode also removes the fixed server send rate.
+Use a capped comparison to evaluate the tradeoff at a fixed access
+speed. Neither experiment keeps the application sending budget fixed.
+
+The 40-second schedule matches the short transfers. Each direction
+now sends 64 MiB in 256 KiB chunks with stream and sequence numbers.
+The receiver verifies each chunk and records its completion on the
+same monotonic clock. The raw streams contain start, first byte,
+one timestamp per verified chunk and application completion. Aggregate
+quartiles use the 64th, 128th, 192nd and 256th completions across
+streams. Middle Mbps uses the 32 MiB between completions 64 and 192.
+This estimates delivery to the application over part of a transfer.
+It can include buffered data and host scheduling effects. It does
+not measure a long-run wire rate. Active echo summaries pool all
+echoes started during the corresponding operation across the three
+runs in each arm. Short operations have fewer such samples.
