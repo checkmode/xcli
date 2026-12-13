@@ -166,7 +166,7 @@ DEMAND = os.getenv("BENCH_DEMAND", "off")
 PATTERN = int(os.getenv("BENCH_PATTERN", "0"))
 GROUP = os.getenv("BENCH_GROUP", "off")
 if GROUP != "off" and (
-    GROUP not in ("single", "eager", "adaptive", "observed", "recovery", "rebound", "join", "cadence", "guard") or DEMAND != "off" or METER != "mapped"
+    GROUP not in ("single", "eager", "adaptive", "observed", "recovery", "rebound", "join", "cadence", "follow", "guard") or DEMAND != "off" or METER != "mapped"
     or PATTERN not in (0, 17, 43, 77) or (SOAK and (PATTERN or GROUP == "eager"))
 ):
     raise ValueError("requires the grouped arrival fixture")
@@ -218,7 +218,9 @@ CROSS_WINDOW = os.getenv("BENCH_LEASE") == "2"
 LEASE = os.getenv("BENCH_LEASE") in ("1", "2")
 LIMITS = ("base", "elastic", "revoke", "lease") if CROSS_WINDOW else ("base", "lease" if LEASE else "trim")
 DUAL_HISTORY = (WINDOWS in (4, 45) and CROSS_WINDOW and MARGIN == "lease" and SHARE and SPLIT_EXIT
-                and GROUP in ("join", "cadence"))
+                and GROUP in ("join", "cadence", "follow"))
+if GROUP == "follow" and not (DUAL_HISTORY and WINDOWS == 4 and os.getenv("BENCH_PROBE_US") == "30000"):
+    raise ValueError("follow requires the early repeat comparison")
 FLIGHT_TRACE = os.getenv("BENCH_FLIGHT_TRACE") == "1"
 if (MARGIN != "off" or FLIGHT_TRACE or LEASE) and not (SPLIT_EXIT and MARGIN in LIMITS
         and (GROUP == "recovery" or DUAL_HISTORY) and RESERVE == "warm" and os.getenv("BENCH_LIGHT_PEER") == "1"):

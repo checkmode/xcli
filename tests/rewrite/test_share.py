@@ -210,6 +210,19 @@ class Shared(unittest.TestCase):
                 recur(bad, "clean", "a"*64)
         with self.assertRaises(ValueError):
             recur(series, "weak", "a"*64)
+        follow = deepcopy(series)
+        for i, row in enumerate(follow):
+            row["outbound"]["group"] = "follow" if arms[i//4] == "cadence" else "cadence"
+            row["first_us"] = 30000
+            for actor, peer in enumerate(row["peers"]):
+                for key in ("fresh", "upload_fresh"):
+                    if peer.get(key):
+                        peer[key][0] = [30_000_000+2*i+actor, 280_000_000+2*i+actor]
+        self.assertTrue(recur(follow, "clean", "a"*64, follow=True)["complete"])
+        with self.assertRaises(ValueError):
+            recur(follow, "clean", "a"*64)
+        with self.assertRaises(ValueError):
+            recur(series, "clean", "a"*64, follow=True)
         series[0]["peers"][1]["upload_fresh"][0][0] += 6_000_000
         with self.assertRaises(ValueError):
             recur(series, "clean", "a"*64)

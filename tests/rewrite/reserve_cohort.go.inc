@@ -181,7 +181,7 @@ func (g *groupReserve) take(dialer internet.Dialer, dest net.Destination, mode s
         limit = g.budget.observe(time.Now(), conn != nil)
     } else if groupMode == "rebound" {
         limit = g.second.admit(&g.recovery, time.Now(), conn != nil, closed)
-    } else if groupMode == "cadence" {
+    } else if groupMode == "cadence" || groupMode == "follow" {
         limit = g.cadence.admit(&g.recovery, time.Now(), g.lastSetup, conn != nil, closed)
     } else if groupMode == "recovery" || groupMode == "join" || groupMode == "guard" {
         limit = g.recovery.admit(time.Now(), conn != nil, closed)
@@ -200,7 +200,7 @@ func (g *groupReserve) take(dialer internet.Dialer, dest net.Destination, mode s
     if conn == nil { markReserve('M') } else { markReserve('H') }
     if free != nil && active < limit {
         free.filling = true
-        if (groupMode == "join" || groupMode == "cadence") && g.pending == nil {
+        if (groupMode == "join" || groupMode == "cadence" || groupMode == "follow") && g.pending == nil {
             pending := &pendingFill{started: time.Now(), done: make(chan struct{})}
             g.pending = pending
             go func() {
@@ -292,7 +292,7 @@ func (g *groupReserve) waitPending(ctx context.Context) {
 // prediction on the next matching gap even if no second request arrives.
 // Only an actual outbound request can initiate a fill.
 type burstHistory struct {
-    last, learnedAt time.Time
+    last, learnedAt, deferredFrom time.Time
     pendingGap, learnedGap time.Duration
 }
 
@@ -306,8 +306,19 @@ func (h *burstHistory) admit(b *recoveryBudget, now time.Time, setup time.Durati
     gap := now.Sub(h.last)
     pending := h.pendingGap
     h.last, h.pendingGap = now, 0
-    if pending > 0 && gap >= setup-min(setup/3, 30*time.Millisecond) && gap < time.Second {
-        h.learnedAt, h.learnedGap = now, pending
+    // Follow gives an early second arrival one more observation.
+    // Measure from the burst head, never extend the one-second horizon.
+    from := h.deferredFrom
+    h.deferredFrom = time.Time{}
+    if pending > 0 {
+        age := gap
+        if !from.IsZero() { age = now.Sub(from) }
+        earliest := setup-min(setup/3, 30*time.Millisecond)
+        if age >= earliest && age < time.Second {
+            h.learnedAt, h.learnedGap = now, pending
+        } else if groupMode == "follow" && from.IsZero() && age < earliest && age < time.Second {
+            h.pendingGap, h.deferredFrom = pending, now.Add(-gap)
+        }
     }
     if gap < 1100*time.Millisecond || gap > time.Minute { return limit }
     h.pendingGap = gap

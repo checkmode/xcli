@@ -2482,3 +2482,33 @@ Each offset has a single pair per profile. Require both runner
 success and a complete audit. The --partial flag permits live
 diagnostics only. These four-window runs cannot replace a full
 45-window endurance trial.
+
+## Early follow-up comparison
+
+Rebuild the split-exit trial with the Follow implementation before
+running both arms. Use the same build flags as the sustained run.
+From tests/rewrite with a fresh output directory run
+
+```sh
+set -eu
+for profile in clean weak; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-follow-$profile" --trial-server "$OUT/trial" > "$OUT/follow-$profile.jsonl"
+    python3 check_recur.py "$profile" "$OUT/follow-$profile.jsonl" "$sha" --follow > "$OUT/follow-$profile.json"
+done
+```
+
+This fixes the first fresh request at 30 ms throughout. A is
+Cadence and B is Follow, with three independent AB BA AB pairs
+per profile. Only Follow retains a pending idle interval for
+one additional observation when the second arrival precedes
+the normal pending setup wait range. The third arrival must
+fit the original one-second horizon measured from the burst
+head. The prediction remains single-use. No timer starts a dial.
+
+Primary comparison uses all four windows and all fresh opens.
+Also report the second fresh request from the transferring user
+after window zero. This is the first position that can use a
+setup started by the bulk transfer when the first fresh open
+arrives too early. Report misses, unused connections, CPU,
+memory, bulk goodput, interactive tail and upload gaps alongside
+that targeted diagnostic. Keep the two builds' datasets separate.

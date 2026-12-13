@@ -261,3 +261,38 @@ func TestSpareBudget(t *testing.T) {
 		t.Fatal("idle demand retained")
 	}
 }
+
+func TestFollowEarlyArrival(t *testing.T) {
+	prior := groupMode
+	defer func() { groupMode = prior }()
+	for _, tc := range []struct {
+		mode string
+		more []int64
+		want int
+	}{
+		{"cadence", []int64{2030, 2187}, 0},
+		{"follow", []int64{2030, 2187}, 1},
+		{"follow", []int64{2030, 2060}, 1},
+		{"follow", []int64{2030}, 0},
+		{"follow", []int64{2030, 2050, 2187}, 0},
+		{"follow", []int64{2030, 3000}, 0},
+	} {
+		groupMode = tc.mode
+		var h burstHistory
+		var b recoveryBudget
+		step := func(ms int64) int {
+			return h.admit(&b, time.UnixMilli(ms), 80*time.Millisecond, false, false)
+		}
+		step(0)
+		step(2000)
+		for _, ms := range tc.more {
+			step(ms)
+		}
+		if n := step(tc.more[len(tc.more)-1] + 2000); n != tc.want {
+			t.Fatal(tc.mode, tc.more, n)
+		}
+		if step(tc.more[len(tc.more)-1]+4000) != 0 {
+			t.Fatal("reused prediction")
+		}
+	}
+}

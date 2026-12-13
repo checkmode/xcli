@@ -298,6 +298,7 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-catchup", "dial-hy2-catchup-step", "dial-hy2-catchup-weak", "dial-hy2-catchup-late",
                 "dial-hy2-balance", "dial-hy2-balance-step", "dial-hy2-balance-weak",
                 "dial-hy2-balance-fixed", "dial-hy2-balance-late",
+                "dial-hy2-follow-clean", "dial-hy2-follow-weak",
                 "dial-hy2-recur-clean", "dial-hy2-recur-weak",
                 *(f"dial-hy2-dualrun-{suffix}" for suffix in ("base", "elastic", "lease", "join", "cadence")),
                 *(f"dial-hy2-cross-{suffix}" for suffix in ("step", "trace", "far", "weak")),
@@ -415,6 +416,12 @@ class EdgeModes(unittest.TestCase):
                                              ("recovery", "mapped") if r["RESERVE"] == "warm" else ("off", "stock"))
                         continue
                     self.assertTrue(all(r["FACTOR"] == "0" for r in rows))
+                    if mode.startswith("dial-hy2-follow-"):
+                        self.assertEqual([r["GROUP"] for r in rows], "cadence follow follow cadence cadence follow".split())
+                        for r in rows:
+                            self.assertEqual((r["WINDOWS"], r["PROBE_US"], r["FLIGHT_LIMIT"]), ("4", "30000", "lease"))
+                            self.assertEqual(r["LOSS"], "0.25%" if mode.endswith("weak") else "0%")
+                        continue
                     if mode.startswith("dial-hy2-recur-"):
                         self.assertEqual([r["GROUP"] for r in rows], "join cadence cadence join join cadence".split())
                         self.assertEqual([r["PROBE_US"] for r in rows], "30000 30000 62500 62500 95000 95000".split())
