@@ -177,7 +177,7 @@ async def first_request(client, request, response, delay, row):
         writer.close()
 
 
-async def trial(lab, root, name, enabled, cold=None):
+async def trial(lab, root, name, enabled, cold=None, batch=None):
     home = root / name
     home.mkdir()
     for db in ("Country.mmdb", "geoip.dat", "geosite.dat"):
@@ -225,9 +225,11 @@ async def trial(lab, root, name, enabled, cold=None):
                         await asyncio.wait_for(first_request(client, request, response, cold["delay"], cold), 6)
                     except (OSError, asyncio.IncompleteReadError, ValueError) as exc:
                         cold["error"] = type(exc).__name__
+                elif batch is not None:
+                    await batch.run(client, request, response)
                 else:
                     await steady(client, request, response)
-    expected = COUNT if cold is None else 1
+    expected = batch.count if batch is not None else (COUNT if cold is None else 1)
     for _ in range(100):
         rows = flags.read_text().splitlines()
         if len(rows) >= expected:
@@ -240,6 +242,8 @@ async def trial(lab, root, name, enabled, cold=None):
         return
     if not valid:
         raise ValueError(("unexpected upgrade or exit count", rows, len(completed)))
+    if batch is not None:
+        return
     print(name, "upgrades", len(rows), "early_data", enabled, "echo_bytes", COUNT * 65552)
 
 
@@ -263,7 +267,7 @@ async def steady(client, request, response):
         await writer.wait_closed()
 
 
-async def replay(lab, root, rounds, probe):
+async def replay(lab, root, rounds, probe, benchmark=None):
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                     "-subj", "/CN=panel.example.com", "-addext", "subjectAltName=DNS:panel.example.com",
                     "-keyout", root / "key", "-out", root / "cert"], check=True, stderr=subprocess.DEVNULL)
@@ -272,6 +276,9 @@ async def replay(lab, root, rounds, probe):
     with process("nginx", "-p", root, "-c", conf) as edge:
         _, ready = await connect(edge, PUBLIC)
         ready.close()
+        if benchmark is not None:
+            await benchmark(lab, root)
+            return
         if rounds:
             delays = (0, 30, "echo") if probe else (0, 30)
             arms = [(name, enabled, delay) for delay in delays for name, _, _, enabled in CASES[:2]]

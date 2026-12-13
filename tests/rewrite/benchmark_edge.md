@@ -3908,3 +3908,49 @@ python3 -B tests/rewrite/check_hy2_threeway.py --gate gate3.jsonl
 ```
 
 See [the gate results](forwarding-hy2-gate-20261214.md) for the decision.
+
+### Full Clash profile through Nginx under packet loss
+
+This is a first-byte comparison only. Use the synthetic profiles, databases,
+and binaries from [the Nginx fixture](forwarding-ws-canary-20261214.md).
+Use a disposable Linux guest with no NIC, a private loopback and no other
+workloads. The guest needs Python 3.13, OpenSSL, Nginx, iproute2 with JSON
+statistics, and kernel support for sch_prio, sch_netem and cls_u32.
+Copy bench_ws_tail.py, check_ws_canary.py and check_ws_nginx.py to / in
+the guest. Place synthetic profiles and test binaries under /lab. Run
+the following in the disposable guest only, saving console output on the host.
+
+```sh
+set -eu
+ip link set lo up
+tc qdisc add dev lo root handle 1: prio bands 3 priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+tc qdisc add dev lo parent 1:2 handle 20: netem delay 20ms loss 0.25%
+tc filter add dev lo parent 1: protocol ip prio 1 u32 match ip dport 18443 0xffff flowid 1:2
+tc filter add dev lo parent 1: protocol ip prio 2 u32 match ip sport 18443 0xffff flowid 1:2
+python3 -B /bench_ws_tail.py /lab --count 600
+tc -s qdisc show dev lo
+echo FINISHED
+```
+
+On the host, validate all six arms and their order, counters, shaping
+parameters, completion marker and durations. Check the guest output for
+errors before accepting results. Each successful arm requires one matching
+Nginx upgrade and one simulated exit connect per request. An error aborts
+the series. No application request is retried. Four asynchronous workers
+share a queue. All use a new SOCKS connection for each two-byte exchange.
+The latency starts before opening SOCKS and stops on the first echo byte.
+The second byte is checked before closing. Child CPU includes client
+validation and both short-lived processes, excluding the running Nginx
+and Python. Retransmissions cover the entire isolated guest, including
+control traffic. Loss events are independent between arms.
+
+```sh
+python3 -B tests/rewrite/test_ws_tail.py
+python3 -B tests/rewrite/check_ws_tail.py tail600.log
+```
+
+The initial smoke test uses --count 8 on both commands that take a count.
+For a small smoke test there may be no drops. The full run requires
+observed drops and retransmissions per arm. The final diagnostic divides
+each run into non-overlapping windows of 100 in request assignment order.
+These windows share processes and cannot be counted as independent trials.
