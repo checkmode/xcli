@@ -142,8 +142,12 @@ case "${1:-baseline}" in
         flow=3 flow_cap=100 exit_edge=1 exit_delay=20 step=1 wave=1 compensation=0 windows=45
         control=${1##*-}
         run_case 1 hysteria 0 0% 0 ;;
-    dial-hy2-wave-credit-pair|dial-hy2-wave-credit-narrow|dial-hy2-wave-credit|dial-hy2-wave-credit-weak|dial-hy2-wave-credit-steady|dial-hy2-wave-credit-fixed|\
-dial-hy2-wave-adaptive|dial-hy2-wave-flight|dial-hy2-wave-rapid|dial-hy2-wave-rapid-weak|dial-hy2-wave-rapid-steady|dial-hy2-wave-rapid-fixed)
+    dial-hy2-wave-carry|dial-hy2-wave-carry-pair|dial-hy2-wave-carry-direct| \
+    dial-hy2-wave-carry-weak|dial-hy2-wave-carry-narrow| \
+    dial-hy2-wave-credit-pair|dial-hy2-wave-credit-narrow|dial-hy2-wave-credit| \
+    dial-hy2-wave-credit-weak|dial-hy2-wave-credit-steady|dial-hy2-wave-credit-fixed| \
+    dial-hy2-wave-adaptive|dial-hy2-wave-flight|dial-hy2-wave-rapid| \
+    dial-hy2-wave-rapid-weak|dial-hy2-wave-rapid-steady|dial-hy2-wave-rapid-fixed)
         test -n "${BENCH_TRIAL_SERVER:-}"
         flow=3 flow_cap=100 exit_edge=1 exit_delay=20 loss=0% step=1 wave=1
         baseline=stock
@@ -154,6 +158,7 @@ dial-hy2-wave-adaptive|dial-hy2-wave-flight|dial-hy2-wave-rapid|dial-hy2-wave-ra
             *-steady) step=0 ;;
             *-narrow) restore=65 ;;
             *-pair) baseline=rapid ;;
+            *-direct) baseline=credit ;;
             *-fixed) compensation=0 ;;
         esac
         for control in "$baseline" "$candidate" "$candidate" "$baseline" "$baseline" "$candidate"; do

@@ -129,7 +129,8 @@ def trial(row, loss, mode, width, rate, exit_rtt=40, digest=None, arm=None):
 
 
 def compare(rows, loss, digest=None, exit_rtt=40, mode="short", *, controller=False, baseline="stock"):
-    check(baseline == "stock" or (baseline == "rapid" and controller == "credit"), "wrong baseline")
+    check(baseline == "stock" or (baseline == "rapid" and controller in ("credit", "carry"))
+          or (baseline == "credit" and controller == "carry"), "wrong baseline")
     check(not controller or mode == "cap", "pacing trial must be capped")
     check(mode in ("short", "long", "cc", "cap", "paced"), "unknown comparison")
     sustained = mode != "short"
@@ -146,7 +147,7 @@ def compare(rows, loss, digest=None, exit_rtt=40, mode="short", *, controller=Fa
         order = (60, 85, 85, 60, 60, 85)
     if controller:
         candidate = "adaptive" if controller is True else controller
-        check(candidate in ("adaptive", "flight", "rapid", "credit"), "unknown controller")
+        check(candidate in ("adaptive", "flight", "rapid", "credit", "carry"), "unknown controller")
         order = (baseline, candidate, candidate, baseline, baseline, candidate)
     for row, arm in zip(rows, order):
         width = 1 if chain or cc else arm

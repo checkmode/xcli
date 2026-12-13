@@ -198,3 +198,54 @@ func TestRecoveryAllowance(t *testing.T) {
 		}
 	}
 }
+
+func TestCarryThinInterval(t *testing.T) {
+	const ceiling = 7500000
+	const base = 40 * time.Millisecond
+	for _, mode := range []string{"carry", "credit"} {
+		t.Setenv("XCLI_PACING_FIXTURE", mode)
+		d := NewBrutalSender(ceiling, false).trial
+		now := time.Second
+		feed := func(n congestion.ByteCount) {
+			d.observe(now, base, base+5*time.Millisecond, ceiling, []congestion.AckedPacketInfo{{BytesAcked: n}})
+			now += 2 * base
+		}
+		feed(1000)
+		d.rate = ceiling / 2
+		feed(300000)
+		saved := d.allowance
+		if saved != 160*time.Millisecond {
+			t.Fatal("unexpected earnings", saved)
+		}
+		feed(120000)
+		if mode == "credit" {
+			if d.allowance != 0 {
+				t.Fatal("original credit changed")
+			}
+			continue
+		}
+		if !d.stalled || d.allowance != saved {
+			t.Fatal("first stall should hold", *d)
+		}
+		feed(120000)
+		if d.stalled || d.allowance != 0 {
+			t.Fatal("second stall must discard", *d)
+		}
+		feed(300000)
+		feed(120000)
+		feed(300000)
+		if d.stalled || d.allowance != 2*saved {
+			t.Fatal("busy interval after stall", *d)
+		}
+		feed(8000)
+		if d.allowance != 0 {
+			t.Fatal("application idle")
+		}
+		d.rate = ceiling * 5 / 4
+		d.until = now + time.Second
+		feed(100000)
+		if d.until != 0 || d.rate != ceiling {
+			t.Fatal("active boost must end")
+		}
+	}
+}

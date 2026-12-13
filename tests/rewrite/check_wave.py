@@ -7,7 +7,8 @@ from statistics import median
 from check_flow import compare, check, latency, trial, resources, summarize
 
 MODES = ("adaptive", "flight", "rapid", "rapid-weak", "rapid-steady", "rapid-fixed",
-         "credit", "credit-weak", "credit-steady", "credit-fixed", "credit-narrow", "credit-pair")
+         "credit", "credit-weak", "credit-steady", "credit-fixed", "credit-narrow", "credit-pair",
+         "carry", "carry-pair", "carry-direct", "carry-weak", "carry-narrow")
 SECOND = 10**9
 WINDOWS = {"initial": (0, 2), "drop1": (2, 4), "restore1": (4, 6),
            "drop2": (6, 8), "restore2": (8, 9)}
@@ -79,7 +80,7 @@ def audit(rows, mode, digest):
     check(all(r.get("compensation", True) is (not mode.endswith("-fixed")) for r in rows),
           "wrong compensation")
     candidate = mode.split("-")[0]
-    baseline = "rapid" if mode.endswith("-pair") else "stock"
+    baseline = {"pair": "rapid", "direct": "credit"}.get(mode.split("-")[-1], "stock")
     report = compare(rows, "0.25%" if mode.endswith("-weak") else "0%", mode="cap",
                      controller=candidate, baseline=baseline)
     report.update(profile=mode, digest=digest)

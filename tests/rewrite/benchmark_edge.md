@@ -1468,3 +1468,49 @@ first window are deltas. The checker validates ordering, clock gaps,
 CPU continuity and all 3,240 fresh requests per arm. Each soak lasts
 at least 30 minutes. It exercises periodic bursts with idle gaps.
 Use a standard non-trial mode to omit all overlay and shaping changes.
+
+## Bounded recovery allowance
+
+Use the isolated repeated-drop runner above. Rebuild the trial binary
+with build_pacing.py from the revision being tested. All modes keep
+the 60 Mbps setting and the original client's configuration.
+
+- Credit estimates the unused fraction of nominal pacing time over
+  loaded control intervals at reduced rates. It converts that time
+  into a temporary allowance at a 25% premium, capped at four seconds.
+  This is an estimate at the pacer, not a packet-level byte quota.
+  Two clean loaded samples and a return to the nominal rate are
+  required before boosting. An expired deadline, sparse traffic,
+  rising delay or insufficient delivery stops the boost. Idle state
+  expires after three observation intervals. Disabling compensation
+  bypasses this feature entirely.
+- Carry changes just the admission rule before a boost. It preserves
+  the saved allowance across one low-delivery interval without earning
+  more on that interval. A second consecutive thin interval discards
+  it. An interval under 16 KiB still clears it immediately.
+- The narrow control restores only 65 Mbps after each reduction and
+  keeps that rate through the reverse upload. Its initial rate is
+  100 Mbps. The ordinary control restores 100 Mbps.
+- The pair suffix selects Rapid for A. The direct suffix selects
+  Credit for A and Carry for B. Otherwise A is the original controller.
+  Fixed disables compensation on both sides. Steady omits the drops.
+  Weak requests independent 0.25% random access loss.
+
+Use fresh output paths and the build procedure above. The first group
+was recorded at ecf0238. The second group requires the later Carry
+overlay. Within each mode the executable must be identical for all
+six trials. Compare only matched arms. Rebuilding at a newer revision
+may change the digest.
+
+```sh
+set -e
+sha=$(shasum -a 256 "$OUT/pacing" | cut -d ' ' -f1)
+for mode in credit credit-weak credit-narrow credit-fixed credit-steady credit-pair \
+            carry carry-weak carry-narrow carry-pair carry-direct; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-wave-$mode" --trial-server "$OUT/pacing" > "$OUT/$mode.jsonl"
+    python3 check_wave.py "$mode" "$OUT/$mode.jsonl" "$sha" > "$OUT/$mode.json"
+done
+```
+
+At ecf0238 run only the credit modes. These variants live in the
+fixture overlay. Select the normal stock binary to omit them.

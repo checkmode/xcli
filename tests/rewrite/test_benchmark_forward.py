@@ -280,6 +280,8 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-joint-boundary", "dial-hy2-joint-feedback",
                 "dial-hy2-fixed", "dial-hy2-fixed-weak",
                 "dial-hy2-wave-soak-rapid", "dial-hy2-wave-soak-stock",
+                "dial-hy2-wave-carry", "dial-hy2-wave-carry-pair", "dial-hy2-wave-carry-direct",
+                "dial-hy2-wave-carry-weak", "dial-hy2-wave-carry-narrow",
                 "dial-hy2-wave-credit-pair", "dial-hy2-wave-credit-narrow", "dial-hy2-wave-credit", "dial-hy2-wave-credit-weak", "dial-hy2-wave-credit-steady", "dial-hy2-wave-credit-fixed",
                 "dial-hy2-wave-adaptive", "dial-hy2-wave-flight", "dial-hy2-wave-rapid",
                 "dial-hy2-wave-rapid-weak", "dial-hy2-wave-rapid-steady", "dial-hy2-wave-rapid-fixed",
@@ -322,7 +324,7 @@ class EdgeModes(unittest.TestCase):
                     self.assertTrue(all(r["WINDOWS"] == "1" for r in rows))
                     if mode.startswith("dial-hy2-wave-"):
                         b = mode.split("-")[3]
-                        a = "rapid" if mode.endswith("-pair") else "stock"
+                        a = {"pair": "rapid", "direct": "credit"}.get(mode.split("-")[-1], "stock")
                         self.assertEqual([r["CONTROL"] for r in rows], [a, b, b, a, a, b])
                         for r in rows:
                             self.assertEqual((r["WAVE"], r["FLOW"], r["STREAMS"]), ("1", "3", "1"))

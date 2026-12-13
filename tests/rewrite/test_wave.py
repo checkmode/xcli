@@ -52,6 +52,14 @@ class Wave(unittest.TestCase):
             with self.assertRaises(ValueError):
                 audit(rows, mode, "a"*64)
 
+    def test_carry_requires_matching_control(self):
+        rows = [sample(c) for c in "credit carry carry credit credit carry".split()]
+        report = audit(rows, "carry-direct", "a"*64)
+        self.assertEqual([a["control"] for a in report["arms"]], ["credit", "carry"])
+        for mode in ("carry-pair", "credit-pair", "carry"):
+            with self.assertRaises(ValueError):
+                audit(rows, mode, "a"*64)
+
     def test_missing_or_late(self):
         for key in ("fresh", "changes"):
             r = sample("rapid")

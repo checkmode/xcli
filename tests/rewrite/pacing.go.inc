@@ -3,7 +3,7 @@
 // from tiny application-limited ACK bursts or count idle time as delivery.
 type deliveryControl struct {
     flightOnly, rapid bool
-    clean, compensate bool
+    clean, compensate, carry, stalled bool
     allowance, until, idleAt time.Duration
     rate, delivered congestion.ByteCount
     start, last time.Duration
@@ -25,7 +25,7 @@ func (d *deliveryControl) expire(now time.Duration, ceiling congestion.ByteCount
 }
 
 func (d *deliveryControl) cancel(ceiling congestion.ByteCount) {
-    d.allowance, d.until = 0, 0
+    d.allowance, d.until, d.stalled = 0, 0, false
     d.rate = min(d.rate, ceiling)
     d.clean = false
 }
@@ -56,12 +56,17 @@ func (d *deliveryControl) observe(now, base, smooth time.Duration, ceiling conge
     delay := smooth-base
     if d.compensate {
         loaded := delivered >= d.rate*7/10
-        if !loaded || elapsed > 2*interval {
+        // A single thin ACK interval can be a stall in a busy transfer.
+        // Never earn time on that sample, or prolong an active premium.
+        if !loaded && d.carry && !d.stalled && d.until == 0 && elapsed <= 2*interval {
+            d.stalled = true
+        } else if !loaded || elapsed > 2*interval {
             d.cancel(ceiling)
         } else if d.rate < ceiling {
             saved := time.Duration(float64(elapsed) * (1-float64(d.rate)/float64(ceiling)))
             d.allowance = min(4*time.Second, d.allowance+4*saved)
         }
+        if loaded { d.stalled = false }
         if d.until != 0 {
             if loaded && delay < max(3*time.Millisecond, base/12) { return }
             d.cancel(ceiling)

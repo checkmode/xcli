@@ -16,9 +16,10 @@ def render(raw):
     text = raw.decode().replace("type BrutalSender struct {", """type BrutalSender struct {
         trial *deliveryControl""").replace("bs.pacer = ", """
     mode := os.Getenv("XCLI_PACING_FIXTURE")
-    if mode == "adaptive" || mode == "flight" || mode == "rapid" || mode == "credit" {
-        bs.trial = &deliveryControl{rate: bs.bps, flightOnly: mode == "flight", rapid: mode == "rapid" || mode == "credit",
-            compensate: mode == "credit" && !disableLossCompensation}
+    credit := mode == "credit" || mode == "carry"
+    if mode == "adaptive" || mode == "flight" || mode == "rapid" || credit {
+        bs.trial = &deliveryControl{rate: bs.bps, flightOnly: mode == "flight", rapid: mode == "rapid" || credit,
+            compensate: credit && !disableLossCompensation, carry: mode == "carry"}
     }
     bs.pacer = """).replace("return congestion.ByteCount(float64(bs.bps)", """
         if bs.trial != nil && !bs.trial.flightOnly { return bs.trial.rate }
