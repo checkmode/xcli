@@ -65,3 +65,26 @@ class SharedTests(TestCase):
                            ("probes", [r["probes"][0][:-1]]), ("cpu", [1, 2, 3])]:
             with self.assertRaises(ValueError):
                 single_metrics(dict(r, **{key: value}))
+
+    def test_wire_conservation(self):
+        from check_hy2_wire import validate
+        row = dict(wire=[[-1, 50, 0, 0, 0, 1, 0, 0, 0],
+                         [0, 13000300, 100, 200, 13000000, 10002, 1, 1, 10000]],
+                   down=[10003, 0], drops=[0, 1], injected=[0, 1], pending=[50])
+        validate(row)
+        for key, value in [("pending", []), ("pending", [49]), ("down", [10002, 0]),
+                           ("injected", [0, 0]), ("wire", row["wire"][::-1])]:
+            with self.assertRaises(ValueError):
+                validate(dict(row, **{key:value}))
+
+    def test_wire_bins(self):
+        from check_hy2_wire import phase
+        link = object.__new__(Link)
+        link.wire = {}
+        link.origin = 2
+        link.account(6, 0, b"abc")
+        link.account(6.499, 3, b"abc")
+        link.account(6.5, 0, b"ab")
+        row = dict(wire=[[k,*v] for k,v in link.wire.items()],
+                   marks=[[3.99, 4, 4.1, 4.5], []])
+        self.assertEqual(phase(row, 80, 90), [3/2**20, 0, 0, 3/2**20, 2/16, 1/16-3/2**20])

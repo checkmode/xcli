@@ -69,7 +69,7 @@ class Exit(socketserver.BaseRequestHandler):
 class Link:
     """One FIFO per direction, 20 ms each way by default, tail drop above 105 ms of queued service."""
 
-    def __init__(self, stack, ports, scheduler=None, restore=4, *, rtt=40, loss=0, seed=0):
+    def __init__(self, stack, ports, scheduler=None, restore=4, *, rtt=40, loss=0, seed=0, wire=False):
         self.delays = tuple(t / 2000 for t in rtt) if isinstance(rtt, tuple) else None
         if self.delays is not None and (len(self.delays) != 2 or min(self.delays) <= 0 or scheduler):
             raise ValueError("expected two positive FIFO path delays")
@@ -80,6 +80,9 @@ class Link:
         self.admitted = [0, 0]
         self.restore = restore
         self.bins = {}
+        self.wire = {} if wire else None
+        if wire and scheduler is not None:
+            raise ValueError("wire accounting requires FIFO")
         self.capacity = restore if callable(restore) else None
         self.scheduler = scheduler
         self.routes = {}
@@ -110,6 +113,14 @@ class Link:
         self.stop.set()
         self.task.result(timeout=3)
 
+    def account(self, t, field, data):
+        # Downlink UDP payload, including QUIC overhead and retries.
+        k = -1 if self.origin is None or t < self.origin else int((t-self.origin)*20)
+        if k not in self.wire:
+            self.wire[k] = [0]*8
+        self.wire[k][field] += len(data)
+        self.wire[k][field+4] += 1
+
     def run(self):
         while not self.stop.is_set():
             t = now()
@@ -121,6 +132,8 @@ class Link:
                     at, sock, peer, data = q.popleft()
                     self.lag.append(t - at)
                     sock.sendto(data, peer)
+                    if self.wire is not None and sock in self.front:
+                        self.account(now(), 3, data)
                 if q:
                     wait = min(wait, q[0][0] - t)
             for s in select.select(list(self.routes), [], [], max(0, wait))[0]:
@@ -137,6 +150,8 @@ class Link:
                         raise RuntimeError("unexpected server")
                     dest = self.front[i], self.peer[i]
                     self.down[i] += 1
+                    if self.wire is not None:
+                        self.account(t, 0, data)
                 elapsed = t - self.origin if self.origin else 0
                 mbps = 40
                 if direction:
@@ -166,12 +181,16 @@ class Link:
                 if end - t > 0.105:
                     self.drops[direction] += 1
                     self.lost[i] += direction
+                    if direction and self.wire is not None:
+                        self.account(t, 1, data)
                     continue
                 self.tails[direction] = end
                 if self.loss and self.origin is not None:
                     self.admitted[direction] += 1
                     if self.random[direction].random() < self.loss:
                         self.injected[direction] += 1
+                        if direction and self.wire is not None:
+                            self.account(t, 2, data)
                         continue
                 # Both flows pay service against the same tail. Propagation
                 # after serialization cannot hold a shorter path behind a longer one.
@@ -255,7 +274,7 @@ def combine_listener(srv, ports, mode):
 
 
 def trial(stock, candidate, mode, wait, *, single=False, active_only=False, bulk=None, scheduler=None, restore=4, trace=None,
-          payload=PAYLOAD, probe_count=40, rtt=40, loss=0, seed=0):
+          payload=PAYLOAD, probe_count=40, rtt=40, loss=0, seed=0, wire=False):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         target = stack.enter_context(socketserver.ThreadingTCPServer((HOST, 0), Exit))
@@ -273,7 +292,7 @@ def trial(stock, candidate, mode, wait, *, single=False, active_only=False, bulk
             udp = combine_listener(srv, udp, mode)
         if active_only:
             clients, tcp = clients[:1], tcp[:1]
-        link = Link(stack, udp, scheduler, restore, rtt=rtt, loss=loss, seed=seed)
+        link = Link(stack, udp, scheduler, restore, rtt=rtt, loss=loss, seed=seed, wire=wire)
         selected = [mode == "both" or mode == str(i) for i in range(2)]
         env = {
             "off": "",
@@ -332,6 +351,9 @@ def trial(stock, candidate, mode, wait, *, single=False, active_only=False, bulk
             [n for n in range(probe_count) if bytes([i, n]) + bytes(14) not in target.replied] for i in range(len(tcp))
         ]
         return dict(
+            **({"wire": [[k, *v] for k, v in sorted(link.wire.items())],
+                "pending": [len(data) for q in link.queues for _, sock, _, data in q
+                            if sock in link.front]} if wire else {}),
             **({"admitted": link.admitted, "injected": link.injected} if loss else {}),
             **({"bins": [[k, *v] for k, v in link.bins.items()]} if link.capacity else {}),
             **({"listeners": len(srv["inbounds"])} if single else {}),

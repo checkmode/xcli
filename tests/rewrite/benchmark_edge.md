@@ -4654,3 +4654,31 @@ failed probes separately. Responses may arrive after completion.
 The earlier single-user scheduled-window statistic and five-second
 totals are also retained. A change in the mix of active and idle
 requests can otherwise affect comparisons between different senders.
+
+### HY2 downlink accounting during capacity restoration
+
+Repeat the preceding single-user setup with the same three executables.
+In three fresh boots per series, first run the unmetered command and
+then the metered command, keeping rep order 0, 1, 2 in each series.
+
+```sh
+python3 -B /tests/rewrite/hy2_shared.py --baseline --single /binlab "$rep"
+python3 -B /tests/rewrite/hy2_shared.py --baseline --single --wire /binlab "$rep"
+```
+
+Check both sets from tests/rewrite with their respective serial logs.
+
+```sh
+python3.13 -B check_hy2_shared.py --baseline --single control[012].log
+python3.13 -B check_hy2_wire.py meter[012].log
+```
+
+Each downlink row contains a 50 ms slot (−1 for warmup), UDP payload
+bytes at ingress, FIFO overflow, injected loss and successful sendto,
+then packet counts in the same order. Pending sizes account for queued
+packets at shutdown. No datagram contents are stored. Bins use elapsed
+monotonic time. The 3.5–4 s slice overlaps the 1–4 s slice. Prior
+delivery estimates subtract all forwarded UDP bytes and a partial
+64 KiB block from newly completed application bytes, flooring at zero.
+These estimates cannot distinguish buffered TCP data, delayed application
+reads or out-of-order QUIC reassembly. Timestamps can straddle a boundary.

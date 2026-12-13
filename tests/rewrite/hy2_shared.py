@@ -43,6 +43,7 @@ if __name__ == "__main__":
     kinds.add_argument("--single", action="store_true")
     parser.add_argument("--baseline", action="store_true",
                         help="compare stock, bounded and ceiling, optionally with --single")
+    parser.add_argument("--wire", action="store_true", help="50 ms downlink UDP accounting")
     args = parser.parse_args()
     if args.baseline and (args.cadence or args.ceilings):
         parser.error("--baseline only supports --single")
@@ -59,7 +60,7 @@ if __name__ == "__main__":
         row = trial(paths["stock"], paths[arm], "off" if arm == "stock" else "both",
                     False, single=True, rtt=rtt, loss=loss, seed=seed,
                     bulk=0 if args.single else None, restore=restore,
-                    active_only=args.single)
+                    active_only=args.single, wire=args.wire)
         if args.single or args.cadence or args.baseline:
             row.update(restore=restore, clients=1 if args.single else 2)
         print(json.dumps(dict(rep=args.rep, arm=arm, profile=name, rtt=rtt, loss=loss,
