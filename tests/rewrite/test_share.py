@@ -211,6 +211,17 @@ class Shared(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare(matrix, "cross-trace", "a"*64)
 
+    def test_upload_gap_boundaries(self):
+        from check_share import upload_overlap
+        row = self.light_rows(["bounded"])[0]
+        bulk, peer = row["peers"]
+        chunks = [i*10_000_000 for i in range(1, 65)]
+        chunks[25:] = [v+190_000_000 for v in chunks[25:]]
+        bulk["events"][1]["streams"][0][2:66] = chunks
+        peer["upload_fresh"] = [[a, a+11_000_000] for a in
+                                (249_999_999, 250_000_000, 449_999_999, 450_000_000, chunks[-1])]
+        self.assertEqual(upload_overlap(row)["fresh"], dict(inside=[11, 11], outside=[11]))
+
     def test_shifted_capacity(self):
         from check_share import TIMING_PAIRS, SCHEDULES
         for mode, (a, b) in TIMING_PAIRS.items():

@@ -306,12 +306,30 @@ def flight_evidence(row):
                 peak_flight_bytes=max(p[2] for p in after), drops=backlog[-1][4]-backlog[0][4])
 
 
+def upload_overlap(row):
+    """Classify by send time only, before looking at echo latency."""
+    bulk, peer = row["peers"]
+    chunks = bulk["events"][1]["streams"][0][2:66]
+    gaps = [(a, b) for a, b in zip(chunks, chunks[1:]) if b-a > 100_000_000]
+    result = {}
+    for key, sent in (("bulk", bulk["events"][1]["beats"]),
+                      ("peer", peer["events"][1]["beats"]), ("fresh", peer["upload_fresh"])):
+        groups = dict(inside=[], outside=[])
+        for a, b in sent:
+            if 250_000_000 <= a < chunks[-1]:
+                bucket = "inside" if any(left <= a < right for left, right in gaps) else "outside"
+                groups[bucket].append(round((b-a)/1e6, 3))
+        result[key] = groups
+    return result
+
+
 def cross_effects(rows, runs):
     # Only contrast runs from the same four-arm block. Positive latency
     # differences mean more delay. Rate differences are in Mbps.
     for row, run in zip(rows, runs):
         stream = row["peers"][0]["events"][1]["streams"][0]
         chunks = stream[2:-1]
+        run["overlap"] = upload_overlap(row)
         run["upload"] = dict(first16_ms=round(chunks[63]/1e6, 3),
                              rest_ms=round((chunks[-1]-chunks[63])/1e6, 3),
                              early_gap_ms=round(max(b-a for a, b in zip(chunks, chunks[1:64]))/1e6, 3))

@@ -2379,3 +2379,11 @@ runs with uninstrumented runs. Each run also reports time from
 upload phase start to the 64th chunk, elapsed time to deliver the
 remaining 192 chunks and the largest interval between successive
 completions within the first 64 chunks.
+
+The overlap field splits persistent echoes of each user and fresh
+interactive opens according to their send time. Include starts
+from 250 ms after upload phase start up to the completion of
+chunk 64, excluding that endpoint. Inside means between consecutive
+chunk completions separated by more than 100 ms, including the
+left endpoint only. This classification is observational and
+does not identify the client's congestion controller state.
