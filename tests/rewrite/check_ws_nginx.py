@@ -5,10 +5,12 @@ from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
+import secrets
 import shutil
 import ssl
 import subprocess
 import tempfile
+import time
 import uuid
 
 from check_ws_canary import HOST, PATH, connect, pipe, render
@@ -92,14 +94,98 @@ http {{
 """
 
 
-async def trial(lab, root, name, enabled):
+async def ready_connection(reader, writer, row):
+    # Exercise local DIRECT forwarding, without replaying any business data.
+    nonce = secrets.token_bytes(16)
+
+    async def reply(source, sink):
+        try:
+            if await source.readexactly(len(nonce)) == nonce:
+                sink.write(nonce)
+                await sink.drain()
+        except (OSError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            sink.close()
+
+    async with await asyncio.start_server(reply, "127.0.0.2", 0) as target:
+        port = target.sockets[0].getsockname()[1]
+        request = bytes.fromhex("050100017f000002") + port.to_bytes(2, "big")
+        for attempt in range(1, 65):
+            row["probes"] = attempt
+            try:
+                async with asyncio.timeout(.1):
+                    writer.write(bytes.fromhex("050100"))
+                    if await reader.readexactly(2) != bytes.fromhex("0500"):
+                        raise ValueError("invalid probe greeting")
+                    writer.write(request)
+                    if (await reader.readexactly(10))[:4] != bytes.fromhex("05000001"):
+                        raise ValueError("invalid probe response")
+                    writer.write(nonce)
+                    if await reader.readexactly(len(nonce)) != nonce:
+                        raise ValueError("probe mismatch")
+                    break
+            except (OSError, asyncio.IncompleteReadError):
+                await asyncio.sleep(.001)
+            finally:
+                writer.close()
+            reader, writer = await asyncio.open_connection(HOST, 7890)
+        else:
+            writer.close()
+            raise TimeoutError("local forwarding unavailable")
+    return await asyncio.open_connection(HOST, 7890)
+
+
+async def first_request(client, request, response, delay, row):
+    row["stage"] = "listener"
+    start = time.monotonic()
+    while client.poll() is None:
+        try:
+            reader, writer = await asyncio.open_connection(HOST, 7890)
+            break
+        except ConnectionRefusedError:
+            await asyncio.sleep(.001)
+    else:
+        raise RuntimeError("client exited before bind")
+    bound = time.monotonic()
+    row["bind_ms"] = round(1000 * (bound - start), 3)
+    try:
+        if delay == "echo":
+            row["stage"] = "probe"
+            reader, writer = await ready_connection(reader, writer, row)
+        elif delay:
+            await asyncio.sleep(delay / 1000)
+        begin = time.monotonic()
+        row["wait_ms"] = round(1000 * (begin - bound), 3)
+        row["stage"] = "greeting"
+        writer.write(bytes.fromhex("050100"))
+        if await reader.readexactly(2) != bytes.fromhex("0500"):
+            raise ValueError("greeting")
+        row["stage"] = "connect"
+        writer.write(request)
+        if (await reader.readexactly(10))[:4] != response[:4]:
+            raise ValueError("connect")
+        for stage, data in (("small", bytes(range(16))), ("large", bytes(range(256)) * 256)):
+            row["stage"] = stage
+            writer.write(data)
+            if await reader.readexactly(len(data)) != data:
+                raise ValueError("payload")
+            if stage == "small":
+                row["small_ms"] = round(1000 * (time.monotonic() - begin), 3)
+        row["stage"] = "done"
+    finally:
+        writer.close()
+
+
+async def trial(lab, root, name, enabled, cold=None):
     home = root / name
     home.mkdir()
     for db in ("Country.mmdb", "geoip.dat", "geosite.dat"):
         shutil.copyfile(lab / db, home / db)
     config = home / "config.yaml"
     shutil.copyfile(lab / "profiles" / (name + ".yaml"), config)
-    subprocess.run([lab / "mihomo", "-d", home, "-t"], check=True, stdout=subprocess.DEVNULL, timeout=12)
+    if cold is None:
+        subprocess.run([lab / "mihomo", "-d", home, "-t"], check=True, stdout=subprocess.DEVNULL, timeout=12)
     fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert((root / "cert").read_text())).hexdigest()
     text, account = local_copy(config.read_text(), fingerprint)
     config.write_text(text)
@@ -134,35 +220,50 @@ async def trial(lab, root, name, enabled):
             _, ready = await connect(server, UPSTREAM)
             ready.close()
             with process(lab / "mihomo", "-d", home) as client:
-                # Listener binding can precede rule initialization.
-                _, ready = await connect(client, 7890)
-                ready.close()
-                await asyncio.sleep(.3)
-                for n in range(COUNT):
-                    reader, writer = await connect(client, 7890)
-                    writer.write(bytes.fromhex("050100"))
-                    if await reader.readexactly(2) != bytes.fromhex("0500"):
-                        raise ValueError("SOCKS greeting failed")
-                    writer.write(request)
-                    if (await reader.readexactly(10))[:4] != response[:4]:
-                        raise ValueError("SOCKS connect failed")
-                    for data in (bytes([n]) * 16, bytes(range(256)) * 256):
-                        writer.write(data)
-                        if await reader.readexactly(len(data)) != data:
-                            raise ValueError("echo mismatch")
-                    writer.close()
-                    await writer.wait_closed()
+                if cold is not None:
+                    try:
+                        await asyncio.wait_for(first_request(client, request, response, cold["delay"], cold), 6)
+                    except (OSError, asyncio.IncompleteReadError, ValueError) as exc:
+                        cold["error"] = type(exc).__name__
+                else:
+                    await steady(client, request, response)
+    expected = COUNT if cold is None else 1
     for _ in range(100):
         rows = flags.read_text().splitlines()
-        if len(rows) >= COUNT:
+        if len(rows) >= expected:
             break
-        await asyncio.sleep(.02)
-    if rows != [f"101 {int(enabled)} {int(enabled)}"] * COUNT or len(completed) != COUNT:
+        await asyncio.sleep(.005 if cold is not None else .02)
+    valid = rows == [f"101 {int(enabled)} {int(enabled)}"] * expected and len(completed) == expected
+    if cold is not None:
+        cold.update(exit_count=len(completed), upgrades=len(rows), valid=valid)
+        print(json.dumps(cold), flush=True)
+        return
+    if not valid:
         raise ValueError(("unexpected upgrade or exit count", rows, len(completed)))
     print(name, "upgrades", len(rows), "early_data", enabled, "echo_bytes", COUNT * 65552)
 
 
-async def replay(lab, root):
+async def steady(client, request, response):
+    reader, writer = await connect(client, 7890)
+    reader, writer = await ready_connection(reader, writer, {})
+    for n in range(COUNT):
+        if n:
+            reader, writer = await connect(client, 7890)
+        writer.write(bytes.fromhex("050100"))
+        if await reader.readexactly(2) != bytes.fromhex("0500"):
+            raise ValueError("SOCKS greeting failed")
+        writer.write(request)
+        if (await reader.readexactly(10))[:4] != response[:4]:
+            raise ValueError("SOCKS connect failed")
+        for data in (bytes([n]) * 16, bytes(range(256)) * 256):
+            writer.write(data)
+            if await reader.readexactly(len(data)) != data:
+                raise ValueError("echo mismatch")
+        writer.close()
+        await writer.wait_closed()
+
+
+async def replay(lab, root, rounds, probe):
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                     "-subj", "/CN=panel.example.com", "-addext", "subjectAltName=DNS:panel.example.com",
                     "-keyout", root / "key", "-out", root / "cert"], check=True, stderr=subprocess.DEVNULL)
@@ -171,6 +272,16 @@ async def replay(lab, root):
     with process("nginx", "-p", root, "-c", conf) as edge:
         _, ready = await connect(edge, PUBLIC)
         ready.close()
+        if rounds:
+            delays = (0, 30, "echo") if probe else (0, 30)
+            arms = [(name, enabled, delay) for delay in delays for name, _, _, enabled in CASES[:2]]
+            for rep in range(rounds):
+                order = arms if rep % 2 == 0 else arms[::-1]
+                for name, enabled, delay in order:
+                    row = dict(rep=rep, enabled=enabled, delay=delay)
+                    await asyncio.wait_for(trial(lab, root, name, enabled, row), 30)
+                    shutil.rmtree(root / name)
+            return
         for name, _, _, enabled in CASES:
             await asyncio.wait_for(trial(lab, root, name, enabled), 30)
 
@@ -179,9 +290,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lab", type=Path)
     parser.add_argument("--prepare", type=Path)
+    parser.add_argument("--cold-rounds", type=int, default=0)
+    parser.add_argument("--probe", action="store_true")
     args = parser.parse_args()
+    if args.cold_rounds < 0 or (args.probe and not args.cold_rounds) or (args.prepare and args.cold_rounds):
+        parser.error("use --probe only with positive --cold-rounds during replay")
     if args.prepare:
         prepare(args.prepare, args.lab / "profiles")
     else:
         with tempfile.TemporaryDirectory() as tmp:
-            asyncio.run(replay(args.lab.resolve(), Path(tmp)))
+            asyncio.run(replay(args.lab.resolve(), Path(tmp), args.cold_rounds, args.probe))
