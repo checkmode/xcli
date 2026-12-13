@@ -14,6 +14,7 @@ import build
 
 
 TESTS = {
+    "limited": ("TestDrain", "TestReserve", "TestSustained", "TestLimited"),
     "sustained": ("TestDrain", "TestReserve", "TestSustained"),
     "flight-trace": ("TestDrain", "TestReserve"),
     "short-ack": ("TestDrain", "TestReserve", "TestShortAck"),
@@ -68,8 +69,8 @@ func TestSharedWindow(t *testing.T) {
     cases = cases.replace("W145", "145000" if floor else "50000").replace(
         "W400", "160000" if floor else "50000"
     )
-    cases = cases.replace("WBASE", "450000" if variant in ("reserve", "short-ack", "flight-trace", "sustained") else "500000")
-    cases = cases.replace("WHIGH", "400000" if variant in ("drain", "reserve", "short-ack", "flight-trace", "sustained") else "500000")
+    cases = cases.replace("WBASE", "450000" if variant in ("reserve", "short-ack", "flight-trace", "sustained", "limited") else "500000")
+    cases = cases.replace("WHIGH", "400000" if variant in ("drain", "reserve", "short-ack", "flight-trace", "sustained", "limited") else "500000")
     test.write_text(test.read_text() + cases)
     env = dict(os.environ, GOENV="off", GOFLAGS="", GOTOOLCHAIN="local", GOWORK="off")
     result = subprocess.run(
@@ -147,14 +148,18 @@ def pair(source, out, arch, variant=None):
             import hy2_recall
 
             hy2_recall.patch(tmp, variant == "confirm")
-        if variant in ("drain", "reserve", "short-ack", "flight-trace", "sustained"):
+        if variant in ("drain", "reserve", "short-ack", "flight-trace", "sustained", "limited"):
             import hy2_drain
 
-            hy2_drain.patch(tmp, proactive=variant in ("reserve", "short-ack", "flight-trace", "sustained"))
-        if variant == "sustained":
+            hy2_drain.patch(tmp, proactive=variant in ("reserve", "short-ack", "flight-trace", "sustained", "limited"))
+        if variant in ("sustained", "limited"):
             import hy2_sustained
 
             hy2_sustained.patch(tmp)
+        if variant == "limited":
+            import hy2_limited
+
+            hy2_limited.patch(tmp)
         if variant == "flight-trace":
             import hy2_flight_trace
 

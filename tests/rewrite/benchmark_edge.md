@@ -3824,3 +3824,29 @@ An optional timing replacement file must contain every affected
 Keep originals. The last column counts sustained growth decisions across
 both senders. The original three-way comparison still runs without
 `--ramp`. Do not combine the independent series as matched trials.
+
+### Time-limited recovery after queue pressure
+
+Use the pinned source, Reserve and sustained builds from the previous
+two sections. The stock binary is always the client. Check that its
+SHA-256 agrees across builds. Run within isolated Linux arm64 containers.
+
+```sh
+set -eu
+python3 -B tests/rewrite/build_hy2_fair.py "$src" limited --arch arm64 --limited
+cmp reserve/stock limited/stock
+python3 -B tests/rewrite/hy2_recovery_pair.py reserve/stock reserve/candidate limited/candidate > limited.jsonl
+python3 -B tests/rewrite/check_hy2_recovery_pair.py limited.jsonl
+for i in 0 1 2
+do
+  python3 -B tests/rewrite/hy2_threeway.py --limited limited/candidate reserve/stock reserve/candidate sustained/candidate "$i" step far loss near > "three$i.jsonl"
+done
+cat three0.jsonl three1.jsonl three2.jsonl > limited3.jsonl
+python3 -B tests/rewrite/check_hy2_threeway.py --limited limited3.jsonl
+```
+
+The limited comparison rotates Reserve, sustained and limited as servers.
+For the two-user experiment the three server hashes and the separate
+stock client hash must be distinct. Timing replacement rules are the
+same as the preceding three-way trial. All growth counters include both
+connections. The one-user comparison counts steps in the same way.

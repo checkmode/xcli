@@ -25,6 +25,7 @@ def data():
 
 class Recovery(unittest.TestCase):
     def test_headroom_counts(self):
+        self.assertEqual(counts("XCLI trial limited step"), (1, 0))
         self.assertEqual(counts("XCLI trial sustained step"), (1, 0))
         self.assertEqual(counts("XCLI trial short ACK step\n" * 2), (2, 0))
         self.assertEqual(counts("XCLI trial recall step"), (1, 0))

@@ -6,13 +6,14 @@ import argparse
 from pathlib import Path
 
 from check_hy2_fair import measure, pct, require
-from hy2_threeway import ARMS, PROFILES, RAMP, order
+from hy2_threeway import ARMS, LIMITED, PROFILES, RAMP, order
 
 
 def validate(rows, arms=ARMS, *, strict_timing=True):
     require(len(rows) == 3 * len(PROFILES) * len(arms))
     hashes = rows[0]["hashes"]
-    require(set(hashes) == set(arms) and len(set(hashes.values())) == 3)
+    keys = set(arms) | {"stock"}
+    require(set(hashes) == keys and len(set(hashes.values())) == len(keys))
     require(all(re.fullmatch("[0-9a-f]{64}", h) for h in hashes.values()))
     seen = set()
     groups = {(p, a): [] for p in PROFILES for a in arms}
@@ -33,10 +34,14 @@ def validate(rows, arms=ARMS, *, strict_timing=True):
         else:
             require("injected" not in row and "admitted" not in row)
         m = measure(row, strict_timing=strict_timing)
-        if arms == RAMP:
+        if arms in (RAMP, LIMITED):
             n = row.get("sustained_steps")
             require(type(n) is int and n >= 0 and (n == 0 or arm == "sustained"))
             m["steps"] = n
+            if arms == LIMITED:
+                limited = row.get("limited_steps")
+                require(type(limited) is int and limited >= 0 and (limited == 0 or arm == "limited"))
+                m["steps"] += limited
         key = tuple(sorted(map(tuple, row["marks"])))
         require(key not in seen)
         seen.add(key)
@@ -88,11 +93,13 @@ def report(groups):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ramp", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--limited", action="store_true")
+    mode.add_argument("--ramp", action="store_true")
     parser.add_argument("data", nargs="+", type=Path)
     args = parser.parse_args()
     rows, *retries = [list(map(json.loads, f.read_text().splitlines())) for f in args.data]
-    arms = RAMP if args.ramp else ARMS
+    arms = LIMITED if args.limited else RAMP if args.ramp else ARMS
     if retries:
         print("original", sorted(bad_groups(rows)))
         report(validate(rows, arms, strict_timing=False))

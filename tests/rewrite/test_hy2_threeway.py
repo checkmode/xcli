@@ -2,7 +2,7 @@ import random
 import unittest
 
 from check_hy2_threeway import matched, validate
-from hy2_threeway import ARMS, PROFILES, RAMP, order
+from hy2_threeway import ARMS, LIMITED, PROFILES, RAMP, order
 from test_hy2_fair import fixture
 
 
@@ -21,13 +21,27 @@ def sample(arms=ARMS):
                     for d, n in enumerate(row["admitted"]):
                         rng = random.Random(row["seed"] * 2 + d)
                         row["injected"].append(sum(rng.random() < loss for _ in range(n)))
-                if arms == RAMP:
+                if arms in (RAMP, LIMITED):
                     row["sustained_steps"] = int(arm == "sustained")
+                if arms == LIMITED:
+                    row["hashes"]["stock"] = "3" * 64
+                    row["limited_steps"] = int(arm == "limited")
                 rows.append(row)
     return rows
 
 
 class Check(unittest.TestCase):
+    def test_limited(self):
+        rows = sample(LIMITED)
+        self.assertEqual(validate(rows, LIMITED)["step", "limited"][0]["steps"], 1)
+        for key, value in (("limited_steps", 1), ("sustained_steps", 1), ("mode", "off")):
+            with self.assertRaises(ValueError):
+                validate([dict(rows[0], **{key: value}), *rows[1:]], LIMITED)
+        for r in rows:
+            del r["hashes"]["stock"]
+        with self.assertRaises(ValueError):
+            validate(rows, LIMITED)
+
     def test_ramp(self):
         rows = sample(RAMP)
         self.assertEqual(validate(rows, RAMP)["step", "sustained"][0]["steps"], 1)
