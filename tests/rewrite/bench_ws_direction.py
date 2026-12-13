@@ -31,14 +31,17 @@ class Direction(Soak):
         super().__init__(5 * len(self.modes))
         self.count = 1 + sum(10 + len(mode.replace("idle", "")) for mode in self.modes)
 
+    period = 5
+    sample_queue = staticmethod(queue_sample)
+
     async def schedule(self, start, reader, writer):
         async def window(n, mode):
-            due = start + 5 * n
+            due = start + self.period * n
             await until(due)
             kinds = mode.replace("idle", "")
             jobs = [self.exchange(due, n, k.encode()) for k in kinds]
             jobs.extend(self.exchange(due + i / 2, n * 10 + i, b"E") for i in range(10))
-            queue, *out = await asyncio.gather(queue_sample(due), *jobs)
+            queue, *out = await asyncio.gather(self.sample_queue(due), *jobs)
             emit(n=n, mode=mode, bulk=out[:len(kinds)], short=out[len(kinds):], queue=queue)
 
         async with asyncio.TaskGroup() as tasks:

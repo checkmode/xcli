@@ -4073,3 +4073,49 @@ rotates the order of unmodified, send-only and receive-only listeners.
 Save as splitdir0.log through splitdir2.log. Compare these arms against
 the unmodified listener from the same guest series. Use
 `python3.13 -B tests/rewrite/check_ws_direction.py --split splitdir[012].log`.
+
+### Independent directions and queue policy
+
+Use the same disposable QEMU ARM64 guests and synthetic TLS profiles as
+the direction comparison. No NIC or disk is needed. Use separate guest
+series for topology and queue policy. Each guest has one loopback device,
+4 virtual CPUs and 2 GiB. In the initramfs include the previous direction
+runner and its imports plus bench_ws_duplex.py and both guest shell scripts
+at the root. Use Debian 6.1.0-58-arm64, iproute2 from bookworm, Python 3.13
+and /sbin/tc. The queue policy series needs sch_tbf.ko at the root from
+the same kernel package and built-in FQ-CoDel. Boot one guest per index
+0 through 3 in each series. Source the chosen script as PID 1 after
+mounting proc, sys and devtmpfs, bringing up lo and loading sch_netem,
+sch_prio and cls_u32. Set rep to the guest index, leave smoke unset
+and arrange to power off on shell exit. The scripts require PID 1 and
+only lo. They create a new queue tree per arm. Never run them on the host.
+
+* For topology, source /bench_ws_topology_guest.sh in four disposable
+  guests. Keep the original 65536 loopback MTU. Alternate a single
+  shared netem queue with two independent netem queues. Both cases
+  use netem rate 100 Mbps per queue, 20 ms and random loss 0.25%.
+  Save serial output as topology0.log through topology3.log.
+* For queue policy, source /bench_ws_duplex_guest.sh in a fresh group.
+  Each direction has its own netem delay and random loss, followed by
+  a 100 Mbps token bucket with 96 KiB burst and a leaf queue. MTU 1500
+  does not disable guest offloads. FIFO uses pfifo on both directions.
+  Down changes only the queue matching TCP source port 18443 to FQ-CoDel.
+  Both uses FQ-CoDel on both paths. Fair uses a 10 s CoDel interval
+  instead of 100 ms to test flow isolation with less active dropping.
+  Check observed leaf drops. Save as duplex0.log through duplex3.log.
+
+All modes keep Early Data enabled. Each arm checks 177 upgrades with
+matching headers and synthetic SOCKS connections. The queue series uses
+eight seconds per window, retaining ten requests in the first five seconds.
+The topology series uses the original five-second windows. Heartbeats
+continue every second. The report includes observed transfers crossing a
+window boundary. Backlog is a single snapshot near 450 ms and counts
+the leaf only for queue policy, the entire netem queue for topology.
+Do not sum parents and children. Each series changes only its own
+comparison factor. Do not infer policy effects from cross-series ratios.
+
+```sh
+python3.13 -B tests/rewrite/test_ws_duplex.py
+python3.13 -B tests/rewrite/check_ws_duplex.py duplex[0123].log
+python3.13 -B tests/rewrite/check_ws_duplex.py --topology topology[0123].log
+```
