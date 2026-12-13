@@ -1,0 +1,285 @@
+"""Two independent HY2 clients, one simulated FIFO. All sockets use loopback."""
+
+import argparse
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import select
+import socket
+import socketserver
+import statistics
+import sys
+import tempfile
+import threading
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "rewrite/core"))
+from check_hy2_scope import HOST, launch, profiles
+
+now = time.monotonic
+COUNT = 192
+PAYLOAD = [i.to_bytes(4, "big") + bytes(65532) for i in range(COUNT)]
+
+
+class Exit(socketserver.BaseRequestHandler):
+    def handle(self):
+        self.request.settimeout(30)
+        with self.request.makefile("rb") as r:
+            ver, count = r.read(2)
+            if ver != 5 or 0 not in r.read(count):
+                return
+            self.request.sendall(b"\x05\x00")
+            if r.read(10) != bytes([5, 1, 0, 1, 192, 0, 2, 1, 1, 187]):
+                return
+            self.request.sendall(bytes([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]))
+            op = r.read(1)
+            if op == b"D":
+                for block in PAYLOAD:
+                    self.request.sendall(block)
+            elif op == b"E":
+                token = r.read(16)
+                if len(token) != 16:
+                    return
+                self.request.sendall(token)
+                with self.server.lock:
+                    self.server.replied.add(token)
+                if self.server.wait:
+                    r.read(1)
+
+
+class Link:
+    """One FIFO per direction, 20 ms each way, tail drop above 105 ms of queued service."""
+
+    def __init__(self, stack, ports):
+        self.routes = {}
+        self.origin = None
+        self.drops = [0, 0]
+        self.down = [0, 0]
+        self.lost = [0, 0]
+        self.lag = []
+        self.stop = threading.Event()
+        self.queues = [deque(), deque()]
+        self.tails = [0.0, 0.0]
+        self.peer = [None, None]
+        self.front = []
+        self.back = []
+        for i in range(2):
+            for direction, side in enumerate((self.front, self.back)):
+                s = stack.enter_context(socket.socket(type=socket.SOCK_DGRAM))
+                s.bind((HOST, 0))
+                s.setblocking(False)
+                side.append(s)
+                self.routes[s] = (i, direction)
+        self.ports = ports
+        self.pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+        self.task = self.pool.submit(self.run)
+        stack.callback(self.close)
+
+    def close(self):
+        self.stop.set()
+        self.task.result(timeout=3)
+
+    def run(self):
+        while not self.stop.is_set():
+            t = now()
+            wait = 0.01
+            for q in self.queues:
+                while q and q[0][0] <= t:
+                    at, sock, peer, data = q.popleft()
+                    self.lag.append(t - at)
+                    sock.sendto(data, peer)
+                if q:
+                    wait = min(wait, q[0][0] - t)
+            for s in select.select(list(self.routes), [], [], max(0, wait))[0]:
+                i, direction = self.routes[s]
+                data, peer = s.recvfrom(65535)
+                t = now()
+                if direction == 0:
+                    if self.peer[i] not in (None, peer):
+                        raise RuntimeError("client transport replaced")
+                    self.peer[i] = peer
+                    dest = self.back[i], (HOST, self.ports[i])
+                else:
+                    if peer != (HOST, self.ports[i]):
+                        raise RuntimeError("unexpected server")
+                    dest = self.front[i], self.peer[i]
+                    self.down[i] += 1
+                elapsed = t - self.origin if self.origin else 0
+                mbps = 16 if direction and 1 <= elapsed < 4 else 40
+                cost = (len(data) + 28) * 8 / (mbps * 1e6)
+                end = max(t, self.tails[direction]) + cost
+                if end - t > 0.105:
+                    self.drops[direction] += 1
+                    self.lost[i] += direction
+                    continue
+                self.tails[direction] = end
+                self.queues[direction].append((end + 0.020, *dest, data))
+
+
+def read_echo(s, token, start):
+    # A timeout socket may return a partial MSG_WAITALL read. Only b"" is EOF.
+    received = s.recv(len(token))
+    first = (now() - start) * 1000
+    initial = len(received)
+    while len(received) < len(token):
+        if not received:
+            raise EOFError("empty echo")
+        chunk = s.recv(len(token) - len(received))
+        if not chunk:
+            raise EOFError("incomplete echo")
+        received += chunk
+    if received != token:
+        raise RuntimeError("corrupt echo")
+    return first, initial
+
+
+def ping(port, token):
+    start = now()
+    with socket.create_connection((HOST, port), timeout=5) as s:
+        s.sendall(b"E" + token)
+        return read_echo(s, token, start)
+
+
+def download(port, start):
+    marks = []
+    with socket.create_connection((HOST, port), timeout=30) as s, s.makefile("rb") as reader:
+        s.sendall(b"D")
+        for block in PAYLOAD:
+            if reader.read(len(block)) != block:
+                raise RuntimeError("short or corrupt payload")
+            marks.append(round(now() - start, 6))
+    return marks
+
+
+def probes(port, start, i):
+    def once(n):
+        due = start + 0.125 * n
+        time.sleep(max(0, due - now()))
+        delay = now() - due
+        try:
+            first, size = ping(port, bytes([i, n]) + bytes(14))
+            result = round(first, 3)
+        except (OSError, EOFError) as exc:
+            result, size = type(exc).__name__, 0
+        return [round(delay * 1000, 3), result, size]
+
+    with ThreadPoolExecutor(max_workers=40) as pool:
+        return list(pool.map(once, range(40)))
+
+
+def resources(processes):
+    stats = []
+    for proc in processes:
+        fields = Path(f"/proc/{proc.pid}/stat").read_text().rsplit(")", 1)[1].split()
+        stats.append(
+            (
+                (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK"),
+                int(fields[21]) * os.sysconf("SC_PAGE_SIZE"),
+            )
+        )
+    return stats
+
+
+def trial(stock, candidate, mode, wait):
+    with ExitStack() as stack:
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        target = stack.enter_context(socketserver.ThreadingTCPServer((HOST, 0), Exit))
+        target.wait = wait
+        target.lock = threading.Lock()
+        target.replied = set()
+        threading.Thread(target=target.serve_forever, daemon=True).start()
+        stack.callback(target.shutdown)
+        srv, clients, udp, tcp = profiles(root, target.server_address[1])
+        link = Link(stack, udp)
+        selected = [mode == "both" or mode == str(i) for i in range(2)]
+        env = {
+            "off": "",
+            "both": "bounded",
+            "0": f"bounded-port:{udp[0]}",
+            "1": f"bounded-port:{udp[1]}",
+        }[mode]
+        log = root / "server.log"
+        core = stack.enter_context(launch(candidate, srv, log, env))
+        workers = []
+        for i, c in enumerate(clients):
+            c["outbounds"][0]["settings"]["port"] = link.front[i].getsockname()[1]
+            workers.append(stack.enter_context(launch(stock, c, root / f"c{i}", "")))
+        for port in tcp:
+            for _ in range(100):
+                try:
+                    ping(port, bytes([255]) * 16)
+                    break
+                except ConnectionRefusedError:
+                    time.sleep(0.02)
+            else:
+                raise RuntimeError("client unavailable")
+        group = [core, *workers]
+        before = resources(group)
+        peak = 0
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            link.origin = now()
+            results = [pool.submit(download, p, link.origin) for p in tcp]
+            results += [pool.submit(probes, p, link.origin, i) for i, p in enumerate(tcp)]
+            while not all(r.done() for r in results):
+                current = resources(group)
+                peak = max(peak, sum(r for _, r in current))
+                if link.task.done():
+                    link.task.result()
+                time.sleep(0.1)
+            a, b, pa, pb = [r.result() for r in results]
+        cpu = [round(c - base, 3) for (c, _), (base, _) in zip(resources(group), before)]
+        if any(p.poll() is not None for p in [core, *workers]):
+            raise RuntimeError("process exited")
+        markers = re.findall(r"XCLI HY2 sender=(\w+) port=(\d+)", log.read_text())
+        if sorted(markers) != sorted(
+            ("bounded" if flag else "stock", str(p)) for flag, p in zip(selected, udp)
+        ):
+            raise RuntimeError("unexpected sender")
+        link.close()
+        missing = [
+            [n for n in range(40) if bytes([i, n]) + bytes(14) not in target.replied] for i in range(2)
+        ]
+        return dict(
+            mode=mode,
+            wait=wait,
+            missing=missing,
+            cpu=cpu,
+            peak=peak,
+            down=link.down,
+            lost=link.lost,
+            marks=[a, b],
+            probes=[pa, pb],
+            drops=link.drops,
+            lag99_ms=round(statistics.quantiles(link.lag, n=100)[98] * 1000, 3),
+        )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("stock", type=Path)
+    parser.add_argument("candidate", type=Path)
+    parser.add_argument("--wait", action="store_true", help="exit waits for echo client close")
+    parser.add_argument("mode", nargs="+", choices=["off", "both", "0", "1"])
+    order = parser.add_mutually_exclusive_group()
+    order.add_argument("--compare", type=Path, help="alternate two server binaries in each mode")
+    order.add_argument(
+        "--paired", action="store_true", help="alternate exit close order within each mode"
+    )
+    args = parser.parse_args()
+    stock = args.stock.resolve()
+    servers = [args.candidate.resolve()]
+    if args.compare:
+        servers.append(args.compare.resolve())
+    digests = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in [stock, *servers]}
+    for index, mode in enumerate(args.mode):
+        first = index % 2 == 1
+        for binary in (servers[::-1] if first else servers):
+            identity = dict(stock=digests[stock], candidate=digests[binary])
+            for wait in ([first, not first] if args.paired else [args.wait]):
+                row = trial(stock, binary, mode, wait)
+                print(json.dumps(dict(identity=identity, **row)), flush=True)

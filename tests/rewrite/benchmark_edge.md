@@ -3274,3 +3274,59 @@ This reads one file without writing configurations, dialing providers
 or listing addresses or users. Eligibility describes the shape of the
 configuration. It does not demonstrate Fast Open support or that TCP
 metrics are available on the live path.
+
+### Dual HY2 listener competition on one simulated access link
+
+From the repository root, on an isolated Linux arm64 machine, use Go 1.27.5,
+a native C compiler for race tests, Python 3.13 and OpenSSL. Set XRAY_SOURCE to the pinned Xray module specified
+in [the scoped core build](../../rewrite/core/README.md). OUT must exist,
+with no previous baseline or floor subdirectory. No root privileges or
+external connections are needed during the trial. Use the same CPU budget
+for both builds. Lab binaries include Go symbols.
+
+```sh
+set -eu
+python3 -B tests/rewrite/build_hy2_fair.py "$XRAY_SOURCE" "$OUT/baseline" --arch arm64
+python3 -B tests/rewrite/build_hy2_fair.py "$XRAY_SOURCE" "$OUT/floor" --arch arm64 --floor
+cmp "$OUT/baseline/stock" "$OUT/floor/stock"
+python3 -B tests/rewrite/test_hy2_fair.py
+python3 -B tests/rewrite/hy2_fair.py "$OUT/baseline/stock" "$OUT/baseline/candidate" \
+    --compare "$OUT/floor/candidate" off both 0 1 1 0 both off off both 0 1 > "$OUT/fair.jsonl"
+python3 -B tests/rewrite/check_hy2_fair.py --compare "$OUT/fair.jsonl"
+```
+
+Each build tests the nominal window, low rate, capped RTT and unchanged
+control listener under the race detector. Each adjacent pair runs two fresh
+server processes in alternating build
+order. Each server has two force-brutal 60 Mbps HY2 listeners with distinct
+random test accounts. Each unmodified Xray client uses one listener.
+Off uses the original sender on both ports, both selects Bounded globally,
+0 or 1 selects only that client's listener. The floor build adds a minimum
+flight allowance at the existing 10% pacing floor for one smoothed RTT
+capped at four minimum RTTs. It does not change pacing or stock mode.
+
+An in-process UDP forwarder schedules packets in a common FIFO per
+direction. Each direction adds 20 ms propagation and charges 28 bytes of
+IPv4/UDP overhead per datagram. At arrival, service is 40 Mbps, except
+downstream at seconds 1–4 where it is 16 Mbps. Queued service keeps its
+original duration. Arrivals requiring more than 105 ms of queued service
+including the incoming packet are dropped. The SOCKS fixture terminates
+locally with no added exit delay. No random loss, provider, real accounts
+or Internet destinations are involved.
+
+Two 12 MiB downloads use indexed 64 KiB chunks. Each client schedules 40
+fresh 16-byte echoes at 125 ms intervals on the warm transport. Timing
+includes dispatch delay and stops on the first byte. All remaining bytes
+must match. The checker counts short first reads separately from failed
+requests. For additional close-order testing, use --paired instead of
+--compare and omit the second candidate path in the runner, then pass
+--paired to the checker. This alternates immediate exit close and waiting
+for client close after the echo.
+
+Share uses complete chunks delivered before or at the earlier of 5 seconds
+and either download completing. Jain index is computed on those counts.
+Goodput uses both full downloads and the later completion. Stall is the
+largest gap between successive chunk completions including startup.
+CPU seconds and sampled aggregate RSS cover the server and both clients,
+excluding the Python harness. The checker rejects a shaper P99 scheduling
+lag of 5 ms or more, or individual probe dispatch delays of 50 ms or more.

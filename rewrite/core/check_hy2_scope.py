@@ -79,7 +79,7 @@ def exchange(client, server, port):
                 raise RuntimeError("local echo mismatch")
 
 
-def run(stock, candidate, root, echo):
+def profiles(root, echo):
     cert, key = root/"cert.pem", root/"key.pem"
     cnf = root/"openssl.cnf"
     cnf.write_text("[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n"
@@ -105,6 +105,11 @@ def run(stock, candidate, root, echo):
                     tlsSettings=dict(serverName="localhost", alpn=["h3"],
                         certificates=[dict(usage="verify", certificateFile=str(cert))]),
                     finalmask=dict(quicParams=dict(congestion="bbr"))))]))
+    return srv, clients, udp, tcp
+
+
+def run(stock, candidate, root, echo):
+    srv, clients, udp, tcp = profiles(root, echo)
     cases = [("first", f"bounded-port:{udp[0]}", ["bounded", "stock"]),
              ("second", f"bounded-port:{udp[1]}", ["stock", "bounded"]),
              ("invalid", "bounded-port:0", ["stock", "stock"]),
