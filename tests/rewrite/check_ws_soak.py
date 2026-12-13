@@ -84,6 +84,7 @@ def summary(checked):
         times["heart_lag"] = [t for w in windows for t in w["heart_lag"]]
     result = dict(enabled=final["enabled"], elapsed=end["elapsed"], verified=final["verified"],
                   cold=begin["cold_ms"], over500=sum(t > 500 for t in short),
+                  second_over500=sum(t > 500 for t in times["second"]),
                   lag50=sum(t > 50 for w in windows for t, _ in w["short"]),
                   **{k: percentiles(v) for k, v in times.items()})
     for i, key in enumerate(("down", "up")):
@@ -104,4 +105,4 @@ if __name__ == "__main__":
     parser.add_argument("--early", action="store_true")
     parser.add_argument("--legacy", action="store_true", help="only for the original window-barrier run")
     args = parser.parse_args()
-    print(json.dumps(summary(check(args.log.read_text(), args.seconds, args.early)), sort_keys=True))
+    print(json.dumps(summary(check(args.log.read_text(), args.seconds, args.early, args.legacy)), sort_keys=True))
