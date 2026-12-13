@@ -8,6 +8,10 @@ from check_flow import resources, check, latency, trial, LONG_VOLUME
 from check_wave import SECOND, opens, recovery
 
 SLOPE = ("slope", "slope-step", "slope-weak")
+TIMING = ("timing-shift", "timing-phase", "timing-sham")
+SCHEDULES = {"early": (5.75, 25), "late": (6.25, 25), "near": (5.969, 25),
+             "far": (6.031, 25), "normal": (6, 25), "sham": (6, 100)}
+TIMING_PAIRS = dict(zip(TIMING, (("early", "late"), ("near", "far"), ("normal", "sham"))))
 GUARD = ("guard-cut", "guard-clean", "guard-down")
 SPLIT = ("split-step", "split-weak", "split-steady", "split-cut", "split-bulk")
 LIGHT = ("light", "light-step", "light-weak")
@@ -84,7 +88,8 @@ def light_trial(data, profile, digest, arm):
         check(r["actor"] == i and r["control"] == arm and r["digest"] == digest
               and r.get("compensation", True) is True and "outbound" not in r, "wrong shared sender")
     result = trial(bulk, loss, "cap", 1, 60, shared=True)
-    bulk_opens = opens(dict(bulk, changes=data["changes"]), profile in ("light", "light-weak", "split-steady"))
+    bulk_opens = opens(dict(bulk, changes=data["changes"]), profile in ("light", "light-weak", "split-steady"),
+                       timing=SCHEDULES[data["timing"]] if profile in TIMING else None)
     check(peer["width"] == peer["bytes_per_stream"] == peer["throttles"] == 0
           and peer["accepts"] == 145 and peer["loss"] == loss and peer["rate"] == 60
           and peer["layer"] == "hysteria" and peer["cap_mbps"] == 100 and peer["exit_rtt_ms"] == 40
@@ -157,8 +162,12 @@ def split_trial(data, profile, digest, arm):
           and [a-u for a, u in zip(listeners, unused)] == expected, "wrong fixed exit counts")
     out = data["outbound"]
     stats = out["stats"]
+    if profile in TIMING:
+        check(data.get("timing") == arm, "unexpected timing arm")
     guarded = profile in GUARD
     policy = ("warm" if profile == "guard-clean" else "cut") if guarded else arm
+    if profile in TIMING:
+        policy = "warm"
     group = arm if guarded else ("recovery" if arm != "stock" else None)
     check(out.get("all_cut", False) is (profile == "guard-down"), "wrong fault injection")
     check(out["digest"] == digest and out["layer"] == "hysteria" and out["direct"] is False
@@ -197,11 +206,46 @@ def split_trial(data, profile, digest, arm):
                 stats=stats, listeners=listeners, unused=unused)
 
 
+def transition(row):
+    rate, start, end = row["changes"][2]
+    target = SCHEDULES[row["timing"]][0]
+    for (_, begin, finish), second in zip(row["changes"][2:], (target, target+2)):
+        check(finish <= round(second*SECOND)+10_000_000, "late timing change")
+    observations = []
+    for peer in row["peers"]:
+        probes = peer["fresh"]
+        # Use a common fixed window and select by measured start, independently of latency.
+        window = range(43, 53)
+        index = max(i for i in window if probes[i][0] < start)
+        check(index < 52 and probes[index+1][0] > end, "ambiguous timing")
+        def ms(i):
+            return round((probes[i][1]-probes[i][0])/1e6, 3)
+        peak = max(window, key=ms)
+        # The persistent echo uses no new checkout. Pick the nearest
+        # scheduled send without inspecting the observed round trip.
+        beats = peer["events"][0]["beats"]
+        j = round(target*4)
+        echo_start, echo_end = beats[j]
+        check(abs(echo_start-start) < 50_000_000, "late persistent control")
+        observations.append(dict(echo_index=j, echo_ms=round((echo_end-echo_start)/1e6, 3),
+                                 echo_offset_ms=round((echo_start-start)/1e6, 3),
+                                 index=index, lead_ms=round((start-probes[index][0])/1e6, 3),
+                                 before_ms=ms(index), after_ms=ms(index+1), fixed_ms=ms(47),
+                                 peak_index=peak, peak_ms=ms(peak), crossed=probes[index][1] > end,
+                                 window_ms=[ms(i) for i in window]))
+    return dict(rate=rate, tc_ms=round((end-start)/1e6, 3), peers=observations)
+
+
 def split_comparison(rows, profile, digest):
     a, b = ("warm", "cut") if profile == "split-cut" else ("stock", "warm")
     if profile in GUARD:
         a, b = "recovery", "guard"
+    if profile in TIMING:
+        a, b = TIMING_PAIRS[profile]
     runs = [split_trial(row, profile, digest, arm) for row, arm in zip(rows, (a, b, b, a, a, b))]
+    if profile in TIMING:
+        for row, run in zip(rows, runs):
+            run["transition"] = transition(row)
     arms, gains = [], []
     for arm in (a, b):
         group = [r for r in runs if r["arm"] == arm]
@@ -227,9 +271,10 @@ def split_comparison(rows, profile, digest):
 
 
 def compare(rows, profile, digest):
-    check(profile in PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT+SPLIT+GUARD and len(rows) == 6, "expected a complete series")
+    check(profile in PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT+SPLIT+GUARD+TIMING and len(rows) == 6, "expected a complete series")
     check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad digest")
-    if profile in SPLIT+GUARD:
+    check(all(("timing" in row) == (profile in TIMING) for row in rows), "unexpected timing metadata")
+    if profile in SPLIT+GUARD+TIMING:
         return split_comparison(rows, profile, digest)
     check(all(not {"listeners", "unused", "outbound"}.intersection(row) for row in rows),
           "unexpected split exits")
@@ -303,7 +348,7 @@ def before_drop(rows):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT+SPLIT+GUARD)
+    parser.add_argument("profile", choices=PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT+SPLIT+GUARD+TIMING)
     parser.add_argument("path", type=Path)
     parser.add_argument("digest")
     args = parser.parse_args()

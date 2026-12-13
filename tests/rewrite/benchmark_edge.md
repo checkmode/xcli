@@ -2208,3 +2208,47 @@ two if no other slot is active, the previous request was less than
 clears this permission. Neither failure nor timer expiry triggers
 an autonomous dial. The additional slot requires a successful
 checkout. No authenticated connection is retained.
+
+## Moving the capacity transition
+
+Run the same private two-user fixture as above. Reuse a single
+verified build for all trials. The experiment changes only the
+private downstream queue schedule. Neither client nor sender
+receives the schedule as a control input. Use Bounded, recovery,
+warm preparation and no injected shutdown in all arms.
+
+```sh
+set -eu
+OUT=$(mktemp -d)
+GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH) CGO_ENABLED=1 \
+    python3 build_reserve.py "$XRAY_SOURCE" --race --pacing --meter --cohort --split-exit
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+    python3 build_reserve.py "$XRAY_SOURCE" "$OUT/trial" --pacing --meter --cohort --split-exit
+sha=$(shasum -a 256 "$OUT/trial" | cut -d ' ' -f1)
+for mode in timing-shift timing-phase timing-sham; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-$mode" --trial-server "$OUT/trial" > "$OUT/$mode.jsonl"
+    python3 check_share.py "$mode" "$OUT/$mode.jsonl" "$sha" > "$OUT/$mode.json"
+done
+```
+
+All three profiles alternate AB, BA, AB. The first drop to 35 Mbps
+and recovery at 2 and 4 seconds remain fixed. Shift places the
+second drop at 5.750 or 6.250 seconds. Phase uses 5.969 or 6.031
+seconds. Both restore after two seconds. Sham compares a 25 Mbps
+drop at 6 seconds with a reapplication of 100 Mbps at the same
+instant. Both apply 100 Mbps at 8 seconds. Sham changes available
+capacity, so rate differences do not measure an optimization.
+
+Inspect runs[].transition in the JSON. The index is the last fresh
+request starting before the measured queue operation. The peak is
+selected independently in the fixed zero-based index range 43–52.
+The checker requires both operations of the second interval to
+finish within 10 ms of schedule. Compare both users within a run
+as correlated observations. The test has three pairs per profile.
+
+The persistent control uses the 250 ms heartbeat scheduled nearest
+the third operation. The checker records its actual offset and
+duration and rejects a start 50 ms or more from the operation.
+This echo does not require a new checkout. It follows a different
+schedule from fresh opens and is an independent check on whether
+a fresh handshake is needed to reproduce the delay.

@@ -19,6 +19,13 @@ def main():
     loss = os.environ["BENCH_LOSS"]
     if loss not in ("0%", "0.25%"):
         raise ValueError("unknown loss")
+    timing = os.getenv("BENCH_DROP_TEST", "off")
+    shifts = {"early": -250, "late": 250, "near": -31, "far": 31, "normal": 0, "sham": 0}
+    if timing != "off" and (timing not in shifts or loss != "0%" or any(
+            os.getenv("BENCH_"+key) != value for key, value in
+            dict(STEP="1", WAVE="1", CONTROL="bounded", GROUP="recovery", RESERVE="warm",
+                 SPLIT_EXIT="1", LIGHT_PEER="1", RESTORE="100").items())):
+        raise ValueError("invalid timing control")
     command = ["setpriv", "--reuid=nobody", "--regid=nogroup", "--clear-groups",
                "python3", "-Bu", "benchmark_forward.py"]
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as child:
@@ -40,6 +47,10 @@ def main():
                     if restore not in (65, 100):
                         raise ValueError("unexpected downstream rate")
                     schedule = ((2, 35), (4, restore), (6, 25), (8, restore))
+                    if timing != "off":
+                        # Translate the whole second interval, keeping its duration fixed.
+                        shift = shifts[timing]/1000
+                        schedule = schedule[:2]+((6+shift, 100 if timing == "sham" else 25), (8+shift, 100))
                 for offset, rate in schedule:
                     time.sleep(max(0, offset-(time.monotonic_ns()-origin)/1e9))
                     start = time.monotonic_ns()-origin
@@ -54,6 +65,8 @@ def main():
                 row.update(window=index, offset_ns=origin-first)
             if os.getenv("BENCH_FACTOR") == "6":
                 row["access_rtt_ms"] = 2*delay
+            if timing != "off":
+                row["timing"] = timing
             row["changes"] = changes
             print(json.dumps(row), flush=True)
         if child.stdout.read() or child.wait():

@@ -137,6 +137,39 @@ class Shared(unittest.TestCase):
             stream[:] = [0, 1]+[i*17_500_000 for i in range(1,257)]+[4_500_000_000]
         return rows
 
+    def test_shifted_capacity(self):
+        from check_share import TIMING_PAIRS, SCHEDULES
+        for mode, (a, b) in TIMING_PAIRS.items():
+            rows = self.light_rows(["bounded"]*6)
+            for row, arm in zip(rows, (a, b, b, a, a, b)):
+                start, rate = SCHEDULES[arm]
+                row.update(timing=arm, unused=[2, 2], listeners=[77, 147],
+                           changes=sample("rapid")["changes"])
+                for i, t in enumerate((start, start+2), 2):
+                    n = round(t*10**9)
+                    row["changes"][i] = [rate if i == 2 else 100, n, n+10**6]
+                row["outbound"] = dict(digest="a"*64, layer="hysteria", direct=False, soak=0,
+                    brutal_mbps=60, exit_rtt_ms=40, group="recovery", reserve="warm", meter="mapped",
+                    stats=dict(hit=214, miss=6, prepared=218, stale=4, failed=0, cut=0))
+            result = compare(rows, mode, "a"*64)
+            echoes = [r["transition"]["peers"][1]["echo_index"] for r in result["runs"]]
+            self.assertEqual(echoes, [23,25,25,23,23,25] if mode == "timing-shift" else [24]*6)
+            indices = [r["transition"]["peers"][1]["index"] for r in result["runs"]]
+            self.assertEqual(indices, [45,49,49,45,45,49] if mode == "timing-shift" else [47]*6)
+            with self.assertRaises(ValueError):
+                compare(rows, "guard-clean", "a"*64)
+            rows[1]["timing"] = a
+            with self.assertRaises(ValueError):
+                compare(rows, mode, "a"*64)
+            rows[1]["timing"] = b
+            rows[1]["changes"][2][2] += 11_000_000
+            with self.assertRaises(ValueError):
+                compare(rows, mode, "a"*64)
+            rows[1]["changes"][2][2] -= 11_000_000
+            rows[1]["changes"][2][0] = 35
+            with self.assertRaises(ValueError):
+                compare(rows, mode, "a"*64)
+
     def test_guard_fault_budget(self):
         for mode in ("guard-down", "guard-cut", "guard-clean"):
             rows = self.light_rows(["bounded"]*6)

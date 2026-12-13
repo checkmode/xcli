@@ -32,13 +32,18 @@ def recovery(streams, changes):
     return windows
 
 
-def opens(row, steady, *, reused=False, restore=100, first_us=62500):
+def opens(row, steady, *, reused=False, restore=100, first_us=62500, timing=None):
     changes = row["changes"]
     expected = () if steady else ((2, 35), (4, restore), (6, 25), (8, restore))
+    if timing is not None:
+        check(not steady and restore == 100, "invalid timing profile")
+        start, rate = timing
+        expected = ((2, 35), (4, 100), (start, rate), (start+2, 100))
     check(len(changes) == len(expected), "wrong change count")
     for (rate, start, end), (offset, target) in zip(changes, expected):
+        due_ns = round(offset*SECOND)
         check(rate == target and type(start) is int and type(end) is int
-              and offset*SECOND <= start < end < offset*SECOND+50_000_000, "bad capacity change")
+              and due_ns <= start < end < due_ns+50_000_000, "bad capacity change")
     check(row["accepts"] == (74 if reused else 75) and len(row["fresh"]) == 72, "missing independent opens")
     sent, times, lag = [], [], []
     for i, (a, b) in enumerate(row["fresh"]):
