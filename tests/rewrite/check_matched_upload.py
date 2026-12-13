@@ -35,8 +35,9 @@ def metrics(points, keys):
     return dict(n=len(times), mean=round(mean(times), 3), slow=sum(t > 210 for t in times), **latency(times))
 
 
-def matched(a, b):
-    check(a.keys() == b.keys() and len(a) == 288, "unmatched upload positions")
+def matched(a, b, *, windows=4):
+    expected = {(i, j) for i in range(windows) for j in range(72)}
+    check(windows > 0 and a.keys() == b.keys() == expected, "unmatched upload positions")
     left, right = ({k for k, v in arm.items() if v[1]} for arm in (a, b))
     both = left & right
     first = {k for k in a if k[1] < 40}

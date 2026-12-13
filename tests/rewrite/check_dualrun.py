@@ -32,8 +32,9 @@ def summarize(windows):
                 drops={q: sum(r["drops"][q] for r in windows) for q in ("20:", "40:")})
 
 
-def audit(rows, arm, digest, partial=False, *, repeat_us=None, weak=False):
-    count = COUNT if repeat_us is None else 4
+def audit(rows, arm, digest, partial=False, *, repeat_us=None, weak=False, endurance=False):
+    check(not endurance or (repeat_us == 30000 and arm == "cadence"), "invalid endurance settings")
+    count = COUNT if repeat_us is None or endurance else 4
     check((repeat_us is None and not weak) or
           (repeat_us in (30000, 62500, 95000) and arm in ("join", "cadence", "follow")), "bad repeat")
     check((arm in ARMS or (arm == "follow" and repeat_us == 30000)) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad identity")

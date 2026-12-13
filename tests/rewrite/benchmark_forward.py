@@ -246,7 +246,10 @@ if UPLOAD_MIB and not (UPLOAD_MIB in (2, 8) and FACTOR == 6 and CONTROL == "boun
                        and os.getenv("BENCH_RESTORE") == "100" and os.getenv("BENCH_COMPENSATION") == "1"):
     raise ValueError("invalid upload timing profile")
 ARRIVAL = FACTOR == 6 and CONTROL == "bounded" and GROUP in ("recovery", "join")
-if PROBE_US != 62500 and not ((ARRIVAL or (DUAL_HISTORY and WINDOWS == 4)) and PROBE_US in (30000, 95000)):
+ENDURANCE = (WINDOWS == 45 and DUAL_HISTORY and GROUP == "cadence" and PROBE_US == 30000
+             and os.getenv("BENCH_RX_DETAIL") == "1" and os.getenv("BENCH_RX_MODE") in ("base", "glide")
+             and os.getenv("BENCH_STREAM_KIB") == "8192")
+if PROBE_US != 62500 and not ENDURANCE and not ((ARRIVAL or (DUAL_HISTORY and WINDOWS == 4)) and PROBE_US in (30000, 95000)):
     raise ValueError("unsupported first probe offset")
 CADENCE_TEST = os.getenv("BENCH_JOINT") in ("rhythm", "silent", "broken")
 if CADENCE_TEST and (FACTOR or RESERVE != "warm" or GROUP not in ("join", "cadence")):
@@ -281,7 +284,7 @@ if STAGGER and not (SHARE and STAGGER == 2 and CONTROL in ("rapid", "balance", "
     raise ValueError("invalid shared offset")
 if CONTROL in ("balance", "catchup") and not SHARE:
     raise ValueError("balance requires a single shared fixture")
-DUAL_REPEAT = WINDOWS == 4 and DUAL_HISTORY and os.getenv("BENCH_LOSS") in ("0%", "0.25%")
+DUAL_REPEAT = (WINDOWS == 4 or ENDURANCE) and DUAL_HISTORY and os.getenv("BENCH_LOSS") in ("0%", "0.25%")
 DUAL_RUN = ((DUAL_REPEAT or (WINDOWS == 45 and os.getenv("BENCH_LOSS") == "0%")) and SHARE and CROSS_WINDOW and SPLIT_EXIT and not FACTOR
             and not FLIGHT_TRACE and MARGIN in ("base", "elastic", "lease") and LIGHT_PEER
             and os.getenv("BENCH_DROP_TEST") == "normal")

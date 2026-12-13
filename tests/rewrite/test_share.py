@@ -187,8 +187,40 @@ class Shared(unittest.TestCase):
             with self.assertRaises(ValueError):
                 audit(rows[:2], policy, "a"*64, True)
 
-        from check_recur import compare as recur, ORDER as arms, OFFSETS
+        from check_glidesoak import compare as endurance
         from copy import deepcopy
+        base, glide = deepcopy(rows), deepcopy(rows)
+        for arm, group in enumerate((base, glide)):
+            for i, row in enumerate(group):
+                row.update(margin="lease", first_us=30000, stream_kib=8192,
+                           rx_mode="glide" if arm else "base",
+                           credit=[8192<<10, 50000, 0, 100000, 0, 0, 0, 0, 0,
+                                   (704 if arm else 8192)<<10, 31, 0, 0])
+                row["outbound"]["group"] = "cadence"
+                for actor, peer in enumerate(row["peers"]):
+                    for j, key in enumerate(("fresh", "upload_fresh")):
+                        if peer.get(key):
+                            start = 30_000_000+arm*1000+4*i+2*actor+j
+                            peer[key][0] = [start, start+250_000_000]
+                stream = row["peers"][0]["events"][1]["streams"][0]
+                stream[:] = [0, 1]+[j*22_000_000 for j in range(1,257)]+[5_700_000_000]
+        r = endurance(base, glide, "clean", "a"*64)
+        self.assertTrue(r["complete"])
+        self.assertEqual(r["paired"]["first40"]["candidate"]["n"], 1800)
+        self.assertEqual(len(r["blocks"]), 3)
+        self.assertFalse(endurance(base[:1], glide[:1], "clean", "a"*64, partial=True)["complete"])
+        for bad in (glide[:-1], glide[::-1], base):
+            with self.assertRaises(ValueError):
+                endurance(base, bad, "clean", "a"*64)
+        with self.assertRaises(ValueError):
+            endurance(base[:-1], glide[:-1], "clean", "a"*64)
+        with self.assertRaises(ValueError):
+            endurance(base, glide, "weak", "a"*64)
+        glide[0]["peers"][1]["fresh"] = base[0]["peers"][1]["fresh"]
+        with self.assertRaises(ValueError):
+            endurance(base, glide, "clean", "a"*64)
+
+        from check_recur import compare as recur, ORDER as arms, OFFSETS
         series = []
         for i, arm in enumerate(arms):
             for j, row in enumerate(deepcopy(rows[:4])):

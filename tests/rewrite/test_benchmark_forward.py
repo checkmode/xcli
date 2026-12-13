@@ -306,6 +306,7 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-creditpair-clean", "dial-hy2-creditpair-weak",
                 "dial-hy2-follow-clean", "dial-hy2-follow-weak",
                 "dial-hy2-recur-clean", "dial-hy2-recur-weak",
+                *(f"dial-hy2-endure-{profile}-{arm}" for profile in ("clean", "weak") for arm in ("base", "glide")),
                 *(f"dial-hy2-dualrun-{suffix}" for suffix in ("base", "elastic", "lease", "join", "cadence")),
                 *(f"dial-hy2-cross-{suffix}" for suffix in ("step", "trace", "far", "weak")),
                 *(f"dial-hy2-lease-{suffix}" for suffix in ("steady", "step", "trace", "far", "weak")),
@@ -422,6 +423,13 @@ class EdgeModes(unittest.TestCase):
                                              ("recovery", "mapped") if r["RESERVE"] == "warm" else ("off", "stock"))
                         continue
                     self.assertTrue(all(r["FACTOR"] == "0" for r in rows))
+                    if mode.startswith("dial-hy2-endure-"):
+                        r, = rows
+                        self.assertEqual((r["RX_MODE"], r["RX_DETAIL"], r["STREAM_KIB"]), (mode.split("-")[-1], "1", "8192"))
+                        self.assertEqual((r["GROUP"], r["WINDOWS"], r["PROBE_US"]), ("cadence", "45", "30000"))
+                        self.assertEqual((r["FLIGHT_LIMIT"], r["LIGHT_PEER"], r["SPLIT_EXIT"]), ("lease", "1", "1"))
+                        self.assertEqual(r["LOSS"], "0.25%" if "weak" in mode else "0%")
+                        continue
                     if mode.startswith("dial-hy2-rx-"):
                         order = "base fixed adaptive fixed adaptive base adaptive base fixed".split()
                         if "early" in mode:

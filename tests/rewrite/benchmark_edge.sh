@@ -291,6 +291,14 @@ case "${1:-baseline}" in
                 run_case 1 hysteria 0 "$loss" 0
             done
         done ;;
+    dial-hy2-endure-clean-base|dial-hy2-endure-clean-glide|\
+    dial-hy2-endure-weak-base|dial-hy2-endure-weak-glide)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        flow=3 flow_cap=100 exit_edge=1 exit_delay=20 step=1 wave=1 share=1 windows=45
+        plain_path=1 rollover=4 split_exit=1 control=bounded light_peer=1 meter=mapped reserve=warm group=cadence
+        drop_test=normal lease=2 margin=lease probe_us=30000 rx_detail=1 rx_mode=${1##*-} stream_kib=8192 loss=0%
+        case "$1" in *-weak-*) loss=0.25% ;; esac
+        run_case 1 hysteria 0 "$loss" 0 ;;
     dial-hy2-dualrun-join|dial-hy2-dualrun-cadence|\
     dial-hy2-dualrun-base|dial-hy2-dualrun-elastic|dial-hy2-dualrun-lease)
         test -n "${BENCH_TRIAL_SERVER:-}"

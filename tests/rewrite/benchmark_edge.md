@@ -2672,3 +2672,33 @@ the full 8 MiB target once. No issued credit is withdrawn.
 The initial field measures the advertised limit, final measures
 the local refill target. The recorded early update count must
 be zero. Do not pool observations with the earlier binary.
+
+### Sustained stream refill
+
+Build as for the Glide rotations. Run one isolated unit per cell.
+Use a fresh directory and a synthetic test host with sufficient headroom.
+
+```sh
+set -eu
+digest=$(shasum -a 256 "$trial" | cut -d' ' -f1)
+for profile in clean weak; do
+    for arm in base glide; do
+        python3 run_edge_remote.py "$host" "dial-hy2-endure-$profile-$arm" \
+            --trial-server "$trial" > "$profile-$arm.jsonl"
+    done
+    python3 check_glidesoak.py "$profile" "$profile-base.jsonl" \
+        "$profile-glide.jsonl" "$digest" > "$profile.json"
+done
+```
+
+Each file must contain 45 consecutive 40 s windows with the same
+two persistent connections. The arms share the Cadence exit policy,
+Lease sender, 30 ms first probe and 8 MiB initial stream limit.
+Weak applies 0.25% loss to each access direction. The paired checker
+requires matching window and request positions, rejects repeated
+request series and checks heartbeat continuity, process counters,
+credit traces and payload delivery. The first 40 requests per upload
+must all start before both uploads finish. Compare the entire run and
+three successive 10 minute blocks. Blocks share transport history.
+Use --partial only on equal length prefixes for diagnostics. Never
+splice separate sessions to fill gaps.
