@@ -283,7 +283,7 @@ class EdgeModes(unittest.TestCase):
                 *(f"dial-hy2-join-{rtt}" for rtt in (20, 40, 60)),
                 *(f"dial-hy2-bounded-{case}" for case in ("step", "weak", "narrow", "steady", "rtt20", "rtt60")),
                 *(f"dial-hy2-ledger-{case}" for case in ("step", "steady", "weak", "fixed", "narrow")),
-                *(f"dial-hy2-sustain-{arm}" for arm in ("stock", "rapid", "ledger", "bounded")),
+                *(f"dial-hy2-sustain-{arm}" for arm in ("stock", "rapid", "ledger", "bounded", "join", "cadence")),
                 "dial-hy2-rebound",
                 "dial-hy2-factor-soak-stock", "dial-hy2-factor-soak-rapid", "dial-hy2-factor-soak-both",
                 *(f"dial-hy2-factor-{case}-{i}" for case in ("weak", "steady", "step", "fixed") for i in range(1, 4)),
@@ -352,7 +352,10 @@ class EdgeModes(unittest.TestCase):
                     if mode.startswith("dial-hy2-sustain-"):
                         r, = rows
                         self.assertEqual((r["FACTOR"], r["WINDOWS"], r["COMPENSATION"]), ("7", "45", "1"))
-                        self.assertEqual((r["CONTROL"], r["RESERVE"]), (mode.split("-")[-1], "warm"))
+                        arm = mode.split("-")[-1]
+                        pending = arm in ("join", "cadence")
+                        self.assertEqual(r["GROUP"], arm if pending else "recovery")
+                        self.assertEqual((r["CONTROL"], r["RESERVE"]), ("bounded" if pending else arm, "warm"))
                         continue
                     if mode == "dial-hy2-rebound":
                         from check_factor import BURST_ORDER

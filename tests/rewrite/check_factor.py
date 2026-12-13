@@ -72,10 +72,11 @@ def endurance(rows, profile, digest, *, partial=False):
 
 
 def continuous(rows, profile, digest, *, partial=False, group=None):
-    compensated = profile in ("sustain-stock", "sustain-rapid", "sustain-ledger", "sustain-bounded")
+    pending = profile in ("sustain-join", "sustain-cadence")
+    compensated = pending or profile in ("sustain-stock", "sustain-rapid", "sustain-ledger", "sustain-bounded")
     if compensated:
         check(group is None, "wrong sustained group")
-        sender, policy = profile.split("-")[1], "warm"
+        sender, policy = ("bounded" if pending else profile.split("-")[1]), "warm"
     elif group is not None:
         check(group in ("recovery", "rebound") and len(rows) == 3, "wrong burst group")
         sender, policy = "rapid", "warm"
@@ -87,7 +88,8 @@ def continuous(rows, profile, digest, *, partial=False, group=None):
         total = 1+74*(i+1)
         check(row["block"] == (7 if compensated else 5 if group else 4) and row["authenticated"] == total,
               "missing cumulative handshakes")
-        accounting = reserve(row, policy, digest, requests=total, group=group or "recovery")
+        admission = profile.split("-")[1] if pending else group or "recovery"
+        accounting = reserve(row, policy, digest, requests=total, group=admission)
         current = dict(accounting["stats"], accepts=accounting["accepts"])
         delta = {k: n-previous.get(k, 0) for k, n in current.items()}
         expected = 75 if not i else 74

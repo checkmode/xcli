@@ -108,6 +108,7 @@ type groupReserve struct {
     second secondArrival
     pending *pendingFill
     lastSetup time.Duration
+    cadence burstHistory
 }
 
 var groupMode = os.Getenv("XCLI_RESERVE_GROUP")
@@ -163,13 +164,15 @@ func (g *groupReserve) take(dialer internet.Dialer, dest net.Destination, mode s
         limit = g.budget.observe(time.Now(), conn != nil)
     } else if groupMode == "rebound" {
         limit = g.second.admit(&g.recovery, time.Now(), conn != nil, closed)
+    } else if groupMode == "cadence" {
+        limit = g.cadence.admit(&g.recovery, time.Now(), g.lastSetup, conn != nil, closed)
     } else if groupMode == "recovery" || groupMode == "join" {
         limit = g.recovery.admit(time.Now(), conn != nil, closed)
     }
     if conn == nil { markReserve('M') } else { markReserve('H') }
     if free != nil && active < limit {
         free.filling = true
-        if groupMode == "join" && g.pending == nil {
+        if (groupMode == "join" || groupMode == "cadence") && g.pending == nil {
             pending := &pendingFill{started: time.Now(), done: make(chan struct{})}
             g.pending = pending
             go func() {
@@ -255,4 +258,36 @@ func (g *groupReserve) waitPending(ctx context.Context) {
     case <-timer.C:
     case <-ctx.Done():
     }
+}
+
+// Learn one idle gap that preceded a useful follow-up. Consume that
+// prediction on the next matching gap even if no second request arrives.
+// Only an actual outbound request can initiate a fill.
+type burstHistory struct {
+    last, learnedAt time.Time
+    pendingGap, learnedGap time.Duration
+}
+
+func (h *burstHistory) admit(b *recoveryBudget, now time.Time, setup time.Duration, hit, closed bool) int {
+    cooling := b.retry || !b.resume.IsZero()
+    limit := b.admit(now, hit, closed)
+    if cooling || closed || setup <= 0 || now.Before(h.last) {
+        *h = burstHistory{}
+        return limit
+    }
+    gap := now.Sub(h.last)
+    pending := h.pendingGap
+    h.last, h.pendingGap = now, 0
+    if pending > 0 && gap >= setup-min(setup/3, 30*time.Millisecond) && gap < time.Second {
+        h.learnedAt, h.learnedGap = now, pending
+    }
+    if gap < 1100*time.Millisecond || gap > time.Minute { return limit }
+    h.pendingGap = gap
+    if limit != 0 || hit || h.learnedGap == 0 || now.Sub(h.learnedAt) > 2*time.Minute {
+        return limit
+    }
+    margin := h.learnedGap/5
+    if gap < h.learnedGap-margin || gap > h.learnedGap+margin { return limit }
+    h.learnedGap = 0
+    return 1
 }

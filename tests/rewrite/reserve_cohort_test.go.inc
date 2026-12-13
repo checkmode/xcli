@@ -207,3 +207,37 @@ func TestPendingWakeupAndFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestBurstPrediction(t *testing.T) {
+	var h burstHistory
+	var b recoveryBudget
+	call := func(ms int64, closed bool) int {
+		return h.admit(&b, time.UnixMilli(ms), 80*time.Millisecond, false, closed)
+	}
+	for _, step := range []struct {
+		ms int64
+		want int
+	}{{0, 4}, {2000, 0}, {2062, 0}, {3200, 0}, {5200, 1}, {7200, 0}, {7262, 0}, {9262, 1}} {
+		if got := call(step.ms, false); got != step.want {
+			t.Fatal(step.ms, got, step.want)
+		}
+	}
+	call(9324, false)
+	call(11324, true)
+	if h.learnedGap != 0 || h.pendingGap != 0 {
+		t.Fatal("failure retained demand prediction")
+	}
+}
+
+func TestSparseAndSimultaneousArrivals(t *testing.T) {
+	var h burstHistory
+	var b recoveryBudget
+	for i := range 25 {
+		now := time.Unix(int64(i*2), 0)
+		for range 4 {
+			if got := h.admit(&b, now, 80*time.Millisecond, false, false); i > 0 && got != 0 {
+				t.Fatal("speculative admission for sparse simultaneous group")
+			}
+		}
+	}
+}

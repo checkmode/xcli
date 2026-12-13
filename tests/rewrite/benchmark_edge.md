@@ -1945,3 +1945,27 @@ and peer closure schedules with a stock sender and 120 ms ingress
 lead. Compare each in recovery/join, join/recovery, recovery/join
 order. These schedules check admission and fallback outside the bulk
 test. They do not guarantee an active waiter at the instant of a cut.
+
+### Continuous exit preparation after idle
+
+Build once with pacing, meter and cohort. Keep the bounded sender
+and 40 ms RTT on both legs in all three runs. Each arm runs 45
+consecutive 40 s windows with the same sentinel. The bounded arm
+uses recovery admission. Join waits for a nearly ready fill.
+Cadence adds one learned admission on a matching idle interval.
+
+```sh
+set -e
+sha=$(shasum -a 256 "$OUT/paired" | cut -d ' ' -f1)
+for arm in bounded join cadence; do
+    m=sustain-$arm
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-$m" --trial-server "$OUT/paired" > "$OUT/$m.jsonl"
+    python3 check_ledger.py "$m" "$OUT/$m.jsonl" "$sha" > "$OUT/$m.json"
+done
+```
+
+Separate the first window, the first recurrence and the remaining
+43 windows. Compare the first two fresh opens as well as the pooled
+latency, bulk rates, FD counts, memory and exit accounting. The
+second window is the first chance to observe an idle return after
+an upload. Nothing in the sender or exit code reads the schedule.

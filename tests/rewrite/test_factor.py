@@ -86,6 +86,18 @@ class Factor(unittest.TestCase):
         for row in rows:
             row["control"] = "bounded"
         self.assertEqual(sustain(rows, "sustain-bounded", "a"*64)["windows"], 45)
+        for admission in ("join", "cadence"):
+            for row in rows:
+                row["outbound"]["group"] = admission
+            with self.assertRaises(ValueError):
+                sustain(rows, "sustain-bounded", "a"*64)
+            result = sustain(rows, "sustain-"+admission, "a"*64)
+            self.assertEqual(len(result["probes"]), 45)
+            self.assertEqual(result["repeated"][0]["p95"], 250)
+            with self.assertRaises(ValueError):
+                sustain(rows[:-1], "sustain-"+admission, "a"*64)
+        for row in rows:
+            row["outbound"]["group"] = "recovery"
         rows[-1]["compensation"] = False
         with self.assertRaises(ValueError):
             sustain(rows, "sustain-bounded", "a"*64)

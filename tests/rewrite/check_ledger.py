@@ -9,7 +9,7 @@ from check_flow import LONG_VOLUME, check, latency, summarize
 
 PROFILES = ("step", "weak", "narrow", "fixed", "steady")
 ARMS = ("stock", "rapid", "ledger")
-SUSTAIN = tuple("sustain-"+a for a in (*ARMS, "bounded"))
+SUSTAIN = tuple("sustain-"+a for a in (*ARMS, "bounded", "join", "cadence"))
 JOIN = {f"join-{ms}": ms for ms in (20, 40, 60)}
 JOIN_ORDER = ("recovery", "join", "join", "recovery", "recovery", "join")
 RTTS = {"bounded-rtt20": 20, "bounded-rtt60": 60}
@@ -134,6 +134,10 @@ def sustain(rows, profile, digest):
     check(profile in SUSTAIN, "wrong compensated profile")
     result = continuous(rows, profile, digest)
     result["transitions"] = transitions(rows)
+    if profile in ("sustain-bounded", "sustain-join", "sustain-cadence"):
+        probes = [[round((b-a)/1e6, 3) for a, b in r["fresh"][:2]] for r in rows]
+        result.update(probes=probes, after_idle=[latency([v[i] for v in probes[1:]]) for i in range(2)],
+                      repeated=[latency([v[i] for v in probes[2:]]) for i in range(2)])
     return result
 
 

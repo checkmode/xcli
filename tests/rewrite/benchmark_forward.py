@@ -166,7 +166,7 @@ DEMAND = os.getenv("BENCH_DEMAND", "off")
 PATTERN = int(os.getenv("BENCH_PATTERN", "0"))
 GROUP = os.getenv("BENCH_GROUP", "off")
 if GROUP != "off" and (
-    GROUP not in ("single", "eager", "adaptive", "observed", "recovery", "rebound", "join") or DEMAND != "off" or METER != "mapped"
+    GROUP not in ("single", "eager", "adaptive", "observed", "recovery", "rebound", "join", "cadence") or DEMAND != "off" or METER != "mapped"
     or PATTERN not in (0, 17, 43, 77) or (SOAK and (PATTERN or GROUP == "eager"))
 ):
     raise ValueError("requires the grouped arrival fixture")
@@ -212,8 +212,10 @@ WAVE = os.getenv("BENCH_WAVE") == "1"
 WINDOWS = int(os.getenv("BENCH_WINDOWS", "1"))
 SHARE = os.getenv("BENCH_SHARE") == "1"
 FACTOR = int(os.getenv("BENCH_FACTOR", "0"))
+if GROUP == "cadence" and not (FACTOR == 7 and CONTROL == "bounded" and RESERVE == "warm"):
+    raise ValueError("invalid burst prediction trial")
 if GROUP == "join" and not (RESERVE == "warm" and (
-        (FACTOR == 6 and CONTROL == "bounded") or
+        (FACTOR in (6, 7) and CONTROL == "bounded") or
         (FACTOR == 0 and os.getenv("BENCH_JOINT") in ("quiet", "regular", "resume", "peer")))):
     raise ValueError("invalid pending setup trial")
 if GROUP == "rebound" and FACTOR != 5:
@@ -228,7 +230,7 @@ if FACTOR in (6, 7) and (WINDOWS != (1 if FACTOR == 6 else 45) or RESERVE != "wa
 if FACTOR and not (((FACTOR in (1, 2, 3) and WINDOWS == 1) or (FACTOR == 4 and WINDOWS == 45) or FACTOR in (5, 6, 7))
                    and PLAIN_PATH and WAVE and not SHARE
                    and not PATTERN and DEMAND == "off" and CONTROL in ("stock", "rapid", "ledger", "bounded")
-                   and (FACTOR == 5 or GROUP == "join" or (RESERVE, GROUP, METER) in (("stock", "off", "stock"), ("warm", "recovery", "mapped")))):
+                   and (FACTOR == 5 or GROUP in ("join", "cadence") or (RESERVE, GROUP, METER) in (("stock", "off", "stock"), ("warm", "recovery", "mapped")))):
     raise ValueError("invalid combined pacing and exit trial")
 STAGGER = int(os.getenv("BENCH_STAGGER", "0"))
 if STAGGER and not (SHARE and STAGGER == 2 and CONTROL in ("rapid", "balance", "catchup")):

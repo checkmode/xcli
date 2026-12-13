@@ -146,11 +146,12 @@ case "${1:-baseline}" in
         for group in recovery join join recovery recovery join; do
             run_case 1 hysteria 0 0% 0
         done ;;
-    dial-hy2-sustain-stock|dial-hy2-sustain-rapid|dial-hy2-sustain-ledger|dial-hy2-sustain-bounded)
+    dial-hy2-sustain-stock|dial-hy2-sustain-rapid|dial-hy2-sustain-ledger|dial-hy2-sustain-bounded|dial-hy2-sustain-join|dial-hy2-sustain-cadence)
         test -n "${BENCH_TRIAL_SERVER:-}"
         flow=3 flow_cap=100 exit_edge=1 exit_delay=20 step=1 wave=1
         plain_path=1 rollover=4 factor=7 windows=45 compensation=1
         control=${1##*-} reserve=warm group=recovery meter=mapped
+        case "$control" in join|cadence) group=$control control=bounded ;; esac
         run_case 1 hysteria 0 0% 0 ;;
     dial-hy2-bounded-rtt20|dial-hy2-bounded-rtt60|dial-hy2-bounded-step|dial-hy2-bounded-weak|dial-hy2-bounded-narrow|dial-hy2-bounded-steady|\
     dial-hy2-ledger-step|dial-hy2-ledger-weak|dial-hy2-ledger-steady|dial-hy2-ledger-narrow|dial-hy2-ledger-fixed)
