@@ -214,9 +214,11 @@ WINDOWS = int(os.getenv("BENCH_WINDOWS", "1"))
 SHARE = os.getenv("BENCH_SHARE") == "1"
 SPLIT_EXIT = os.getenv("BENCH_SPLIT_EXIT") == "1"
 MARGIN = os.getenv("BENCH_FLIGHT_LIMIT", "off")
-LEASE = os.getenv("BENCH_LEASE") == "1"
+CROSS_WINDOW = os.getenv("BENCH_LEASE") == "2"
+LEASE = os.getenv("BENCH_LEASE") in ("1", "2")
+LIMITS = ("base", "elastic", "revoke", "lease") if CROSS_WINDOW else ("base", "lease" if LEASE else "trim")
 FLIGHT_TRACE = os.getenv("BENCH_FLIGHT_TRACE") == "1"
-if (MARGIN != "off" or FLIGHT_TRACE or LEASE) and not (SPLIT_EXIT and MARGIN in ("base", "lease" if LEASE else "trim")
+if (MARGIN != "off" or FLIGHT_TRACE or LEASE) and not (SPLIT_EXIT and MARGIN in LIMITS
         and GROUP == "recovery" and RESERVE == "warm" and os.getenv("BENCH_LIGHT_PEER") == "1"):
     raise ValueError("invalid flight margin experiment")
 ALL_CUT = os.getenv("BENCH_ALL_CUT") == "1"
@@ -1013,6 +1015,8 @@ def shared_flow(ports, target, processes):
             extra["margin"] = MARGIN
         if LEASE:
             extra["lease_trial"] = True
+            if CROSS_WINDOW:
+                extra["cross_window"] = True
         if FLIGHT_TRACE:
             drift = time.time_ns()-time.monotonic_ns()-clock_offset
             points = []

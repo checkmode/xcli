@@ -10,8 +10,10 @@ from check_wave import SECOND, opens, recovery
 SLOPE = ("slope", "slope-step", "slope-weak")
 MARGIN = ("margin-step", "margin-far", "margin-weak", "margin-trace", "margin-steady")
 LEASE = tuple(m.replace("margin-", "lease-") for m in MARGIN)
-WINDOW_TESTS = MARGIN+LEASE
-SHIFTED = MARGIN[:-1]+LEASE[:-1]
+CROSS = ("cross-step", "cross-far", "cross-weak", "cross-trace")
+CROSS_ORDER = "base elastic lease revoke revoke lease elastic base elastic base revoke lease".split()
+WINDOW_TESTS = MARGIN+LEASE+CROSS
+SHIFTED = MARGIN[:-1]+LEASE[:-1]+CROSS
 TIMING = ("timing-shift", "timing-phase", "timing-sham")
 SCHEDULES = {"early": (5.75, 25), "late": (6.25, 25), "near": (5.969, 25),
              "far": (6.031, 25), "normal": (6, 25), "sham": (6, 100)}
@@ -87,7 +89,7 @@ def light_trial(data, profile, digest, arm):
     """Measure the interactive peer independently of bulk throughput."""
     check(len(data["peers"]) == 2, "missing peer")
     bulk, peer = data["peers"]
-    loss = "0.25%" if profile in ("light-weak", "split-weak", "margin-weak", "lease-weak") else "0%"
+    loss = "0.25%" if profile in ("light-weak", "split-weak", "margin-weak", "lease-weak", "cross-weak") else "0%"
     for i, r in enumerate((bulk, peer)):
         check(r["actor"] == i and r["control"] == arm and r["digest"] == digest
               and r.get("compensation", True) is True and "outbound" not in r, "wrong shared sender")
@@ -173,7 +175,7 @@ def split_trial(data, profile, digest, arm):
     if profile in WINDOW_TESTS:
         check(data.get("margin") == arm, "incorrect margin order")
         if profile in SHIFTED:
-            check(data["timing"] == ("far" if profile in ("margin-far", "lease-far") else "normal"), "incorrect offset")
+            check(data["timing"] == ("far" if profile in ("margin-far", "lease-far", "cross-far") else "normal"), "incorrect offset")
     if profile in TIMING+WINDOW_TESTS:
         policy = "warm"
     group = arm if guarded else ("recovery" if arm != "stock" else None)
@@ -260,14 +262,14 @@ def flight_evidence(row):
         check(all(type(n) is int and n >= 0 for n in (stamp, acked, prior, cwnd, rate, base, smooth))
               and prev < stamp and total <= acked and covered
               and rate > 0 and base > 0 and smooth > 0, "invalid ACK sample")
-        wide = row["margin"] == "base"
+        wide = row["margin"] in ("base", "revoke")
         if extended:
             target, bank = point[7:]
             check(type(bank) is int and 0 <= bank <= SECOND and type(target) is int
                   and 0 < rate <= ceiling and target in (rate, ceiling*5//4), "invalid recovery credit")
             if target > rate:
                 check(bank > 0 and rate == ceiling, "premium without credit")
-                if not wide:
+                if row["margin"] in ("revoke", "lease"):
                     check(smooth-base < max(3_000_000, base//12), "overdue lease")
                 wide = True
         span = base*1.25 if wide else min(base*1.25, base+2_000_000)
@@ -304,6 +306,37 @@ def flight_evidence(row):
                 peak_flight_bytes=max(p[2] for p in after), drops=backlog[-1][4]-backlog[0][4])
 
 
+def cross_effects(rows, runs):
+    # Only contrast runs from the same four-arm block. Positive latency
+    # differences mean more delay. Rate differences are in Mbps.
+    for row, run in zip(rows, runs):
+        stream = row["peers"][0]["events"][1]["streams"][0]
+        chunks = stream[2:-1]
+        run["upload"] = dict(first16_ms=round(chunks[63]/1e6, 3),
+                             rest_ms=round((chunks[-1]-chunks[63])/1e6, 3),
+                             early_gap_ms=round(max(b-a for a, b in zip(chunks, chunks[1:64]))/1e6, 3))
+        run["metrics"] = dict(download=run["rates"]["d"], upload=run["rates"]["u"],
+                              first16=run["upload"]["first16_ms"],
+                              rest=run["upload"]["rest_ms"],
+                              bulk95=latency(run["samples"]["peer0"])["p95"],
+                              peer95=latency(run["samples"]["peer1"])["p95"],
+                              peer99=latency(run["samples"]["peer1"])["p99"],
+                              echo=run["transition"]["peers"][1]["echo_ms"],
+                              before=run["transition"]["peers"][1]["before_ms"])
+    blocks = []
+    for i in range(0, 12, 4):
+        block = {r["arm"]: r["metrics"] for r in runs[i:i+4]}
+        check(set(block) == {"base", "elastic", "revoke", "lease"}, "incomplete factorial block")
+        effects = {}
+        for key in block["base"]:
+            base, elastic, revoke, lease = (block[name][key] for name in ("base", "elastic", "revoke", "lease"))
+            effects[key] = dict(window=round(elastic-base, 3), window_with_revoke=round(lease-revoke, 3),
+                                revoke=round(revoke-base, 3), revoke_with_window=round(lease-elastic, 3),
+                                both=round(lease-base, 3), interaction=round(lease-revoke-elastic+base, 3))
+        blocks.append(effects)
+    return blocks
+
+
 def split_comparison(rows, profile, digest):
     a, b = ("warm", "cut") if profile == "split-cut" else ("stock", "warm")
     if profile in GUARD:
@@ -312,14 +345,15 @@ def split_comparison(rows, profile, digest):
         a, b = TIMING_PAIRS[profile]
     if profile in WINDOW_TESTS:
         a, b = "base", "lease" if profile in LEASE else "trim"
-    runs = [split_trial(row, profile, digest, arm) for row, arm in zip(rows, (a, b, b, a, a, b))]
+    order = CROSS_ORDER if profile in CROSS else (a, b, b, a, a, b)
+    runs = [split_trial(row, profile, digest, arm) for row, arm in zip(rows, order)]
     if profile in TIMING+SHIFTED:
         for row, run in zip(rows, runs):
             run["transition"] = transition(row)
-            if profile in ("margin-trace", "lease-trace"):
+            if profile in ("margin-trace", "lease-trace", "cross-trace"):
                 run["evidence"] = flight_evidence(row)
     arms, gains = [], []
-    for arm in (a, b):
+    for arm in dict.fromkeys(order):
         group = [r for r in runs if r["arm"] == arm]
         times = {}
         for key in group[0]["samples"]:
@@ -331,6 +365,8 @@ def split_comparison(rows, profile, digest):
                          stats={k: sum(r["stats"][k] for r in group) for k in group[0]["stats"]},
                          listeners=[sum(r["listeners"][i] for r in group) for i in range(2)],
                          drops=sum(r["drops"]["40:"] for r in group)))
+    if profile in CROSS:
+        return dict(profile=profile, digest=digest, arms=arms, runs=runs, blocks=cross_effects(rows, runs))
     for i in range(0, 6, 2):
         left, right = sorted(runs[i:i+2], key=lambda r: r["arm"] != a)
         def p95(r, k):
@@ -343,13 +379,14 @@ def split_comparison(rows, profile, digest):
 
 
 def compare(rows, profile, digest):
-    check(profile in PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT+SPLIT+GUARD+TIMING+WINDOW_TESTS and len(rows) == 6, "expected a complete series")
+    check(profile in PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT+SPLIT+GUARD+TIMING+WINDOW_TESTS and len(rows) == (12 if profile in CROSS else 6), "expected a complete series")
     check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad digest")
     check(all(("timing" in row) == (profile in TIMING+SHIFTED) for row in rows), "unexpected timing metadata")
     for row in rows:
-        check(row.get("lease_trial", False) is (profile in LEASE), "unexpected lease trial")
+        check(row.get("cross_window", False) is (profile in CROSS), "unexpected factorial comparison")
+        check(row.get("lease_trial", False) is (profile in LEASE+CROSS), "unexpected lease trial")
         check(("margin" in row) == (profile in WINDOW_TESTS), "unexpected flight metadata")
-        check(all((key in row) == (profile in ("margin-trace", "lease-trace")) for key in ("flight", "drift_ns", "backlog")),
+        check(all((key in row) == (profile in ("margin-trace", "lease-trace", "cross-trace")) for key in ("flight", "drift_ns", "backlog")),
               "unexpected flight trace")
     if profile in SPLIT+GUARD+TIMING+WINDOW_TESTS:
         return split_comparison(rows, profile, digest)

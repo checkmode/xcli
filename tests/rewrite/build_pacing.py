@@ -27,8 +27,9 @@ def render(raw):
     if mode == "adaptive" || mode == "flight" || mode == "rapid" || credit || balance || pulse || ledger {
         bs.trial = &deliveryControl{rate: bs.bps, flightOnly: mode == "flight", rapid: mode == "rapid" || credit || balance || pulse || ledger, pulse: pulse,
             ledger: ledger && !disableLossCompensation, bounded: mode == "bounded" || slope, slope: slope,
-            trim: mode == "bounded" && (margin == "trim" || margin == "lease"),
-            lease: mode == "bounded" && margin == "lease",
+            trim: mode == "bounded" && (margin == "trim" || margin == "lease" || margin == "elastic"),
+            lease: mode == "bounded" && (margin == "lease" || margin == "elastic"),
+            revoke: mode == "bounded" && (margin == "lease" || margin == "revoke"),
             sampleFlight: mode == "bounded" && os.Getenv("XCLI_FLIGHT_TRACE") == "1",
             balance: balance, catchup: mode == "catchup",
             compensate: credit && !disableLossCompensation, carry: mode == "carry"}

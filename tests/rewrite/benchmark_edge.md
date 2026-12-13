@@ -2333,3 +2333,49 @@ rates and ACK rates in the reports use decimal megabits/s.
 ACK rates count acknowledged QUIC bytes between the first and
 last samples in each two-second recovery window. Boosted sample
 counts describe callback observations, not continuous time.
+
+## Independent window and revocation controls
+
+Use the Lease fixture and the same temporary binary for all four
+arms. Maintain the same fresh and persistent demand, fixed exits,
+transfer sizes and access schedule within each four-run block.
+The two switches are independent in the temporary overlay.
+
+| Arm | Limit excess flight to 2 ms outside premium | Revoke on first congested ACK |
+|---|---|---|
+| base | no | no |
+| elastic | yes | no |
+| revoke | no | yes |
+| lease | yes | yes |
+
+```sh
+set -eu
+OUT=$(mktemp -d)
+GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH) CGO_ENABLED=1 \
+    python3 build_reserve.py "$XRAY_SOURCE" --race --pacing --meter --cohort --split-exit
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+    python3 build_reserve.py "$XRAY_SOURCE" "$OUT/trial" --pacing --meter --cohort --split-exit
+sha=$(shasum -a 256 "$OUT/trial" | cut -d ' ' -f1)
+for mode in cross-step cross-far cross-weak cross-trace; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-$mode" --trial-server "$OUT/trial" > "$OUT/$mode.jsonl"
+    python3 check_share.py "$mode" "$OUT/$mode.jsonl" "$sha" > "$OUT/$mode.json"
+done
+```
+
+Each raw file contains 12 separate 40 s runs. The first block uses
+base, elastic, lease, revoke. The second reverses it. The third
+uses elastic, base, revoke, lease. This alternates the direction
+of the two comparisons inside the first two blocks. The order is
+not fully balanced with three replicates.
+
+In blocks each metric reports absolute differences. Window alone
+is elastic minus base and window with revocation is lease minus
+revoke. Revocation alone is revoke minus base and revocation with
+the reduced window is lease minus elastic. Interaction is the
+difference of these two window effects. Negative latency and
+positive rate differences favor the added control. Rates are in
+decimal Mbps and time differences are in ms. Do not pool trace
+runs with uninstrumented runs. Each run also reports time from
+upload phase start to the 64th chunk, elapsed time to deliver the
+remaining 192 chunks and the largest interval between successive
+completions within the first 64 chunks.

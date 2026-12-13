@@ -4,7 +4,7 @@
 type deliveryControl struct {
     flightOnly, rapid, pulse, balance, catchup bool
     ledger, boost, bounded, slope bool
-    trim, lease, sampleFlight bool
+    trim, lease, revoke, sampleFlight bool
     lastFlight time.Duration
     acknowledged congestion.ByteCount
     startDelay time.Duration
@@ -43,7 +43,7 @@ func (d *deliveryControl) observe(now, base, smooth time.Duration, ceiling conge
     interval := max(80*time.Millisecond, 2*base)
     // Revoke the premium on the first congested ACK, without waiting
     // for the rate estimator. Require two clean intervals to renew.
-    if d.lease && smooth-base >= max(3*time.Millisecond, base/12) {
+    if d.revoke && smooth-base >= max(3*time.Millisecond, base/12) {
         d.boost, d.clean = false, false
     }
     if d.compensate {

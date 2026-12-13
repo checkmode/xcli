@@ -594,3 +594,33 @@ func TestFlightLease(t *testing.T) {
     d.charge(now, cap/10, cap)
     if d.boost || d.bank != 0 || s.GetCongestionWindow() != 315000 { t.Fatal("exhausted lease") }
 }
+
+func TestIndependentWindowAndRevocation(t *testing.T) {
+    const cap = 7864320
+    for _, tc := range []struct {
+        name string
+        narrow, revoke bool
+    }{
+        {"base", false, false}, {"elastic", true, false},
+        {"revoke", false, true}, {"lease", true, true},
+    } {
+        t.Run(tc.name, func(t *testing.T) {
+            t.Setenv("XCLI_PACING_FIXTURE", "bounded")
+            t.Setenv("XCLI_FLIGHT_LIMIT", tc.name)
+            s := NewBrutalSender(cap, false)
+            s.SetRTTStatsProvider(pacingRTT{})
+            d := s.trial
+            want := congestion.ByteCount(393216)
+            if tc.narrow { want = 330301 }
+            if s.GetCongestionWindow() != want { t.Fatal("initial cap") }
+            d.last, d.start = time.Second, time.Second
+            d.boost, d.clean, d.bank = true, true, time.Second/2
+            if s.GetCongestionWindow() != 393216 { t.Fatal("premium cap") }
+            d.observe(time.Second+time.Millisecond, 40*time.Millisecond, 44*time.Millisecond, cap,
+                []congestion.AckedPacketInfo{{BytesAcked: 1400}})
+            if d.boost == tc.revoke || d.clean == tc.revoke { t.Fatal("revocation") }
+            if !tc.revoke { want = 393216 }
+            if s.GetCongestionWindow() != want { t.Fatal("after feedback") }
+        })
+    }
+}

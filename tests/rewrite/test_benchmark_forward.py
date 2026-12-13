@@ -298,6 +298,7 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-catchup", "dial-hy2-catchup-step", "dial-hy2-catchup-weak", "dial-hy2-catchup-late",
                 "dial-hy2-balance", "dial-hy2-balance-step", "dial-hy2-balance-weak",
                 "dial-hy2-balance-fixed", "dial-hy2-balance-late",
+                *(f"dial-hy2-cross-{suffix}" for suffix in ("step", "trace", "far", "weak")),
                 *(f"dial-hy2-lease-{suffix}" for suffix in ("steady", "step", "trace", "far", "weak")),
                 *(f"dial-hy2-margin-{suffix}" for suffix in ("steady", "step", "trace", "far", "weak")),
                 *(f"dial-hy2-timing-{suffix}" for suffix in ("shift", "phase", "sham")),
@@ -412,11 +413,14 @@ class EdgeModes(unittest.TestCase):
                                              ("recovery", "mapped") if r["RESERVE"] == "warm" else ("off", "stock"))
                         continue
                     self.assertTrue(all(r["FACTOR"] == "0" for r in rows))
-                    if mode.startswith(("dial-hy2-margin-", "dial-hy2-lease-")):
+                    if mode.startswith(("dial-hy2-margin-", "dial-hy2-lease-", "dial-hy2-cross-")):
                         lease = mode.startswith("dial-hy2-lease-")
-                        self.assertTrue(all(r["LEASE"] == str(int(lease)) for r in rows))
+                        cross = mode.startswith("dial-hy2-cross-")
+                        self.assertTrue(all(r["LEASE"] == ("2" if cross else str(int(lease))) for r in rows))
                         b = "lease" if lease else "trim"
-                        self.assertEqual([r["FLIGHT_LIMIT"] for r in rows], ["base", b, b, "base", "base", b])
+                        order = ("base elastic lease revoke revoke lease elastic base elastic base revoke lease".split()
+                                 if cross else ["base", b, b, "base", "base", b])
+                        self.assertEqual([r["FLIGHT_LIMIT"] for r in rows], order)
                         for r in rows:
                             self.assertEqual(r["FLIGHT_TRACE"], str(int(mode.endswith("trace"))))
                             self.assertEqual(r["DROP_TEST"], "off" if mode.endswith("steady") else

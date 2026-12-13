@@ -186,6 +186,31 @@ class Shared(unittest.TestCase):
                 compare(rows, "lease-trace", "a"*64)
             point[k] = old
 
+        from copy import deepcopy
+        from check_share import CROSS_ORDER
+        matrix = []
+        for arm in CROSS_ORDER:
+            source = rows[0] if arm in ("base", "revoke") else rows[1]
+            case = deepcopy(source)
+            case.update(margin=arm, cross_window=True)
+            delta = {"base": 0, "elastic": 5, "revoke": 10, "lease": 17}[arm]
+            for probe in case["peers"][1]["fresh"]:
+                probe[1] += delta*10**6
+            matrix.append(case)
+        r = compare(matrix, "cross-trace", "a"*64)
+        self.assertEqual(len(r["blocks"]), 3)
+        for effect in r["blocks"]:
+            self.assertEqual(effect["peer95"], dict(window=5, revoke=10, both=17, interaction=2,
+                                                    window_with_revoke=7, revoke_with_window=12))
+        for wrong in (matrix[:-1], matrix[1:]+matrix[:1]):
+            with self.assertRaises(ValueError):
+                compare(wrong, "cross-trace", "a"*64)
+        matrix[1]["flight"][0][6] = 45000000
+        compare(matrix, "cross-trace", "a"*64)
+        matrix[3]["flight"][0][6] = 45000000
+        with self.assertRaises(ValueError):
+            compare(matrix, "cross-trace", "a"*64)
+
     def test_shifted_capacity(self):
         from check_share import TIMING_PAIRS, SCHEDULES
         for mode, (a, b) in TIMING_PAIRS.items():

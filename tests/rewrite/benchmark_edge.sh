@@ -236,6 +236,7 @@ case "${1:-baseline}" in
             if [ "$reserve" = warm ]; then group=recovery meter=mapped; fi
             run_case 1 hysteria 0 "$loss" 0
         done ;;
+    dial-hy2-cross-step|dial-hy2-cross-far|dial-hy2-cross-trace|dial-hy2-cross-weak|\
     dial-hy2-lease-step|dial-hy2-lease-far|dial-hy2-lease-steady|dial-hy2-lease-trace|dial-hy2-lease-weak|\
     dial-hy2-margin-step|dial-hy2-margin-far|dial-hy2-margin-steady|dial-hy2-margin-trace|dial-hy2-margin-weak)
         test -n "${BENCH_TRIAL_SERVER:-}"
@@ -247,6 +248,14 @@ case "${1:-baseline}" in
             *-trace) flight_trace=1 ;;
             *-weak) loss=0.25% ;;
             *-far) drop_test=far ;;
+        esac
+        case "$1" in
+            dial-hy2-cross-*)
+                lease=2
+                for margin in base elastic lease revoke revoke lease elastic base elastic base revoke lease; do
+                    run_case 1 hysteria 0 "$loss" 0
+                done
+                exit 0 ;;
         esac
         candidate=trim
         case "$1" in dial-hy2-lease-*) candidate=lease lease=1 ;; esac
