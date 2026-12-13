@@ -345,3 +345,80 @@ func TestCatchupUsesCurrentBulkPeriod(t *testing.T) {
 		t.Fatal("echoes retained old progress", s.progress)
 	}
 }
+
+func TestPulseRecoveryGate(t *testing.T) {
+	const cap = 7500000
+	const base = 40 * time.Millisecond
+	for _, tc := range []struct {
+		mode  string
+		delay time.Duration
+		count congestion.ByteCount
+		clean bool
+		want  congestion.ByteCount
+	}{
+		{"rapid", 0, 200000, true, 5000000},
+		{"pulse", 0, 200000, true, 6250000},
+		{"pulse", 2 * time.Millisecond, 200000, true, 5000000},
+		{"pulse", 0, 160000, true, 5000000},
+		{"pulse", 0, 200000, false, 5000000},
+	} {
+		t.Setenv("XCLI_PACING_FIXTURE", tc.mode)
+		d := NewBrutalSender(cap, false).trial
+		d.start, d.last, d.rate, d.clean = time.Second, time.Second, 5000000, tc.clean
+		d.observe(time.Second+base, base, base+tc.delay, cap, []congestion.AckedPacketInfo{{BytesAcked: tc.count}})
+		if d.rate != tc.want || d.compensate || d.balance {
+			t.Fatal(tc, d.rate)
+		}
+	}
+}
+
+func TestPulseBackoffAndSilence(t *testing.T) {
+	const cap = 7500000
+	t.Setenv("XCLI_PACING_FIXTURE", "pulse")
+	for _, base := range []time.Duration{20 * time.Millisecond, 40 * time.Millisecond, 120 * time.Millisecond} {
+		d := NewBrutalSender(cap, true).trial
+		now := time.Second
+		step := max(40*time.Millisecond, base)
+		feed := func(delta, delay time.Duration, n congestion.ByteCount) {
+			now += delta
+			d.observe(now, base, base+delay, cap, []congestion.AckedPacketInfo{{BytesAcked: n}})
+			if d.rate > cap || d.rate < cap/10 {
+				t.Fatal("bounds", d.rate)
+			}
+		}
+		feed(0, 0, 100)
+		feed(2*step, base, 20000)
+		if d.rate != cap*55/100 {
+			t.Fatal("queue backoff", d.rate)
+		}
+		feed(2*step, 0, 1200000)
+		if !d.clean {
+			t.Fatal("missing full sample")
+		}
+		prev := d.rate
+		feed(step-1, 0, 1200000)
+		if d.rate != prev {
+			t.Fatal("early probe")
+		}
+		feed(1, 0, 10)
+		if d.rate != prev+prev/4 {
+			t.Fatal("half window", d.rate)
+		}
+		prev = d.rate
+		feed(step, base, 1200000)
+		if d.rate != prev {
+			t.Fatal("short queued sample was accepted")
+		}
+		feed(step, base, 1200000)
+		if d.rate >= prev || d.clean {
+			t.Fatal("queue reaction")
+		}
+		feed(2*step, 0, 1200000)
+		prev = d.rate
+		feed(7*step, 0, 100)
+		feed(step, 0, 1200000)
+		if d.rate != prev || d.clean {
+			t.Fatal("reused clean signal across idle period")
+		}
+	}
+}

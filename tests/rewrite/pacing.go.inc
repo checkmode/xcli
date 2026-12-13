@@ -2,7 +2,7 @@
 // Per connection, only enabled in the isolated trial. Do not infer capacity
 // from tiny application-limited ACK bursts or count idle time as delivery.
 type deliveryControl struct {
-    flightOnly, rapid, balance, catchup bool
+    flightOnly, rapid, pulse, balance, catchup bool
     progress congestion.ByteCount
     bulkAt time.Duration
     clean, compensate, carry, stalled bool
@@ -46,7 +46,17 @@ func (d *deliveryControl) observe(now, base, smooth time.Duration, ceiling conge
     d.last = now
     for _, p := range packets { d.delivered += p.BytesAcked }
     elapsed := now-d.start
-    if elapsed < interval { return }
+    // A recent clean delivery sample permits one-RTT feedback while
+    // recovering. Keep the full window for any queueing or thin sample.
+    window := interval
+    if d.pulse && d.clean && d.rate < ceiling && smooth-base < max(time.Millisecond, base/24) {
+        short := interval/2
+        if elapsed >= short && d.delivered >= 16*1024 &&
+            float64(d.delivered) >= float64(d.rate)*elapsed.Seconds()*0.9 {
+            window = short
+        }
+    }
+    if elapsed < window { return }
     defer func() { d.start, d.delivered = now, 0 }()
     previous := d.clean
     d.clean = false

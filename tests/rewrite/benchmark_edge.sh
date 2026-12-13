@@ -137,6 +137,7 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
+    dial-hy2-duet|dial-hy2-duet-step|\
     dial-hy2-catchup|dial-hy2-catchup-late|dial-hy2-catchup-step|dial-hy2-catchup-weak|\
     dial-hy2-balance-late|dial-hy2-balance|dial-hy2-balance-weak|dial-hy2-balance-step|dial-hy2-balance-fixed|\
     dial-hy2-share|dial-hy2-share-weak|dial-hy2-share-step|dial-hy2-share-fixed)
@@ -150,6 +151,7 @@ case "${1:-baseline}" in
         esac
         a=stock b=rapid
         case "$1" in
+            dial-hy2-duet*) a=rapid b=pulse ;;
             dial-hy2-balance*) a=rapid b=balance ;;
             dial-hy2-catchup*) a=balance b=catchup ;;
         esac
@@ -161,6 +163,7 @@ case "${1:-baseline}" in
         flow=3 flow_cap=100 exit_edge=1 exit_delay=20 step=1 wave=1 compensation=0 windows=45
         control=${1##*-}
         run_case 1 hysteria 0 0% 0 ;;
+    dial-hy2-wave-pulse|dial-hy2-wave-pulse-weak|dial-hy2-wave-pulse-narrow|dial-hy2-wave-pulse-steady|\
     dial-hy2-wave-carry|dial-hy2-wave-carry-pair|dial-hy2-wave-carry-direct| \
     dial-hy2-wave-carry-weak|dial-hy2-wave-carry-narrow| \
     dial-hy2-wave-credit-pair|dial-hy2-wave-credit-narrow|dial-hy2-wave-credit| \
@@ -172,6 +175,7 @@ case "${1:-baseline}" in
         baseline=stock
         candidate=${1#dial-hy2-wave-}
         candidate=${candidate%%-*}
+        if [ "$candidate" = pulse ]; then baseline=rapid; fi
         case "$1" in
             *-weak) loss=0.25% ;;
             *-steady) step=0 ;;

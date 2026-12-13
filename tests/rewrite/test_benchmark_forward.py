@@ -279,6 +279,9 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-joint-cut", "dial-hy2-joint-pairs", "dial-hy2-joint-quads",
                 "dial-hy2-joint-boundary", "dial-hy2-joint-feedback",
                 "dial-hy2-fixed", "dial-hy2-fixed-weak",
+                "dial-hy2-duet", "dial-hy2-duet-step",
+                "dial-hy2-wave-pulse", "dial-hy2-wave-pulse-narrow", "dial-hy2-wave-pulse-weak",
+                "dial-hy2-wave-pulse-steady",
                 "dial-hy2-catchup", "dial-hy2-catchup-step", "dial-hy2-catchup-weak", "dial-hy2-catchup-late",
                 "dial-hy2-balance", "dial-hy2-balance-step", "dial-hy2-balance-weak",
                 "dial-hy2-balance-fixed", "dial-hy2-balance-late",
@@ -319,8 +322,10 @@ class EdgeModes(unittest.TestCase):
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
-                    if mode.startswith(("dial-hy2-share", "dial-hy2-balance", "dial-hy2-catchup")):
+                    if mode.startswith(("dial-hy2-share", "dial-hy2-balance", "dial-hy2-catchup", "dial-hy2-duet")):
                         a, b = ("rapid", "balance") if "balance" in mode else ("stock", "rapid")
+                        if "duet" in mode:
+                            a, b = "rapid", "pulse"
                         if "catchup" in mode:
                             a, b = "balance", "catchup"
                         self.assertEqual([r["CONTROL"] for r in rows], [a, b, b, a, a, b])
@@ -342,6 +347,8 @@ class EdgeModes(unittest.TestCase):
                     if mode.startswith("dial-hy2-wave-"):
                         b = mode.split("-")[3]
                         a = {"pair": "rapid", "direct": "credit"}.get(mode.split("-")[-1], "stock")
+                        if b == "pulse":
+                            a = "rapid"
                         self.assertEqual([r["CONTROL"] for r in rows], [a, b, b, a, a, b])
                         for r in rows:
                             self.assertEqual((r["WAVE"], r["FLOW"], r["STREAMS"]), ("1", "3", "1"))

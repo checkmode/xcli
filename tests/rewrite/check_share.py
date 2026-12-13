@@ -5,8 +5,10 @@ from pathlib import Path
 from statistics import median
 
 from check_flow import check, latency, trial, LONG_VOLUME
-from check_wave import SECOND, opens
+from check_wave import SECOND, opens, recovery
 
+DUET = ("duet", "duet-step")
+DUET_ORDER = ("rapid", "pulse", "pulse", "rapid", "rapid", "pulse")
 PROFILES = ("share", "share-weak", "share-step", "share-fixed")
 CATCHUP = ("catchup", "catchup-weak", "catchup-step", "catchup-late")
 CATCHUP_ORDER = ("balance", "catchup", "catchup", "balance", "balance", "catchup")
@@ -69,12 +71,18 @@ def pair(data, profile, digest, arm):
 
 
 def compare(rows, profile, digest):
-    check(profile in PROFILES+BALANCE+CATCHUP and len(rows) == 6, "expected a complete series")
+    check(profile in PROFILES+BALANCE+CATCHUP+DUET and len(rows) == 6, "expected a complete series")
     check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad digest")
     order = BALANCE_ORDER if profile in BALANCE else ORDER
     if profile in CATCHUP:
         order = CATCHUP_ORDER
+    if profile in DUET:
+        order = DUET_ORDER
     runs = [pair(row, profile, digest, arm) for row, arm in zip(rows, order)]
+    if profile in DUET:
+        for run, row in zip(runs, rows):
+            streams = [peer["events"][0]["streams"][0] for peer in row["peers"]]
+            run["recovery"] = recovery(streams, row["changes"])
     arms, gains = [], []
     for name in order[:2]:
         group = [r for r in runs if r["control"] == name]
@@ -108,7 +116,7 @@ def compare(rows, profile, digest):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=PROFILES+BALANCE+CATCHUP)
+    parser.add_argument("profile", choices=PROFILES+BALANCE+CATCHUP+DUET)
     parser.add_argument("path", type=Path)
     parser.add_argument("digest")
     args = parser.parse_args()

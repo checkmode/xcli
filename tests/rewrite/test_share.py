@@ -107,3 +107,16 @@ class Shared(unittest.TestCase):
         self.assertEqual([p["peer_finish_change_ms"] for p in report["gain_pct"]], [[300, -200]]*3)
         with self.assertRaises(ValueError):
             compare(rows, "balance", "a"*64)
+
+    def test_duet_is_a_shared_rapid_control(self):
+        from check_share import DUET_ORDER
+        rows = [fixture(c) for c in DUET_ORDER]
+        x = compare(rows, "duet", "a"*64)
+        self.assertEqual(x["runs"][0]["recovery"], [])
+        for profile in ("duet-step", "balance", "share"):
+            with self.assertRaises(ValueError):
+                compare(rows, profile, "a"*64)
+        for r in rows:
+            r["changes"] = sample("rapid")["changes"]
+        xs = compare(rows, "duet-step", "a"*64)
+        self.assertEqual(xs["runs"][0]["recovery"][0]["chunks32_ms"], 639)

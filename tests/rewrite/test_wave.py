@@ -103,3 +103,26 @@ class Wave(unittest.TestCase):
                            ("accepts", 75), ("compensation", True)):
             with self.assertRaises(ValueError):
                 stability([rows[0], dict(rows[1], **{key: value})]+rows[2:], "soak-rapid", "a"*64)
+
+
+class Pulse(unittest.TestCase):
+    def test_recovery_excludes_boundaries_and_keeps_misses(self):
+        from check_wave import SECOND, recovery
+        stream = [0, 1, 4*SECOND, 4*SECOND+1, 4*SECOND+2, 6*SECOND, 9*SECOND, 10*SECOND]
+        schedule = [(35, 0, 1), (100, 4*SECOND, 4*SECOND+1),
+                    (25, 6*SECOND, 6*SECOND+1), (100, 8*SECOND, 8*SECOND+1)]
+        windows = recovery([stream]*2, schedule)
+        self.assertEqual(windows[0], dict(half_second=2, one_second=2, chunks32_ms=None))
+        self.assertEqual(windows[1], dict(half_second=0, one_second=2, chunks32_ms=None))
+
+    def test_pulse_is_matched_with_rapid(self):
+        rows = [sample(c) for c in "rapid pulse pulse rapid rapid pulse".split()]
+        x = audit(rows, "pulse", "a"*64)
+        self.assertEqual(x["results"][0]["recovery"][0],
+                         dict(half_second=12, one_second=25, chunks32_ms=1279))
+        for profile in ("rapid", "pulse-narrow", "pulse-weak", "pulse-steady"):
+            with self.assertRaises(ValueError):
+                audit(rows, profile, "a"*64)
+        for r in rows:
+            r["changes"] = []
+        self.assertEqual(audit(rows, "pulse-steady", "a"*64)["results"][0]["recovery"], [])

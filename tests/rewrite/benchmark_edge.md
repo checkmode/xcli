@@ -1614,3 +1614,46 @@ both clients. Subtract the actual socket open start from the completion
 timestamp independently for each transfer, then sum the two durations.
 This excludes the intentional two-second delay. Positive changes mean
 more combined waiting even if the final user finishes sooner.
+
+### Shorter recovery feedback with independent senders
+
+Pulse compares against Rapid using the same 60 Mbps configured rate
+and the same flight limit. The normal observation interval is the
+larger of 80 ms and two minimum RTTs. While below the ceiling Pulse
+can evaluate after half an interval only if the last sample was clean,
+current excess smoothed RTT is below max(1 ms, minimum RTT / 24),
+the sample covers at least 16 KiB, and observed delivery is at least
+90% of the current pacing rate. No credit, cross-user state or change
+to the client's BBR algorithm is enabled.
+
+Use the pinned Xray source and private Linux lab described above.
+Run from tests/rewrite with Go 1.27.5 and an empty output directory.
+
+```sh
+set -e
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 python3 build_pacing.py "$XRAY_SOURCE" "$OUT/pacing"
+sha=$(shasum -a 256 "$OUT/pacing" | cut -d ' ' -f1)
+for m in pulse pulse-weak pulse-narrow pulse-steady; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-wave-$m" --trial-server "$OUT/pacing" > "$OUT/$m.jsonl"
+    python3 check_wave.py "$m" "$OUT/$m.jsonl" "$sha" > "$OUT/$m.json"
+done
+for m in duet duet-step; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-$m" --trial-server "$OUT/pacing" > "$OUT/$m.jsonl"
+    python3 check_share.py "$m" "$OUT/$m.jsonl" "$sha" > "$OUT/$m.json"
+done
+```
+
+The solo modes use the previous wave workload. Narrow restores 65 Mbps
+instead of 100. Weak uses 0.25% access loss. Steady and duet omit
+capacity changes. Duet and duet-step use the two-user fixture. Each
+profile runs Rapid/Pulse, Pulse/Rapid and Rapid/Pulse.
+
+The recovery arrays count completed 256 KiB chunks in the first
+500 ms and 1000 ms from the actual end of each restore command. The
+32nd completion is timed from that same origin. Exclude completions
+exactly at the origin or at the next command start. Stop at the earlier
+of two seconds and that next command. A null time means fewer than
+32 completions within the window. For dual clients merge application
+completion timestamps in order. The first chunk per stream can include
+bytes delivered before the change. The metric counts progress visible
+to the application and cannot tell when individual packets were sent.

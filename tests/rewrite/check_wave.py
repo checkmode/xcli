@@ -6,12 +6,30 @@ from statistics import median
 
 from check_flow import compare, check, latency, trial, resources, summarize
 
-MODES = ("adaptive", "flight", "rapid", "rapid-weak", "rapid-steady", "rapid-fixed",
+PULSE = ("pulse", "pulse-weak", "pulse-narrow", "pulse-steady")
+MODES = PULSE + ("adaptive", "flight", "rapid", "rapid-weak", "rapid-steady", "rapid-fixed",
          "credit", "credit-weak", "credit-steady", "credit-fixed", "credit-narrow", "credit-pair",
          "carry", "carry-pair", "carry-direct", "carry-weak", "carry-narrow")
 SECOND = 10**9
 WINDOWS = {"initial": (0, 2), "drop1": (2, 4), "restore1": (4, 6),
            "drop2": (6, 8), "restore2": (8, 9)}
+
+
+def recovery(streams, changes):
+    # Measure application delivery after the actual tc completion. Include
+    # the first partial chunk and stop before the next change or 2 s.
+    chunks = sorted(t for s in streams for t in s[2:-1])
+    windows = []
+    for index in range(1, len(changes), 2):
+        start = changes[index][2]
+        stop = start+2*SECOND
+        if index+1 < len(changes):
+            stop = min(stop, changes[index+1][1])
+        points = [t-start for t in chunks if start < t < stop]
+        windows.append(dict(half_second=sum(t <= SECOND//2 for t in points),
+                            one_second=sum(t <= SECOND for t in points),
+                            chunks32_ms=round(points[31]/1e6, 3) if len(points) >= 32 else None))
+    return windows
 
 
 def opens(row, steady, *, reused=False, restore=100):
@@ -81,12 +99,16 @@ def audit(rows, mode, digest):
           "wrong compensation")
     candidate = mode.split("-")[0]
     baseline = {"pair": "rapid", "direct": "credit"}.get(mode.split("-")[-1], "stock")
+    if mode in PULSE:
+        baseline = "rapid"
     report = compare(rows, "0.25%" if mode.endswith("-weak") else "0%", mode="cap",
                      controller=candidate, baseline=baseline)
     report.update(profile=mode, digest=digest)
     for row, result in zip(rows, report["results"]):
         restore = 65 if mode.endswith("-narrow") else 100
         result.update(control=row["control"], **opens(row, mode.endswith("-steady"), restore=restore))
+        if mode in PULSE:
+            result["recovery"] = recovery(row["events"][0]["streams"], row["changes"])
     for name, arm in zip((baseline, candidate), report["arms"]):
         group = [r for r in report["results"] if r["control"] == name]
         arm.update(control=name, max_lag_ms=max(r["max_lag_ms"] for r in group))
