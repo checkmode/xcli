@@ -46,6 +46,30 @@ class Wave(unittest.TestCase):
         with self.assertRaises(ValueError):
             standalone(rows, "step", "a"*64, mihomo_digest="b"*64)
 
+    def test_shifted_mihomo_upload(self):
+        from check_wave import standalone
+        rows = [dict(sample(c), core_build=True, compensation=True, client="mihomo",
+                     loss="0.25%", client_sha256="b"*64)
+                for c in "stock bounded bounded stock stock bounded".split()]
+        def measure(delay):
+            return standalone(rows, "weak", "a"*64, mihomo_digest="b"*64, upload_shift=delay)
+        for i, r in enumerate(rows):
+            r["fresh"][0][1] += i
+        base = measure(0)
+        for r in rows:
+            r["upload_shift_s"] = 7
+            t = r["events"][1]["streams"][0]
+            t[:] = [v+7*10**9 for v in t]
+        shifted = measure(7)
+        for k in ("mbps", "middle_mbps", "first_ms", "elapsed_ms", "active"):
+            self.assertEqual(base["arms"][0]["u"][k], shifted["arms"][0]["u"][k])
+        for delay in (0, 3):
+            with self.assertRaises(ValueError):
+                measure(delay)
+        t[0] -= 10**9
+        with self.assertRaises(ValueError):
+            measure(7)
+
     def test_independent_opens(self):
         rows = [sample(c) for c in "stock rapid rapid stock stock rapid".split()]
         for r in rows:
@@ -119,6 +143,28 @@ class Wave(unittest.TestCase):
             for i in range(45):
                 verify_live(a, i)
             job.result()
+
+    def test_cycle(self):
+        from check_wave import standalone
+        rows = []
+        for i, delay in enumerate([0,0,3,0,7,3,3,7,7]*5):
+            r = dict(sample("stock"), window=i, offset_ns=i*40*10**9, upload_shift_s=delay,
+                     client="mihomo", client_sha256="b"*64, core_build=True, loss="0.25%",
+                     compensation=True, accepts=74 if i else 75)
+            r["fresh"][0][1] += i
+            t = r["events"][1]["streams"][0]
+            t[:] = [v+delay*10**9 for v in t]
+            rows.append(r)
+        def audit_cycle():
+            return standalone(rows, "cycle-stock", "a"*64, mihomo_digest="b"*64)
+        self.assertEqual(audit_cycle()["duration_s"], 1800)
+        rows[2]["upload_shift_s"] = 7
+        with self.assertRaises(ValueError):
+            audit_cycle()
+        rows[2]["upload_shift_s"] = 3
+        rows[17]["loss"] = "0%"
+        with self.assertRaises(ValueError):
+            audit_cycle()
 
     def test_continuity(self):
         rows = [dict(sample("rapid"), window=i, offset_ns=i*40*10**9,

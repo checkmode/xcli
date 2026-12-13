@@ -440,6 +440,11 @@ if FLOW and (not EXIT_EDGE or LAYER != "hysteria" or HTTP_EXIT
              or os.getenv("BENCH_FIRST_WAVE") == "1"):
     raise ValueError("flow comparison requires the stock isolated Hysteria2 profile")
 
+UPLOAD_SHIFT = os.getenv("BENCH_UPLOAD_SHIFT", "0")
+if UPLOAD_SHIFT != "0" and not (FLOW and MIHOMO and CORE_BUILD and os.getenv("BENCH_LOSS") == "0.25%"
+        and ((UPLOAD_SHIFT in ("3", "7") and WINDOWS == 1) or (UPLOAD_SHIFT == "cycle" and WINDOWS == 45))):
+    raise ValueError("invalid Mihomo upload timing")
+
 FIRST_WAVE = os.getenv("BENCH_FIRST_WAVE") == "1"
 JOINT = os.getenv("BENCH_JOINT", "off")
 REPAIR = JOINT in ("failure", "late", "quiet", "regular", "resume", "peer")
@@ -1212,10 +1217,16 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
     packet_start = udp_packets()
     start_cpu = time.process_time()
 
+    # Every ordered pair of start offsets occurs once per cyclic block.
+    cycle = (0, 0, 3, 0, 7, 3, 3, 7, 7)
+    shift = cycle[index_window % len(cycle)] if UPLOAD_SHIFT == "cycle" else int(UPLOAD_SHIFT)
     upload_sent = [] if UPLOAD_MIB else None
     light = LIGHT_PEER and shared[2] == 1
 
     def transfer(op, stream):
+        if shift and op == b"u":
+            start_at = origin + (20 + shift)*10**9
+            time.sleep(max(0, (start_at-time.monotonic_ns())/1e9))
         if STAGGER and shared[2] == 1 and op == b"d":
             time.sleep(max(0, (origin+STAGGER*10**9-time.monotonic_ns())/1e9))
         steps = [time.monotonic_ns()] if CHAIN else []
@@ -1292,6 +1303,8 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
             extra.update(core_build=True)
             if MIHOMO:
                 import hashlib
+                if shift or UPLOAD_SHIFT == "cycle":
+                    extra["upload_shift_s"] = shift
                 extra.update(client="mihomo", client_sha256=hashlib.sha256(Path(MIHOMO).read_bytes()).hexdigest())
             if CONTROL in GRID:
                 meter = []

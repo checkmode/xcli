@@ -3126,3 +3126,36 @@ uses a synthetic localhost identity, certificate verification, and one
 MATCH rule sending every request to the Hysteria2 fixture. No live
 profile is imported. The checker rejects missing or mixed client hashes.
 Discard temporary binaries to remove the experiment.
+
+### Mihomo weak upload schedule
+
+Use the same standalone binaries and digest variables as above.
+Keep the 250 ms heartbeat schedule, 40 s window, 64 MiB transfers,
+and access loss of 0.25% per direction. Only the upload worker waits.
+Its start must be within 100 ms of the requested offset. The checker
+excludes this artificial delay from upload goodput, first byte and
+duration, and pre-upload heartbeats from the active sample.
+
+```sh
+set -eu
+for p in now-weak plus3-weak plus7-weak cycle-stock cycle-bounded; do
+    mode=weak
+    shift=0
+    case "$p" in
+        plus3-weak) shift=3 ;;
+        plus7-weak) shift=7 ;;
+        cycle-*) mode=$p ;;
+    esac
+    python3 -B tests/rewrite/run_edge_remote.py "$lab" "dial-hy2-mihomo-$p" \
+        --trial-server ./xray --mihomo ./mihomo --xray "$remote_xray" > "$p.jsonl"
+    python3 -B tests/rewrite/check_wave.py "core-$mode" "$p.jsonl" "$server" \
+        --mihomo-digest "$client" --upload-shift "$shift" > "$p.json"
+done
+```
+
+The first three commands use AB BA AB at second 20, 23 or 27.
+Each cycle command runs one controller on a continuous session for
+45 windows. The nine offsets 0,0,3,0,7,3,3,7,7 repeat five times.
+Each ordered transition occurs once per cyclic block, except the
+final wrap which is absent. Both modes see the same order without
+matched loss seeds. No client timing, queue or routing changes persist.

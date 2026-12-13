@@ -59,7 +59,7 @@ run_case() {
             --setenv="BENCH_EXIT_DELAY=$exit_delay" --setenv="BENCH_RESERVE=$reserve" --setenv=BENCH_EDGE=1 --setenv=BENCH_PROFILE=1 \
             --setenv="BENCH_LAYER=$layer" --setenv="BENCH_STREAMS=$streams" \
             --setenv="BENCH_LOSS=$loss" --setenv="BENCH_WS_MUX=$mux" \
-            --setenv="BENCH_SOAK_SECONDS=$soak" --setenv="BENCH_MIHOMO=$mihomo" \
+            --setenv="BENCH_SOAK_SECONDS=$soak" --setenv="BENCH_MIHOMO=$mihomo" --setenv="BENCH_UPLOAD_SHIFT=${upload_shift:-0}" \
             --setenv="BENCH_FAST=$fast" --setenv="BENCH_FAST_CLIENT=$fast_client" \
             --setenv="BENCH_PARENT_NET=$(readlink /proc/self/ns/net)" \
             --setenv="BENCH_SPIKES=$spikes" --setenv="BENCH_JITTER=$jitter" --setenv="BENCH_ROLLOVER=$rollover" \
@@ -453,17 +453,25 @@ case "${1:-baseline}" in
     dial-hy2-feedback-step|dial-hy2-feedback-weak|dial-hy2-feedback-steady|\
     dial-hy2-grid-step|dial-hy2-grid-weak|dial-hy2-grid-steady|\
     dial-hy2-ceiling-step|dial-hy2-ceiling-weak|dial-hy2-ceiling-steady|\
+    dial-hy2-mihomo-cycle-stock|dial-hy2-mihomo-cycle-bounded|\
+    dial-hy2-mihomo-now-weak|dial-hy2-mihomo-plus3-weak|dial-hy2-mihomo-plus7-weak|\
     dial-hy2-mihomo-step|dial-hy2-mihomo-weak|dial-hy2-mihomo-steady|dial-hy2-mihomo-stock|dial-hy2-mihomo-bounded|\
     dial-hy2-core-step|dial-hy2-core-weak|dial-hy2-core-steady|dial-hy2-core-stock|dial-hy2-core-bounded)
         test -n "${BENCH_TRIAL_SERVER:-}"
         case "$1" in
             dial-hy2-mihomo-*) mihomo=${BENCH_MIHOMO:?expected temporary Mihomo client} ;;
         esac
+        case "$1" in
+            dial-hy2-mihomo-cycle-*) upload_shift=cycle ;;
+            dial-hy2-mihomo-plus3-weak) upload_shift=3 ;;
+            dial-hy2-mihomo-plus7-weak) upload_shift=7 ;;
+        esac
         core_build=1 flow=3 flow_cap=100 exit_edge=1 exit_delay=20 loss=0% step=1 wave=1 compensation=1
         order="stock bounded bounded stock stock bounded"
         case "$1" in
             *-weak) loss=0.25% ;;
             *-steady) step=0 ;;
+            *-cycle-stock|*-cycle-bounded) windows=45 loss=0.25% order=${1##*-} ;;
             *-stock|*-bounded) windows=45 order=${1##*-} ;;
         esac
         case "$1" in

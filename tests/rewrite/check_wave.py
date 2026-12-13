@@ -75,7 +75,7 @@ def opens(row, steady, *, reused=False, restore=100, first_us=62500, timing=None
     return dict(first_ms=latency(times), max_lag_ms=max(lag), windows=windows)
 
 
-def stability(rows, mode, digest, partial=False, *, compensated=False):
+def stability(rows, mode, digest, partial=False, *, compensated=False, cycle=False):
     allowed = ("soak-stock", "soak-rapid") + (("soak-ledger", "soak-bounded") if compensated else ())
     check(mode in allowed, "unknown stability trial")
     check(len(rows) == 45 or (partial and 0 < len(rows) < 45), "incomplete stability run")
@@ -90,7 +90,10 @@ def stability(rows, mode, digest, partial=False, *, compensated=False):
         check(type(start) is int and (start == 0 if not i else end <= start < end+SECOND),
               "discontinuous run")
         end = start+row["elapsed_ns"]
-        result = trial(row, "0%", "cap", 1, 60)
+        if cycle:
+            check(compensated and row.get("upload_shift_s") == (0,0,3,0,7,3,3,7,7)[i%9],
+                  "incorrect weak upload cycle")
+        result = trial(row, "0.25%" if cycle else "0%", "cap", 1, 60)
         result.update(**opens(row, False, reused=i > 0))
         results.append(result)
         samples.extend(row["resources"])
@@ -104,7 +107,13 @@ def stability(rows, mode, digest, partial=False, *, compensated=False):
                             for r in results])
 
 
-def standalone(rows, profile, digest, partial=False, *, mihomo_digest=None):
+def standalone(rows, profile, digest, partial=False, *, mihomo_digest=None, upload_shift=0):
+    cycle = profile in ("cycle-stock", "cycle-bounded")
+    if cycle:
+        check(mihomo_digest and upload_shift == 0, "cycle requires Mihomo without fixed shift")
+    check(cycle or (type(upload_shift) is int and (upload_shift == 0 or (
+        upload_shift in (3, 7) and mihomo_digest and profile == "weak"))
+        and all(r.get("upload_shift_s", 0) == upload_shift for r in rows)), "wrong upload schedule")
     if mihomo_digest is None:
         check(all("client" not in r and "client_sha256" not in r for r in rows),
               "unexpected client override")
@@ -112,10 +121,14 @@ def standalone(rows, profile, digest, partial=False, *, mihomo_digest=None):
         check(len(mihomo_digest)==64 and all(c in "0123456789abcdef" for c in mihomo_digest)
               and all(r.get("client")=="mihomo" and r.get("client_sha256")==mihomo_digest for r in rows),
               "wrong Mihomo client or digest")
-    check(profile in ("step", "steady", "weak", "stock", "bounded"), "invalid standalone profile")
+    check(cycle or profile in ("step", "steady", "weak", "stock", "bounded"), "invalid standalone profile")
     check(rows and all(row.get("core_build") is True and row.get("compensation") is True
                        and "outbound" not in row for row in rows), "expected standalone core")
     check(len({tuple(map(tuple, r["fresh"])) for r in rows}) == len(rows), "repeated request series")
+    if cycle:
+        report = stability(rows, "soak-"+profile[6:], digest, partial, compensated=True, cycle=True)
+        report.update(profile=profile, loss="0.25%")
+        return report
     if profile in ("stock", "bounded"):
         return stability(rows, "soak-"+profile, digest, partial, compensated=True)
     return audit(rows, "bounded" if profile == "step" else "bounded-"+profile, digest)
@@ -162,16 +175,22 @@ def audit(rows, mode, digest):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=MODES+("soak-stock", "soak-rapid", "core-stock", "core-bounded",
-                                              "core-step", "core-weak", "core-steady"))
+                                              "core-step", "core-weak", "core-steady", "core-cycle-stock", "core-cycle-bounded"))
     parser.add_argument("path", type=Path)
     parser.add_argument("digest")
     parser.add_argument("--mihomo-digest", help="expected SHA-256 of uncompressed Mihomo executable")
+    parser.add_argument("--upload-shift", type=int, choices=(0, 3, 7), default=0)
     args = parser.parse_args()
+    if args.upload_shift and not args.mihomo_digest:
+        parser.error("delayed upload requires a Mihomo digest")
     if args.mihomo_digest is not None and not args.mode.startswith("core-"):
         parser.error("Mihomo requires a standalone core comparison")
     rows = [json.loads(line) for line in args.path.read_text().splitlines()]
     if args.mode.startswith("core-"):
-        report = standalone(rows, args.mode[5:], args.digest, mihomo_digest=args.mihomo_digest)
+        report = standalone(rows, args.mode[5:], args.digest, mihomo_digest=args.mihomo_digest,
+                            upload_shift=args.upload_shift)
+        if args.upload_shift:
+            report.update(upload_shift_s=args.upload_shift)
         if args.mihomo_digest:
             report.update(client="mihomo", client_sha256=args.mihomo_digest)
     else:

@@ -15,7 +15,7 @@ CC_ORDER = (60, 0, 0, 60, 60, 0)
 TICK = 250_000_000
 
 
-def event(record, width, op, chain=False, sustained=False, *, offset=0):
+def event(record, width, op, chain=False, sustained=False, *, offset=0, delay=0):
     volume = LONG_VOLUME if sustained else VOLUME
     size = 256//width + 3 if sustained else (10 if chain else 7)
     streams = record["streams"]
@@ -27,6 +27,10 @@ def event(record, width, op, chain=False, sustained=False, *, offset=0):
               and offset <= times[0] < offset+100_000_000 and times[-1] < 20_000_000_000
               and all(b > a for a, b in zip(times, times[1:])), "bad payload milestones")
     extra = {}
+    if delay:
+        check(op == "u" and sustained and not chain and width == 1 and delay == offset,
+              "invalid delayed upload")
+        extra.update(upload_shift_s=delay//10**9)
     if chain:
         t, = streams
         extra.update(prerequisite_ms=[round((t[i+1]-t[i])/1e6, 3) for i in range(2)],
@@ -54,11 +58,11 @@ def event(record, width, op, chain=False, sustained=False, *, offset=0):
         check(type(start) is int and type(finish) is int and previous <= start
               and due <= start < finish < 20_000_000_000, "bad heartbeat sequence")
         previous = finish
-        (active if start < end else idle).append(round((finish-start)/1e6, 3))
+        (active if delay <= start < end else idle).append(round((finish-start)/1e6, 3))
         scheduled.append(round((finish-due)/1e6, 3))
     check(active and idle, "missing active or idle probes")
-    return dict(**extra, mbps=round(8*volume*1000/end, 3), elapsed_ms=round(end/1e6, 3),
-                first_ms=round(first/1e6, 3), last_first_ms=round(max(s[1] for s in streams)/1e6, 3),
+    return dict(**extra, mbps=round(8*volume*1000/(end-delay), 3), elapsed_ms=round((end-delay)/1e6, 3),
+                first_ms=round((first-delay)/1e6, 3), last_first_ms=round((max(s[1] for s in streams)-delay)/1e6, 3),
                 receive_mbps=round(8*volume*1000/(payload_end-first), 3),
                 quarters_ms=[round((t-first)/1e6, 3) for t in boundaries],
                 tail_ms=round((end-payload_end)/1e6, 3),
@@ -101,6 +105,11 @@ def summarize(group):
 
 
 def trial(row, loss, mode, width, rate, exit_rtt=40, digest=None, arm=None, *, shared=False, download_offset=0):
+    shift = row.get("upload_shift_s", 0)
+    check(type(shift) is int and (shift == 0 or (
+        shift in (3, 7) and row.get("client") == "mihomo" and row.get("core_build") is True
+        and mode == "cap" and loss == "0.25%" and not shared)), "invalid upload timing")
+    delay = shift*10**9
     chain = digest is not None
     sustained = mode != "short"
     volume = LONG_VOLUME if sustained else VOLUME
@@ -126,7 +135,8 @@ def trial(row, loss, mode, width, rate, exit_rtt=40, digest=None, arm=None, *, s
     else:
         check("cap_mbps" not in row and "queues" not in row, "unexpected access cap")
     return dict(**extra, width=width, usage=usage, packets=row["packets"],
-                **{op: event(r, width, op, chain, sustained, offset=download_offset if op == "d" else 0)
+                **{op: event(r, width, op, chain, sustained, offset=download_offset if op == "d" else delay,
+                             delay=delay if op == "u" else 0)
                    for op, r in zip("du", row["events"])})
 
 
