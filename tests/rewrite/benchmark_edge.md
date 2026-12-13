@@ -3461,10 +3461,42 @@ python3 -B tests/rewrite/check_hy2_scoped_soak.py stock.jsonl bounded.jsonl
 Check the complete series including timing outliers. As a sensitivity
 check also compare the matched window indices where both arms meet
 the pre-existing shaper P99 below 5 ms and probe dispatch below 50 ms.
-No window replacements or reconnects are allowed. The initial executable
-hashing is inside the timer and can delay the first window. Per-process
+No window replacements or reconnects are allowed. The original run included executable
+hashing in the timer. New runs finish hashing before the first window. Per-process
 CPU deltas and RSS pairs list server then client. RSS peaks are sampled
 at about 50 ms intervals and end-of-window RSS is taken after the last
 scheduled heartbeat. The CPU samples exclude the harness and small gaps
 at window boundaries. Report sums of simulated discards in up/down order.
 Stop the temporary processes to remove all traffic and shaping.
+
+### Locating HY2 upload gaps
+
+Use the same offline binaries, isolated links and synthetic targets as in
+the continuous run. For an eight-window diagnostic run, pass
+`--trace-windows 8` to both runners and to the paired checker. The default
+checker still requires 60 windows. For independent runs with client
+phase diagnostics, start two offline Linux containers. In one execute
+the loop below, in the other use the reverse mode choices for each slot.
+For a second series use offset 9 and interchange the container roles.
+
+```sh
+for m in stock bounded stock; do
+  HYSTERIA_BBR_DEBUG=1 python3 -B tests/rewrite/hy2_scoped_soak.py \
+    /lab/stock /lab/candidate "$m" --smoke --upload-offset 10 || exit 1
+done > phase-a.jsonl
+# After collecting both containers at both offsets
+python3 -B tests/rewrite/check_hy2_upload_phases.py stock 10 phase-a.jsonl phase-b.jsonl
+python3 -B tests/rewrite/check_hy2_upload_phases.py bounded 9 offset-a.jsonl offset-b.jsonl
+```
+
+The offset shifts the upload and its associated probes together. All
+timestamps are relative to scheduled upload start. The ms vector contains
+dispatch, opcode write completion, final client write completion, exit
+opcode read, first 64 KiB, first MiB, complete payload, remaining time
+to client completion, total, and maximum exit block gap. Block numbers
+start at one. The remaining time includes socket teardown. The exit
+checks each block before timestamping it. The largest gap includes the
+initial block but excludes waiting for the opcode. Polling client output
+every 5 ms gives observed phase boundaries, subject to scheduling delay.
+Only intervals ending in a recorded phase transition contribute to overlap.
+No packet payloads, real endpoints or raw client logs are exported.

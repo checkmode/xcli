@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import socket
@@ -38,14 +39,36 @@ def wait_until(t):
 
 def upload(port, start):
     wait_until(start)
+    sent = [now()]
     with socket.create_connection((HOST, port), timeout=15) as s:
         s.sendall(b"U")
+        sent.append(now())
         for block in PAYLOAD:
             s.sendall(block)
+            sent.append(now())
         with s.makefile("rb") as reader:
             if reader.read(2) != b"OK":
                 raise RuntimeError("upload failed")
-    return now() - start
+    return now() - start, sent
+
+
+def watch_bbr(log, start, done):
+    # The original client prints wall time with only second precision.
+    # Timestamp observation of its phase changes on the same monotonic clock.
+    events = []
+    with log.open("rb") as reader:
+        wait_until(start - 0.1)
+        if b"[BBRSender]" not in reader.read():
+            raise RuntimeError("no client BBR diagnostics")
+        while True:
+            finished = done.done()
+            for line in reader.readlines():
+                match = re.search(rb"\[BBRSender\].*Phase: (\w+)", line)
+                if match:
+                    events.append([round(now() - start, 6), match[1].decode("ascii")])
+            if finished:
+                return events
+            time.sleep(0.005)
 
 
 def sentinel(s, seq):
@@ -74,7 +97,7 @@ def echo(port, seq, due):
         return [delay, type(exc).__name__, 0]
 
 
-def run(stock, server, mode, count):
+def run(stock, server, mode, count, offset=10):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         target = stack.enter_context(socketserver.ThreadingTCPServer((HOST, 0), Exit))
@@ -106,18 +129,19 @@ def run(stock, server, mode, count):
         stream.sendall(b"S")
         cold = sentinel(stream, 0)
         pool = stack.enter_context(ThreadPoolExecutor(max_workers=32))
-        started = now()
         print(
             json.dumps(
                 dict(
                     mode=mode,
                     windows=count,
+                    upload_offset=offset,
                     cold=cold,
                     hashes=[hashlib.sha256(f.read_bytes()).hexdigest() for f in (stock, server)],
                 )
             ),
             flush=True,
         )
+        started = now()
         for index in range(count):
             origin = started + PERIOD * index
             wait_until(origin)
@@ -126,11 +150,15 @@ def run(stock, server, mode, count):
             before = resources(group)
             drops = link.drops.copy()
             down = pool.submit(download, port, origin)
-            up = pool.submit(upload, port, origin + 10)
+            target.upload_trace = []
+            up = pool.submit(upload, port, origin + offset)
+            monitor = None
+            if os.getenv("HYSTERIA_BBR_DEBUG") == "1":
+                monitor = pool.submit(watch_bbr, root / "client.log", origin + offset, up)
             heart = pool.submit(continuous, stream, index, origin)
             checks = []
             peak = [0, 0]
-            schedule = [i * 0.125 for i in range(40)] + [10 + i * 0.25 for i in range(20)]
+            schedule = [i * 0.125 for i in range(40)] + [offset + i * 0.25 for i in range(20)]
             while now() < origin + PERIOD - 0.1:
                 if link.task.done():
                     link.task.result()
@@ -142,7 +170,12 @@ def run(stock, server, mode, count):
                 peak = [max(old, rss) for old, (_, rss) in zip(peak, resources(group))]
                 time.sleep(0.05)
             marks = down.result(timeout=1)
-            seconds = up.result(timeout=1)
+            seconds, sent = up.result(timeout=1)
+            if len(target.upload_trace) != len(PAYLOAD) + 1:
+                raise RuntimeError("missing upload marks")
+            def relative(marks):
+                return [round(t - (origin + offset), 6) for t in marks]
+
             heartbeats = heart.result(timeout=1)
             probes = [r.result(timeout=1) for r in checks]
             after = resources(group)
@@ -155,6 +188,9 @@ def run(stock, server, mode, count):
                         elapsed=now() - started,
                         marks=marks,
                         up=seconds,
+                        bbr=monitor.result(timeout=1) if monitor else None,
+                        sent=relative(sent),
+                        received=relative(target.upload_trace),
                         heartbeats=heartbeats,
                         probes=probes,
                         peak=peak,
@@ -186,5 +222,10 @@ if __name__ == "__main__":
     parser.add_argument("server", type=Path)
     parser.add_argument("mode", choices=["stock", "bounded"])
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--trace-windows", type=int, choices=range(2, WINDOWS))
+    parser.add_argument("--upload-offset", type=int, choices=range(7, 16), default=10)
     args = parser.parse_args()
-    run(args.stock.resolve(), args.server.resolve(), args.mode, 1 if args.smoke else WINDOWS)
+    if args.smoke and args.trace_windows:
+        parser.error("select one duration")
+    count = 1 if args.smoke else (args.trace_windows or WINDOWS)
+    run(args.stock.resolve(), args.server.resolve(), args.mode, count, args.upload_offset)

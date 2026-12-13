@@ -42,9 +42,14 @@ class Exit(socketserver.BaseRequestHandler):
                 for block in PAYLOAD:
                     self.request.sendall(block)
             elif op == b"U":
+                trace = getattr(self.server, "upload_trace", None)
+                if trace is not None:
+                    trace.append(now())
                 for block in PAYLOAD:
                     if r.read(len(block)) != block:
                         raise RuntimeError("upload mismatch")
+                    if trace is not None:
+                        trace.append(now())
                 self.request.sendall(b"OK")
             elif op == b"S":
                 while token := r.read(16):

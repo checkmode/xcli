@@ -18,12 +18,42 @@ def number(value, minimum=0):
     return type(value) in (int, float) and math.isfinite(value) and value >= minimum
 
 
+def upload_phases(w):
+    sent, received = w.get("sent"), w.get("received")
+    for series, length in ((sent, 194), (received, 193)):
+        require(isinstance(series, list) and len(series) == length)
+        require(all(number(v) for v in series) and series == sorted(series))
+        require(series[-1] <= w["up"] + 0.000001)
+    require(sent[0] <= received[0])
+    gap, block = max((b - a, i) for i, (a, b) in enumerate(zip(received, received[1:]), 1))
+    events = w.get("bbr")
+    if events is not None:
+        require(isinstance(events, list))
+        last = -0.2
+        for t, phase in events:
+            require(number(t, last) and t <= w["up"] + 0.1)
+            require(phase in ("PROBE_RTT", "PROBE_BW", "STARTUP", "DRAIN"))
+            last = t
+    return dict(
+        index=w["index"],
+        bbr=events,
+        gap_seconds=received[block - 1:block + 1],
+        ms=[round(v * 1000, 3) for v in (
+            sent[0], sent[1], sent[-1], received[0], received[1], received[16],
+            received[-1], w["up"] - received[-1], w["up"], gap,
+        )],
+        gap_block=block,
+    )
+
+
 def check_window(w, i):
     require(w["index"] == i)
     require(-0.11 <= w["elapsed"] - (i + 1) * PERIOD <= 0.51)
     m = w["marks"]
     require(len(m) == 192 and sorted(m) == m and all(number(t) for t in m) and 0 < m[0] < m[-1] < 30)
     require(0 < w["up"] < 20 and number(w["lag99"]))
+    if "sent" in w or "received" in w:
+        upload_phases(w)
     require(len(w["probes"]) == len(w["heartbeats"]) == 60)
     for delay, lat, size in w["probes"]:
         require(number(delay))
@@ -50,15 +80,16 @@ def check_window(w, i):
     require(type(w["replied"]) is int and 0 <= w["replied"] <= (i + 1) * 60)
 
 
-def check(data, mode):
-    require(len(data) == COUNT + 2)
+def check(data, mode, count=COUNT):
+    require(len(data) == count + 2)
     head, *windows, end = data
+    require(head.get("upload_offset", 10) in range(7, 16))
     require(head["mode"] == end["mode"] == mode)
-    require(head["windows"] == COUNT and number(head["cold"]) and head["cold"] > 0)
+    require(head["windows"] == count and number(head["cold"]) and head["cold"] > 0)
     require(len(set(head["hashes"])) == len(head["hashes"]) == 2)
     require(all(re.fullmatch("[0-9a-f]{64}", s) for s in head["hashes"]))
-    require(number(end["elapsed"], PERIOD * COUNT) and number(end["final"]) and end["final"] > 0)
-    require(len({tuple(w["marks"]) for w in windows}) == COUNT)
+    require(number(end["elapsed"], PERIOD * count) and number(end["final"]) and end["final"] > 0)
+    require(len({tuple(w["marks"]) for w in windows}) == count)
     replies = 0
     good = 0
     for i, w in enumerate(windows):
@@ -66,7 +97,7 @@ def check(data, mode):
         good += sum(n > 0 for _, _, n in w["probes"])
         require(w["replied"] >= max(replies, good))
         replies = w["replied"]
-    require(replies <= end["replied"] <= COUNT * 60)
+    require(replies <= end["replied"] <= count * 60)
     return windows
 
 
@@ -115,6 +146,7 @@ def timing_ok(w):
 
 
 def compare(stock, bounded):
+    require(stock[0].get("upload_offset", 10) == bounded[0].get("upload_offset", 10))
     require(stock[0]["hashes"] == bounded[0]["hashes"])
     a = check(stock, "stock")
     b = check(bounded, "bounded")
@@ -133,7 +165,21 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("stock", "bounded"):
         p.add_argument(name, type=Path)
+    p.add_argument("--trace-windows", type=int, choices=range(1, COUNT + 1))
     args = p.parse_args()
-    compare(
-        *[[json.loads(line) for line in f.read_text().splitlines()] for f in (args.stock, args.bounded)]
-    )
+    pair = [[json.loads(line) for line in f.read_text().splitlines()] for f in (args.stock, args.bounded)]
+    if args.trace_windows:
+        require(pair[0][0].get("upload_offset", 10) == pair[1][0].get("upload_offset", 10))
+        require(pair[0][0]["hashes"] == pair[1][0]["hashes"])
+        seen = set()
+        for mode, data in zip(("stock", "bounded"), pair):
+            windows = check(data, mode, args.trace_windows)
+            for w in windows:
+                trace = upload_phases(w)
+                key = tuple(w["received"])
+                require(key not in seen)
+                seen.add(key)
+                print(mode, json.dumps(trace))
+            print(mode, "all", json.dumps(stats(windows)))
+    else:
+        compare(*pair)
