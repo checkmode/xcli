@@ -1878,3 +1878,14 @@ sha=$(shasum -a 256 "$OUT/paired" | cut -d ' ' -f1)
 python3 run_edge_remote.py "$LAB_HOST" dial-ledger-paths --trial-server "$OUT/paired" > "$OUT/ledger-paths.jsonl"
 python3 check_dial.py ledger-paths "$sha" "$OUT/ledger-paths.jsonl" > "$OUT/ledger-paths.json"
 ```
+
+### Sustained flight bounds
+
+Use the 3d0d55d paired build for all arms with compensation enabled.
+Run the sustained procedure above with stock, ledger and bounded.
+The launcher and verifier accept dial-hy2-sustain-bounded and
+sustain-bounded respectively. The short Ledger comparison still uses
+Rapid as its middle arm. Verify 45 consecutive windows, the persistent
+sentinel, cumulative exit counts and all four transition positions.
+Compare each arm's first and last five window peaks and final FD
+counts as well as pooled latency and per-transfer median goodput.

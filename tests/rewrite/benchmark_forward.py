@@ -217,9 +217,7 @@ if GROUP == "rebound" and FACTOR != 5:
 if FACTOR == 5 and not (WINDOWS == 3 and CONTROL == "rapid" and RESERVE == "warm"
                         and GROUP in ("recovery", "rebound") and METER == "mapped"):
     raise ValueError("invalid repeated burst arm")
-if CONTROL == "bounded" and FACTOR != 6:
-    raise ValueError("bounded requires a traced trial")
-if CONTROL == "ledger" and FACTOR not in (6, 7):
+if CONTROL in ("ledger", "bounded") and FACTOR not in (6, 7):
     raise ValueError("invalid ledger trial")
 if FACTOR in (6, 7) and (WINDOWS != (1 if FACTOR == 6 else 45) or RESERVE != "warm"):
     raise ValueError("invalid trace trial")

@@ -80,7 +80,17 @@ class Factor(unittest.TestCase):
         self.assertEqual(continuous(rows, "sustain-ledger", "a"*64)["windows"], 45)
         with self.assertRaises(ValueError):
             continuous(rows, "sustain-stock", "a"*64)
+        from check_ledger import sustain
+        with self.assertRaises(ValueError):
+            sustain(rows, "sustain-bounded", "a"*64)
+        for row in rows:
+            row["control"] = "bounded"
+        self.assertEqual(sustain(rows, "sustain-bounded", "a"*64)["windows"], 45)
         rows[-1]["compensation"] = False
+        with self.assertRaises(ValueError):
+            sustain(rows, "sustain-bounded", "a"*64)
+        for row in rows:
+            row["control"] = "ledger"
         with self.assertRaises(ValueError):
             continuous(rows, "sustain-ledger", "a"*64)
 

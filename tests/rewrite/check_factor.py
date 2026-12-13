@@ -72,7 +72,7 @@ def endurance(rows, profile, digest, *, partial=False):
 
 
 def continuous(rows, profile, digest, *, partial=False, group=None):
-    compensated = profile in ("sustain-stock", "sustain-rapid", "sustain-ledger")
+    compensated = profile in ("sustain-stock", "sustain-rapid", "sustain-ledger", "sustain-bounded")
     if compensated:
         check(group is None, "wrong sustained group")
         sender, policy = profile.split("-")[1], "warm"

@@ -62,7 +62,7 @@ def opens(row, steady, *, reused=False, restore=100):
 
 
 def stability(rows, mode, digest, partial=False, *, compensated=False):
-    allowed = ("soak-stock", "soak-rapid") + (("soak-ledger",) if compensated else ())
+    allowed = ("soak-stock", "soak-rapid") + (("soak-ledger", "soak-bounded") if compensated else ())
     check(mode in allowed, "unknown stability trial")
     check(len(rows) == 45 or (partial and 0 < len(rows) < 45), "incomplete stability run")
     check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "invalid digest")

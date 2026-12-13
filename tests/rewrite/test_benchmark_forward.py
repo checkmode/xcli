@@ -281,7 +281,7 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-fixed", "dial-hy2-fixed-weak",
                 *(f"dial-hy2-bounded-{case}" for case in ("step", "weak", "narrow", "steady")),
                 *(f"dial-hy2-ledger-{case}" for case in ("step", "steady", "weak", "fixed", "narrow")),
-                *(f"dial-hy2-sustain-{arm}" for arm in ("stock", "rapid", "ledger")),
+                *(f"dial-hy2-sustain-{arm}" for arm in ("stock", "rapid", "ledger", "bounded")),
                 "dial-hy2-rebound",
                 "dial-hy2-factor-soak-stock", "dial-hy2-factor-soak-rapid", "dial-hy2-factor-soak-both",
                 *(f"dial-hy2-factor-{case}-{i}" for case in ("weak", "steady", "step", "fixed") for i in range(1, 4)),

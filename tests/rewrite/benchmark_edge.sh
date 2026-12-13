@@ -137,7 +137,7 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
-    dial-hy2-sustain-stock|dial-hy2-sustain-rapid|dial-hy2-sustain-ledger)
+    dial-hy2-sustain-stock|dial-hy2-sustain-rapid|dial-hy2-sustain-ledger|dial-hy2-sustain-bounded)
         test -n "${BENCH_TRIAL_SERVER:-}"
         flow=3 flow_cap=100 exit_edge=1 exit_delay=20 step=1 wave=1
         plain_path=1 rollover=4 factor=7 windows=45 compensation=1

@@ -9,7 +9,7 @@ from check_flow import LONG_VOLUME, check, latency, summarize
 
 PROFILES = ("step", "weak", "narrow", "fixed", "steady")
 ARMS = ("stock", "rapid", "ledger")
-SUSTAIN = tuple("sustain-"+a for a in ARMS)
+SUSTAIN = tuple("sustain-"+a for a in (*ARMS, "bounded"))
 BOUNDED = tuple("bounded-"+p for p in PROFILES if p != "fixed")
 
 
