@@ -4006,3 +4006,10 @@ client, server and Nginx processes, including shared pages in each.
 The cold value measures the initial exchange after the local readiness
 probe. No-traffic startup is outside these measurements. Arrays give
 nearest-rank P50, P95, P99 and maximum in ms.
+
+The current runner schedules new connections independently of heartbeat
+reads and prior windows. It records heartbeat dispatch lag separately.
+The --legacy verifier option is solely for the archived first experiment
+at c71c7b0, where a slow request could delay the next window. Never pool
+these two scheduler versions. The reported second slot is the planned
+500 ms offset even when launch is late. Check both dispatch lag arrays.

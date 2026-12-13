@@ -10,7 +10,7 @@ class SoakChecks(unittest.TestCase):
         self.begin = dict(cold_ms=220, hz=100, page=4096, usage=usage)
         self.window = dict(tick=0, bulk=[[1, 1001], [0, 2000]],
                            short=[[0, 50], [1, 550]] + [[0, 100]] * 18,
-                           heart=[42] * 10, usage=[usage] * 10)
+                           heart=[42] * 10, heart_lag=[1] * 10, usage=[usage] * 10)
         self.end = dict(elapsed=10.05, usage={k: [101, 200] for k in usage})
         self.final = dict(enabled=True, verified=23, counters=dict(packets=900, drops=2, retrans=1))
 
@@ -28,6 +28,17 @@ class SoakChecks(unittest.TestCase):
         self.assertEqual(result["up"], 16.777)
         self.assertEqual(result["cpu"]["xray"], 1)
         self.assertEqual(result["rss"], 2.344)
+
+    def test_legacy_requires_explicit_mode(self):
+        del self.window["heart_lag"]
+        with self.assertRaises(ValueError):
+            check(self.serial(), 10, True)
+        self.assertNotIn("heart_lag", summary(check(self.serial(), 10, True, legacy=True)))
+
+    def test_heartbeat_delay(self):
+        self.window["heart_lag"][4] = 50
+        with self.assertRaises(ValueError):
+            check(self.serial(), 10, True)
 
     def test_duration(self):
         self.end["elapsed"] = 9.99

@@ -23,7 +23,7 @@ def durations(records, count):
         require(number(lag) and number(elapsed) and 0 <= lag < elapsed, "invalid exchange")
 
 
-def check(text, seconds, enabled):
+def check(text, seconds, enabled, legacy=False):
     require(seconds >= 10 and seconds % 10 == 0, "invalid duration")
     lines = text.splitlines()
     require(lines.count("FINISHED") == 1, "incomplete guest")
@@ -46,6 +46,9 @@ def check(text, seconds, enabled):
         durations(window["short"], 20)
         require(len(window["heart"]) == len(window["usage"]) == 10, "missing heartbeat or resource sample")
         require(all(number(ms) and ms > 0 for ms in window["heart"]), "heartbeat")
+        require(("heart_lag" in window) != legacy, "wrong scheduler")
+        if not legacy:
+            durations(list(zip(window["heart_lag"], window["heart"], strict=True)), 10)
         samples.extend(window["usage"])
     samples.append(end["usage"])
     for name in SERVICES:
@@ -77,6 +80,8 @@ def summary(checked):
                  second=[w["short"][1][1] for w in windows],
                  heart=[t for w in windows for t in w["heart"]],
                  lag=[t for w in windows for t, _ in w["short"]])
+    if "heart_lag" in windows[0]:
+        times["heart_lag"] = [t for w in windows for t in w["heart_lag"]]
     result = dict(enabled=final["enabled"], elapsed=end["elapsed"], verified=final["verified"],
                   cold=begin["cold_ms"], over500=sum(t > 500 for t in short),
                   lag50=sum(t > 50 for w in windows for t, _ in w["short"]),
@@ -97,5 +102,6 @@ if __name__ == "__main__":
     parser.add_argument("log", type=Path)
     parser.add_argument("--seconds", type=int, default=1800)
     parser.add_argument("--early", action="store_true")
+    parser.add_argument("--legacy", action="store_true", help="only for the original window-barrier run")
     args = parser.parse_args()
     print(json.dumps(summary(check(args.log.read_text(), args.seconds, args.early)), sort_keys=True))

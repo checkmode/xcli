@@ -117,31 +117,54 @@ class Soak:
         emit(cold_ms=round(1000 * (now() - cold), 3), hz=os.sysconf("SC_CLK_TCK"),
              page=os.sysconf("SC_PAGE_SIZE"), usage=usage())
         start = now()
-        for tick in range(0, self.seconds, 10):
-            due = start + tick
-            async with asyncio.TaskGroup() as tasks:
-                transfers = [tasks.create_task(self.exchange(due, tick, k)) for k in (b"D", b"U")]
-                shorts = [tasks.create_task(self.exchange(due + i / 2, tick * 2 + i, b"E"))
-                          for i in range(20)]
-                hearts, samples = [], []
-                for i in range(10):
-                    when = due + i
+        end_usage, elapsed = await self.schedule(start, reader, writer)
+        emit(elapsed=elapsed, usage=end_usage)
+        writer.close()
+        await asyncio.sleep(.5)
+
+    async def schedule(self, start, reader, writer):
+        # A window owns measurements, not the lifetime of the next window.
+        pending = asyncio.Queue()
+
+        async def dispatch():
+            for tick in range(0, self.seconds, 10):
+                await until(start + tick)
+                jobs = [pool.create_task(self.exchange(start + tick, tick, k)) for k in (b"D", b"U")]
+                jobs.extend(pool.create_task(self.exchange(start + tick + i / 2, tick * 2 + i, b"E"))
+                            for i in range(20))
+                pending.put_nowait((tick, jobs))
+
+        async def collect():
+            for _ in range(self.seconds // 10):
+                tick, jobs = await pending.get()
+                values = await asyncio.gather(*jobs)
+                times, samples, lag = await beats.get()
+                emit(tick=tick, short=values[2:], bulk=values[:2], heart=times,
+                     heart_lag=lag, usage=samples)
+
+        beats = asyncio.Queue()
+        async with asyncio.TaskGroup() as pool:
+            pool.create_task(dispatch())
+            pool.create_task(collect())
+            for tick in range(0, self.seconds, 10):
+                times, samples, lag = [], [], []
+                for i in range(tick, tick + 10):
+                    when = start + i
                     await until(when)
-                    data = (tick + i).to_bytes(8, "big")
+                    lag.append(round(1000 * (now() - when), 3))
+                    data = i.to_bytes(8, "big")
                     writer.write(data)
                     if await asyncio.wait_for(reader.readexactly(8), 6) != data:
                         raise ValueError("heartbeat")
-                    hearts.append(round(1000 * (now() - when), 3))
+                    times.append(round(1000 * (now() - when), 3))
                     samples.append(usage())
-            emit(tick=tick, short=[t.result() for t in shorts], bulk=[t.result() for t in transfers],
-                 heart=hearts, usage=samples)
-        await until(start + self.seconds)
-        writer.write(b"last")
-        if await reader.readexactly(4) != b"last":
-            raise ValueError("final echo")
-        emit(elapsed=round(now() - start, 4), usage=usage())
-        writer.close()
-        await asyncio.sleep(.5)
+                beats.put_nowait((times, samples, lag))
+            await until(start + self.seconds)
+            writer.write(b"last")
+            if await asyncio.wait_for(reader.readexactly(4), 6) != b"last":
+                raise ValueError("final echo")
+            elapsed = round(now() - start, 4)
+        return usage(), elapsed
 
 
 async def arm(lab, root, seconds, enabled):
