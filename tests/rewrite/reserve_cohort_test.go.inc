@@ -119,3 +119,22 @@ func TestRecoveryProbeMustSucceedBeforeFullRefill(t *testing.T) {
 		t.Fatal("healthy probe did not restore capacity")
 	}
 }
+
+func TestSecondArrival(t *testing.T) {
+	var s secondArrival
+	var b recoveryBudget
+	for _, pair := range [][2]int{{0, 4}, {2000, 0}, {4000, 0}, {4062, 1}, {4063, 0}, {4187, 4}, {6500, 0}, {6600, 4}} {
+		if got := s.admit(&b, time.UnixMilli(int64(pair[0])), false, false); got != pair[1] {
+			t.Fatalf("%v gave %d", pair, got)
+		}
+	}
+	if s.admit(&b, time.UnixMilli(9000), false, false) != 0 {
+		t.Fatal("quiet arrival")
+	}
+	b.resume = time.UnixMilli(11000)
+	for _, ms := range []int64{9062, 10990, 11001, 11050} {
+		if s.admit(&b, time.UnixMilli(ms), false, false) != 0 {
+			t.Fatal("probe during cooldown", ms)
+		}
+	}
+}

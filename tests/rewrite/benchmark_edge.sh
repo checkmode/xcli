@@ -137,6 +137,14 @@ run_case() {
             '
 }
 case "${1:-baseline}" in
+    dial-hy2-rebound)
+        test -n "${BENCH_TRIAL_SERVER:-}"
+        flow=3 flow_cap=100 exit_edge=1 exit_delay=20 step=1 wave=1
+        plain_path=1 rollover=4 factor=5 compensation=0 windows=3
+        control=rapid reserve=warm meter=mapped
+        for group in recovery rebound rebound recovery recovery rebound; do
+            run_case 1 hysteria 0 0% 0
+        done ;;
     dial-hy2-factor-soak-stock|dial-hy2-factor-soak-rapid|dial-hy2-factor-soak-both)
         test -n "${BENCH_TRIAL_SERVER:-}"
         flow=3 flow_cap=100 exit_edge=1 exit_delay=20 step=1 wave=1

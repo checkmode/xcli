@@ -19,7 +19,7 @@ def main():
                "python3", "-Bu", "benchmark_forward.py"]
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as child:
         count = int(os.getenv("BENCH_WINDOWS", "1"))
-        if count not in (1, 45):
+        if count not in (1, 45) and not (count == 3 and os.getenv("BENCH_FACTOR") == "5"):
             raise ValueError("bad duration")
         for index in range(count):
             marker = child.stdout.readline()

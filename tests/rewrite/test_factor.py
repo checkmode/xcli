@@ -73,3 +73,28 @@ class Factor(unittest.TestCase):
         bad[1]["outbound"]["stats"].update(hit=71, miss=78, prepared=75)
         with self.assertRaises(ValueError):
             endurance(bad, "soak-both", "a"*64)
+
+    def test_bursts_exclude_startup_from_after_idle(self):
+        from check_factor import bursts, BURST_ORDER
+        from copy import deepcopy
+        template = fixture()[2]
+        rows = []
+        for group in BURST_ORDER:
+            for i in range(3):
+                row = deepcopy(template)
+                total = 1+74*(i+1)
+                row.update(window=i, offset_ns=i*40*10**9, compensation=False, block=5,
+                           authenticated=total, accepts=total+i+1)
+                row["outbound"]["group"] = group
+                row["outbound"]["stats"].update(hit=70*(i+1), miss=total-70*(i+1),
+                                               stale=i+1, prepared=71*(i+1))
+                if i and group == "rebound":
+                    row["fresh"][1][1] -= 90_000_000
+                rows.append(row)
+        result = bursts(rows, "rebound", "a"*64)
+        self.assertEqual(result["arms"]["rebound"]["second_ms"]["p95"], 160)
+        self.assertEqual(result["arms"]["recovery"]["slow"], 432)
+        self.assertEqual(result["arms"]["rebound"]["slow"], 426)
+        for bad in (rows[:-1], rows[::-1], rows[:3]+rows[:3]+rows[6:]):
+            with self.assertRaises(ValueError):
+                bursts(bad, "rebound", "a"*64)

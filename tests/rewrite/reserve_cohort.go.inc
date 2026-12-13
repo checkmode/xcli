@@ -105,6 +105,7 @@ type groupReserve struct {
     slots [4]singleReserve
     budget groupBudget
     recovery recoveryBudget
+    second secondArrival
 }
 
 var groupMode = os.Getenv("XCLI_RESERVE_GROUP")
@@ -158,6 +159,8 @@ func (g *groupReserve) take(dialer internet.Dialer, dest net.Destination, mode s
     }
     if groupMode == "observed" {
         limit = g.budget.observe(time.Now(), conn != nil)
+    } else if groupMode == "rebound" {
+        limit = g.second.admit(&g.recovery, time.Now(), conn != nil, closed)
     } else if groupMode == "recovery" {
         limit = g.recovery.admit(time.Now(), conn != nil, closed)
     }
@@ -167,4 +170,27 @@ func (g *groupReserve) take(dialer internet.Dialer, dest net.Destination, mode s
         go free.fill(dialer, dest, mode)
     }
     return conn
+}
+
+// A second request within the first group after a long idle period
+// allows one refill. Leave the normal admission and failure state intact.
+type secondArrival struct {
+    pending time.Time
+}
+
+func (s *secondArrival) admit(b *recoveryBudget, now time.Time, hit, closed bool) int {
+    previous := b.start
+    cooling := !b.resume.IsZero()
+    limit := b.admit(now, hit, closed)
+    pending := s.pending
+    s.pending = time.Time{}
+    if cooling || b.retry || !b.resume.IsZero() || limit != 0 || hit || closed {
+        return limit
+    }
+    if !previous.IsZero() && now.Sub(previous) >= 1100*time.Millisecond {
+        s.pending = now
+    } else if !pending.IsZero() && !now.Before(pending) && now.Sub(pending) < 100*time.Millisecond {
+        return 1
+    }
+    return limit
 }

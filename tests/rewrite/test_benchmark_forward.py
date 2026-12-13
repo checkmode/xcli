@@ -279,6 +279,7 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-joint-cut", "dial-hy2-joint-pairs", "dial-hy2-joint-quads",
                 "dial-hy2-joint-boundary", "dial-hy2-joint-feedback",
                 "dial-hy2-fixed", "dial-hy2-fixed-weak",
+                "dial-hy2-rebound",
                 "dial-hy2-factor-soak-stock", "dial-hy2-factor-soak-rapid", "dial-hy2-factor-soak-both",
                 *(f"dial-hy2-factor-{case}-{i}" for case in ("weak", "steady", "step", "fixed") for i in range(1, 4)),
                 "dial-hy2-duet", "dial-hy2-duet-step",
@@ -324,6 +325,13 @@ class EdgeModes(unittest.TestCase):
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
+                    if mode == "dial-hy2-rebound":
+                        from check_factor import BURST_ORDER
+                        self.assertEqual(tuple(r["GROUP"] for r in rows), BURST_ORDER)
+                        for r in rows:
+                            self.assertEqual((r["FACTOR"], r["WINDOWS"], r["COMPENSATION"]), ("5", "3", "0"))
+                            self.assertEqual((r["CONTROL"], r["RESERVE"]), ("rapid", "warm"))
+                        continue
                     if mode.startswith("dial-hy2-factor-soak-"):
                         r, = rows
                         self.assertEqual((r["FACTOR"], r["WINDOWS"], r["COMPENSATION"]), ("4", "45", "0"))

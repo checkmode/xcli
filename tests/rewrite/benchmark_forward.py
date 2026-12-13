@@ -166,7 +166,7 @@ DEMAND = os.getenv("BENCH_DEMAND", "off")
 PATTERN = int(os.getenv("BENCH_PATTERN", "0"))
 GROUP = os.getenv("BENCH_GROUP", "off")
 if GROUP != "off" and (
-    GROUP not in ("single", "eager", "adaptive", "observed", "recovery") or DEMAND != "off" or METER != "mapped"
+    GROUP not in ("single", "eager", "adaptive", "observed", "recovery", "rebound") or DEMAND != "off" or METER != "mapped"
     or PATTERN not in (0, 17, 43, 77) or (SOAK and (PATTERN or GROUP == "eager"))
 ):
     raise ValueError("requires the grouped arrival fixture")
@@ -203,10 +203,15 @@ WAVE = os.getenv("BENCH_WAVE") == "1"
 WINDOWS = int(os.getenv("BENCH_WINDOWS", "1"))
 SHARE = os.getenv("BENCH_SHARE") == "1"
 FACTOR = int(os.getenv("BENCH_FACTOR", "0"))
-if FACTOR and not (((FACTOR in (1, 2, 3) and WINDOWS == 1) or (FACTOR == 4 and WINDOWS == 45))
+if GROUP == "rebound" and FACTOR != 5:
+    raise ValueError("rebound requires repeated burst fixture")
+if FACTOR == 5 and not (WINDOWS == 3 and CONTROL == "rapid" and RESERVE == "warm"
+                        and GROUP in ("recovery", "rebound") and METER == "mapped"):
+    raise ValueError("invalid repeated burst arm")
+if FACTOR and not (((FACTOR in (1, 2, 3) and WINDOWS == 1) or (FACTOR == 4 and WINDOWS == 45) or FACTOR == 5)
                    and PLAIN_PATH and WAVE and not SHARE
                    and not PATTERN and DEMAND == "off" and CONTROL in ("stock", "rapid")
-                   and (RESERVE, GROUP, METER) in (("stock", "off", "stock"), ("warm", "recovery", "mapped"))):
+                   and (FACTOR == 5 or (RESERVE, GROUP, METER) in (("stock", "off", "stock"), ("warm", "recovery", "mapped")))):
     raise ValueError("invalid combined pacing and exit trial")
 STAGGER = int(os.getenv("BENCH_STAGGER", "0"))
 if STAGGER and not (SHARE and STAGGER == 2 and CONTROL in ("rapid", "balance", "catchup")):
@@ -215,7 +220,7 @@ if CONTROL in ("balance", "catchup") and not SHARE:
     raise ValueError("balance requires a single shared fixture")
 if SHARE and not (WAVE and WINDOWS == 1 and CONTROL in ("stock", "rapid", "balance", "catchup", "pulse")):
     raise ValueError("invalid shared profile")
-if WINDOWS != 1 and not (WINDOWS == 45 and WAVE and CONTROL in ("stock", "rapid")
+if WINDOWS != 1 and not ((WINDOWS == 45 or FACTOR == 5) and WAVE and CONTROL in ("stock", "rapid")
                           and os.getenv("BENCH_COMPENSATION") == "0" and os.getenv("BENCH_STEP") == "1"):
     raise ValueError("invalid stability trial")
 if (WAVE and CONTROL == "off") or (not WAVE and CONTROL in ("flight", "rapid", "credit", "carry", "balance", "catchup", "pulse")):

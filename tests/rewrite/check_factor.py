@@ -64,14 +64,22 @@ SOAK = {"soak-stock": ("stock", "stock"), "soak-rapid": ("rapid", "stock"),
 
 def endurance(rows, profile, digest, *, partial=False):
     check(profile in SOAK, "unknown endurance arm")
-    sender, policy = SOAK[profile]
+    return continuous(rows, profile, digest, partial=partial)
+
+
+def continuous(rows, profile, digest, *, partial=False, group=None):
+    if group is not None:
+        check(group in ("recovery", "rebound") and len(rows) == 3, "wrong burst group")
+        sender, policy = "rapid", "warm"
+    else:
+        sender, policy = SOAK[profile]
     verified, counts = [], []
     previous = {}
     for i, row in enumerate(rows):
         total = 1+74*(i+1)
-        check(row["block"] == 4 and row["authenticated"] == total,
+        check(row["block"] == (5 if group else 4) and row["authenticated"] == total,
               "missing cumulative handshakes")
-        accounting = reserve(row, policy, digest, requests=total)
+        accounting = reserve(row, policy, digest, requests=total, group=group or "recovery")
         current = dict(accounting["stats"], accepts=accounting["accepts"])
         delta = {k: n-previous.get(k, 0) for k, n in current.items()}
         expected = 75 if not i else 74
@@ -82,16 +90,47 @@ def endurance(rows, profile, digest, *, partial=False):
         item = dict(row, accepts=expected)
         item.pop("outbound")
         verified.append(item)
-    result = stability(verified, "soak-"+sender, digest, partial=partial)
+    result = stability(verified, "soak-"+sender, digest, partial=partial or bool(group))
     return dict(result, profile=profile, cumulative=previous, per_window_exit=counts)
+
+
+BURST_ORDER = ("recovery", "rebound", "rebound", "recovery", "recovery", "rebound")
+
+
+def bursts(rows, profile, digest):
+    check(profile == "rebound" and len(rows) == 18, "expected six complete burst runs")
+    runs = []
+    for i, group in enumerate(BURST_ORDER):
+        batch = rows[3*i:3*i+3]
+        result = continuous(batch, group, digest, group=group)
+        repeats = [[round((b-a)/1e6, 3) for a, b in r["fresh"]] for r in batch[1:]]
+        pooled = [t for values in repeats for t in values]
+        result.update(after_idle=latency(pooled), second_ms=[v[1] for v in repeats],
+                      slow=sum(t > 200 for t in pooled), times=repeats)
+        runs.append(result)
+    arms = {}
+    for name in BURST_ORDER[:2]:
+        selected = [r for r in runs if r["profile"] == name]
+        times = [w for r in selected for w in r["times"]]
+        arms[name] = dict(after_idle=latency([t for w in times for t in w]),
+                          second_ms=latency([w[1] for w in times]),
+                          slow=sum(r["slow"] for r in selected),
+                          accepts=sum(r["cumulative"]["accepts"] for r in selected),
+                          hits=sum(r["cumulative"]["hit"] for r in selected),
+                          cpu_s=median(r["usage"]["total_cpu_s"] for r in selected),
+                          peak_mib=max(r["usage"]["sampled_peak_mib"] for r in selected),
+                          **{op: median(r["summary"][op]["mbps"] for r in selected) for op in "du"})
+    return dict(profile=profile, digest=digest, runs=runs, arms=arms)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=PROFILES+tuple(SOAK))
+    parser.add_argument("profile", choices=PROFILES+tuple(SOAK)+("rebound",))
     parser.add_argument("path", type=Path)
     parser.add_argument("digest")
     args = parser.parse_args()
     checker = endurance if args.profile in SOAK else compare
+    if args.profile == "rebound":
+        checker = bursts
     rows = [json.loads(line) for line in args.path.read_text().splitlines()]
     print(json.dumps(checker(rows, args.profile, args.digest), indent=2))

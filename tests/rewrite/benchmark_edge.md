@@ -1739,3 +1739,31 @@ window requires 75 authenticated connections, each subsequent one
 74. The verifier checks monotonic counts, expired sockets, continuous
 timestamps, process CPU and all 45 sets of replies. Do not count
 windows of a single run as independent replications.
+
+### A second request after idle
+
+Build paired again with --pacing --meter --cohort at the revision
+containing the rebound experiment. Use a fresh output directory.
+
+```sh
+set -e
+sha=$(shasum -a 256 "$OUT/paired" | cut -d ' ' -f1)
+python3 run_edge_remote.py "$LAB_HOST" dial-hy2-rebound --trial-server "$OUT/paired" > "$OUT/rebound.jsonl"
+python3 check_factor.py rebound "$OUT/rebound.jsonl" "$sha" > "$OUT/rebound.json"
+```
+
+This test holds Rapid and the fixed compensation setting constant.
+Recovery is the earlier exit budget. Rebound allows one spare when
+two requests reach the outbound in the same 100 ms group after a
+gap of at least 1.1 seconds. Single sparse arrivals do not trigger
+the exception. It is inactive during failure cooldown and leaves
+the original one-second slot lease unchanged.
+
+Each process pair lasts three 40 s windows, carrying one sentinel
+across windows. The order is recovery/rebound, rebound/recovery,
+recovery/rebound. The first window establishes history. Score the
+second and third windows for the after-idle first-byte metrics.
+Download starts at the window origin, then fresh requests are due
+at 62.5 and 187.5 ms and every 125 ms thereafter through 8.9375 s.
+The second request metric refers to the second fresh request, after
+the bulk start. Counts and resource metrics include all windows.
