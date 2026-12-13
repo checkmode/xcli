@@ -1,0 +1,50 @@
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from check_hy2_upstream import compare, order, verify
+from hy2_scoped_soak import queue_snapshot
+from test_hy2_soak_gaps import series
+
+
+def fixture():
+    result = []
+    for i,limit in enumerate(order()):
+        data = series("bounded")
+        for w in data[1:3]:
+            w["queues"] = [[limit,0] for _ in range(60)]
+            for key in ("marks","sent","received"):
+                w[key] = [v+i/1000000 for v in w[key]]
+        result.append([dict(data[0],windows=2,upstream_ms=limit,rtt_ms=100,upload_offset=10),
+                       *data[1:3],dict(data[-1],elapsed=60.1,replied=120)])
+    return result
+
+
+class Upstream(unittest.TestCase):
+    def test_snapshot(self):
+        with patch("hy2_scoped_soak.now",return_value=7.0):
+            self.assertEqual(queue_snapshot(SimpleNamespace(tails=[7.012,6.9])),[12,0])
+
+    def test_reject_wrong_limit_or_replay(self):
+        data = fixture()
+        for value in (-1,106,float("nan")):
+            data[0][1]["queues"][0][0] = value
+            with self.assertRaises(ValueError):
+                verify(data)
+        data = fixture()
+        data[3][1]["received"] = data[1][1]["received"]
+        with self.assertRaises(ValueError):
+            verify(data)
+        with self.assertRaises(ValueError):
+            verify(fixture()[::-1])
+
+    def test_match_across_runs(self):
+        data = fixture()
+        data[0][1]["up"] = 2.51
+        data[-1][1]["probes"][50][0] = 15
+        data[1][2]["probes"][43] = [1,"EOFError",0]
+        result = compare(data)
+        for v in result[0].values():
+            self.assertEqual(v["common_count"],10)
+            self.assertEqual(v["early"]["latency"]["ok"],9)
+        self.assertEqual(result[1][50]["early"]["failures"],1)

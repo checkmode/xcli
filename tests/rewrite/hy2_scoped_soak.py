@@ -112,8 +112,11 @@ def continuous(s, index, origin):
     return results
 
 
-def echo(port, seq, due):
+def echo(port, seq, due, sample=None):
     wait_until(due)
+    if sample is not None:
+        link, rows, i = sample
+        rows[i] = queue_snapshot(link)
     delay = round((now() - due) * 1000, 3)
     try:
         ms, size = ping(port, seq.to_bytes(16, "big"))
@@ -122,7 +125,14 @@ def echo(port, seq, due):
         return [delay, type(exc).__name__, 0]
 
 
-def run(stock, server, mode, count, offset=10, *, rtt=40):
+def queue_snapshot(link):
+    # A dispatch-time observation of queued service, not a per-packet delay.
+    up, down = link.tails
+    stamp = now()
+    return [round(max(0, t-stamp)*1000, 3) for t in (up,down)]
+
+
+def run(stock, server, mode, count, offset=10, *, rtt=40, upstream_ms=None):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         target = stack.enter_context(socketserver.ThreadingTCPServer((HOST, 0), Exit))
@@ -133,7 +143,7 @@ def run(stock, server, mode, count, offset=10, *, rtt=40):
         stack.callback(target.shutdown)
         srv, clients, udp, tcp = profiles(root, target.server_address[1])
         srv["inbounds"] = srv["inbounds"][:1]
-        link = Link(stack, udp, rtt=rtt)
+        link = Link(stack, udp, rtt=rtt, upstream_ms=105 if upstream_ms is None else upstream_ms)
         client = clients[0]
         client["outbounds"][0]["settings"]["port"] = link.front[0].getsockname()[1]
         selector = f"bounded-port:{udp[0]}" if mode == "bounded" else ""
@@ -161,6 +171,7 @@ def run(stock, server, mode, count, offset=10, *, rtt=40):
                     windows=count,
                     upload_offset=offset,
                     rtt_ms=rtt,
+                    **({"upstream_ms": upstream_ms} if upstream_ms is not None else {}),
                     cold=cold,
                     hashes=[hashlib.sha256(f.read_bytes()).hexdigest() for f in (stock, server)],
                 )
@@ -183,6 +194,7 @@ def run(stock, server, mode, count, offset=10, *, rtt=40):
                 monitor = pool.submit(watch_bbr, root / "client.log", origin + offset, up)
             heart = pool.submit(continuous, stream, index, origin)
             checks = []
+            snapshots = [None]*60
             peak = [0, 0]
             schedule = [i * 0.125 for i in range(40)] + [offset + i * 0.25 for i in range(20)]
             while now() < origin + PERIOD - 0.1:
@@ -192,7 +204,8 @@ def run(stock, server, mode, count, offset=10, *, rtt=40):
                     raise RuntimeError("process stopped")
                 while len(checks) < 60 and origin + schedule[len(checks)] <= now() + 0.25:
                     n = len(checks)
-                    checks.append(pool.submit(echo, port, 10000 + index * 60 + n, origin + schedule[n]))
+                    sample = (link, snapshots, n) if upstream_ms is not None else None
+                    checks.append(pool.submit(echo, port, 10000 + index * 60 + n, origin + schedule[n], sample))
                 peak = [max(old, rss) for old, (_, rss) in zip(peak, resources(group))]
                 time.sleep(0.05)
             marks = down.result(timeout=1)
@@ -221,6 +234,7 @@ def run(stock, server, mode, count, offset=10, *, rtt=40):
                         received=relative(target.upload_trace),
                         heartbeats=heartbeats,
                         probes=probes,
+                        **({"queues": snapshots} if upstream_ms is not None else {}),
                         peak=peak,
                         rss=[r for _, r in after],
                         cpu=[round(c - a, 3) for (a, _), (c, _) in zip(before, after)],
@@ -253,8 +267,9 @@ if __name__ == "__main__":
     parser.add_argument("--trace-windows", type=int, choices=range(2, WINDOWS))
     parser.add_argument("--upload-offset", type=int, choices=range(7, 16), default=10)
     parser.add_argument("--rtt", type=int, default=40, choices=(40, 100, 160))
+    parser.add_argument("--upstream-ms", type=int, choices=(25, 50, 105))
     args = parser.parse_args()
     if args.smoke and args.trace_windows:
         parser.error("select one duration")
     count = 1 if args.smoke else (args.trace_windows or WINDOWS)
-    run(args.stock.resolve(), args.server.resolve(), args.mode, count, args.upload_offset, rtt=args.rtt)
+    run(args.stock.resolve(), args.server.resolve(), args.mode, count, args.upload_offset, rtt=args.rtt, upstream_ms=args.upstream_ms)

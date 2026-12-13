@@ -4785,3 +4785,35 @@ uses 2,000 draws of paired cycles with replacement at each of lengths
 1, 5 and 10, seeds 20261214 plus block length. Each draw includes 60
 cycles and recomputes the pooled P95 difference. This is a sensitivity
 analysis of one session, not a population confidence interval.
+
+### Upstream FIFO sensitivity during Rebound uploads
+
+Use the 100 ms Rebound endurance guest setup. Run three independent
+sequences concurrently with a fresh guest for each limit. In sequence
+0 use 105, 50, 25 ms. In sequence 1 use 50, 25, 105 ms and in sequence
+2 use 25, 105, 50 ms. This varies only the simulated upstream FIFO
+limit. Downstream stays at 105 ms. The controller cannot see the limit.
+Without --upstream-ms the default retains 105 ms with no snapshot fields.
+
+```sh
+python3 -B /tests/rewrite/hy2_scoped_soak.py /binlab/stock /binlab/rebound bounded \
+  --rtt 100 --trace-windows 2 --upstream-ms "$limit"
+```
+
+After FINISHED, verify serial logs in sequence order from tests/rewrite.
+
+```sh
+python3.13 -B check_hy2_upstream.py \
+  qrb0x105.log qrb0x50.log qrb0x25.log \
+  qrb1x50.log qrb1x25.log qrb1x105.log \
+  qrb2x25.log qrb2x105.log qrb2x50.log
+```
+
+Keys 0 and 1 denote the first and second uploads in each session.
+Each snapshot is the nonnegative remaining simulated service time
+in each direction just before the short request opens its local socket.
+It excludes propagation and user-space buffering. It does not measure
+the specific datagram's wait. Use the common prefix of starts before
+all nine completions per phase. Early samples are positions 3 to 5,
+chosen from the prior upload tail study. Retain errors and the full
+five-second windows as well as the restricted comparisons.

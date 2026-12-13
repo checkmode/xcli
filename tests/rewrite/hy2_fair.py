@@ -69,7 +69,11 @@ class Exit(socketserver.BaseRequestHandler):
 class Link:
     """One FIFO per direction, 20 ms each way by default, tail drop above 105 ms of queued service."""
 
-    def __init__(self, stack, ports, scheduler=None, restore=4, *, rtt=40, loss=0, seed=0, wire=False):
+    def __init__(self, stack, ports, scheduler=None, restore=4, *, rtt=40, loss=0, seed=0, wire=False,
+                 upstream_ms=105):
+        if upstream_ms not in (25, 50, 105):
+            raise ValueError("unsupported upstream queue")
+        self.limits = (upstream_ms/1000, 0.105)
         self.delays = tuple(t / 2000 for t in rtt) if isinstance(rtt, tuple) else None
         if self.delays is not None and (len(self.delays) != 2 or min(self.delays) <= 0 or scheduler):
             raise ValueError("expected two positive FIFO path delays")
@@ -178,7 +182,7 @@ class Link:
                         bucket[2] += 1
                     else:
                         bucket[1] = max(bucket[1], round((end - t) * 1e6))
-                if end - t > 0.105:
+                if end - t > self.limits[direction]:
                     self.drops[direction] += 1
                     self.lost[i] += direction
                     if direction and self.wire is not None:
