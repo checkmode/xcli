@@ -3850,3 +3850,41 @@ For the two-user experiment the three server hashes and the separate
 stock client hash must be distinct. Timing replacement rules are the
 same as the preceding three-way trial. All growth counters include both
 connections. The one-user comparison counts steps in the same way.
+
+### Reserve AMD64 translated continuous and offset trials
+
+Use the verified Xray source and Go toolchain from rewrite/core/README.md.
+Build the unstripped pair on the host, then run in offline Linux containers
+with Python 3.13 and OpenSSL. For the recorded run each container used
+ARM64 Python with Rosetta enabled for both AMD64 Xray processes. Set
+`src` to the pristine module tree and mount the resulting directory
+read-only along with the runner files.
+
+```sh
+set -eu
+python3 -B tests/rewrite/build_hy2_fair.py "$src" amd --arch amd64 --reserve
+for mode in stock bounded
+do
+  python3 -B tests/rewrite/hy2_scoped_soak.py amd/stock amd/candidate "$mode" > "$mode.jsonl"
+done
+for n in 0 1 2
+do
+  python3 -B tests/rewrite/hy2_offset_pairs.py amd/stock amd/candidate 20261214 "$n" > "offset$n.jsonl"
+done
+python3 -B tests/rewrite/check_hy2_scoped_soak.py stock.jsonl bounded.jsonl
+python3 -B tests/rewrite/check_hy2_download_phases.py stock.jsonl bounded.jsonl
+python3 -B tests/rewrite/check_hy2_soak_gaps.py stock.jsonl bounded.jsonl
+python3 -B tests/rewrite/check_hy2_offset_pairs.py 20261214 offset0.jsonl offset1.jsonl offset2.jsonl
+```
+
+Run the two modes and the three offset groups in separate containers
+for the parallel schedule. The recorded offset groups started during
+the second half of the continuous runs. The bounded selector activates
+Reserve in this build. Stock uses the same candidate executable with
+the selector off. Neither arm is the deployed server binary.
+
+Each stall record contains the zero-based window, one-based block,
+maximum receiver gap in ms, elapsed ms from local sendall completion
+for that block to the receiver mark, and whether the window passes the
+timing checks. This elapsed time includes intervening queues. The
+threshold is 100 ms on the longest gap within each 12 MiB upload.
