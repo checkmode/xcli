@@ -3747,3 +3747,28 @@ python3 -B tests/rewrite/check_hy2_threeway.py threeway.jsonl
 ```
 
 [Results and limitations](forwarding-hy2-threeway-20261214.md).
+
+### Conditional one-RTT growth on Reserve
+
+Use the pinned source and Linux arm64 Go environment from the preceding
+three-sender experiment. Start with fresh output directories. The first
+server is Reserve from 171a070, the second adds only the partial ACK
+window experiment. Clients are stock in every trial.
+
+```sh
+set -eu
+python3 -B tests/rewrite/build_hy2_fair.py "$src" reserve --arch arm64 --reserve
+python3 -B tests/rewrite/build_hy2_fair.py "$src" short --arch arm64 --short-ack
+cmp reserve/stock short/stock
+python3 -B tests/rewrite/hy2_recovery_pair.py reserve/stock reserve/candidate short/candidate > short.jsonl
+python3 -B tests/rewrite/check_hy2_recovery_pair.py short.jsonl
+```
+
+The recorded run split pairs 1–6 and 7–12 into two offline containers
+with repeated `--pair N` arguments and concatenated in order. To analyze
+in-order progress from a separate 30-minute 40/16/40 run, use
+`python3 -B tests/rewrite/check_hy2_download_phases.py stock.jsonl bounded.jsonl`.
+Inputs must use the original 12 MiB payload and second-10 upload offset.
+Columns are completed MiB in (0,1], (1,4], (4,4.25] and the remainder.
+These are receiver observations. Reassembly can release earlier packets
+after a gap and inflate apparent rates within a phase.

@@ -20,6 +20,7 @@ def plan():
 
 def counts(log):
     steps = log.count("XCLI trial recall step") + log.count("XCLI trial headroom step")
+    steps += log.count("XCLI trial short ACK step")
     return steps, log.count("XCLI trial headroom commit")
 
 

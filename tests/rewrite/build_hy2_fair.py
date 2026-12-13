@@ -14,6 +14,7 @@ import build
 
 
 TESTS = {
+    "short-ack": ("TestDrain", "TestReserve", "TestShortAck"),
     "floor": (),
     "drain": ("TestDrain",),
     "reserve": ("TestDrain", "TestReserve"),
@@ -65,8 +66,8 @@ func TestSharedWindow(t *testing.T) {
     cases = cases.replace("W145", "145000" if floor else "50000").replace(
         "W400", "160000" if floor else "50000"
     )
-    cases = cases.replace("WBASE", "450000" if variant == "reserve" else "500000")
-    cases = cases.replace("WHIGH", "400000" if variant in ("drain", "reserve") else "500000")
+    cases = cases.replace("WBASE", "450000" if variant in ("reserve", "short-ack") else "500000")
+    cases = cases.replace("WHIGH", "400000" if variant in ("drain", "reserve", "short-ack") else "500000")
     test.write_text(test.read_text() + cases)
     env = dict(os.environ, GOENV="off", GOFLAGS="", GOTOOLCHAIN="local", GOWORK="off")
     result = subprocess.run(
@@ -144,10 +145,14 @@ def pair(source, out, arch, variant=None):
             import hy2_recall
 
             hy2_recall.patch(tmp, variant == "confirm")
-        if variant in ("drain", "reserve"):
+        if variant in ("drain", "reserve", "short-ack"):
             import hy2_drain
 
-            hy2_drain.patch(tmp, proactive=variant == "reserve")
+            hy2_drain.patch(tmp, proactive=variant in ("reserve", "short-ack"))
+        if variant == "short-ack":
+            import hy2_short_ack
+
+            hy2_short_ack.patch(tmp)
         if variant == "floor":
             path = tmp / "brutal.go"
             anchor = "if cwnd < b.maxDatagramSize"
