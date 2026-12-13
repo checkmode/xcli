@@ -29,6 +29,35 @@ class Wave(unittest.TestCase):
         with self.assertRaises(ValueError):
             delivery(r)
 
+    def test_fixed_exit_tfo(self):
+        from check_mihomo_tfo import ORDER, audit
+        def counts(n, requests=0):
+            return dict(TCPFastOpenCookieReqd=requests, **{"TCPFastOpen"+k:n if k in ("Active","Passive") else 0
+                    for k in ("Active","Passive","ActiveFail","PassiveFail","ListenOverflow")})
+        rows=[]
+        for i,enabled in enumerate(ORDER):
+            r=dict(sample("bounded"), core_build=True, compensation=True,
+                   client="mihomo",client_sha256="b"*64,
+                   tfo=dict(listener="exit",enabled=enabled,cold_ns=320000000,
+                            cold=counts(0,int(enabled)),warm=counts(74 if enabled else 0),
+                            stages=[[40000000,40000000]]*75))
+            r["fresh"][0][1]+=i
+            rows.append(r)
+        def verify():
+            return audit(rows,"tfo-step","a"*64,"b"*64)
+        self.assertEqual(verify()["arms"]["on"]["successes"],222)
+        from check_wave import standalone
+        with self.assertRaisesRegex(ValueError, "Fast Open"):
+            standalone(rows, "step", "a"*64, mihomo_digest="b"*64)
+        for key in counts(0):
+            rows[1]["tfo"]["warm"][key]+=1
+            with self.assertRaises(ValueError):
+                verify()
+            rows[1]["tfo"]["warm"][key]-=1
+        rows[1]["tfo"]["stages"].pop()
+        with self.assertRaises(ValueError):
+            verify()
+
     def test_turns(self):
         from check_turn import ORDER, audit
         rows = []

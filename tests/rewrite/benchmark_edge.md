@@ -3242,3 +3242,35 @@ and downstream delay. A queue entry can be stale. No application bytes
 or stream identities are logged. The trace flushes once on selecting
 64 MiB. The weak trials shift the second drop and restoration together
 by minus or plus 250 ms. Discard the temporary build after the study.
+
+### Standalone HY2 and fixed SOCKS Fast Open
+
+Use the same standalone Bounded executable and unmodified Mihomo paths
+and digests as in the standalone HY2 comparison. Use a lab Linux host
+supporting isolated network namespaces and per-namespace Fast Open.
+
+```sh
+set -eu
+for p in tfo-step tfo-weak tfo-steady tfo-fallback-weak; do
+    python3 -B tests/rewrite/run_edge_remote.py "$lab" "dial-hy2-mihomo-$p" \
+        --trial-server ./xray --mihomo ./mihomo --xray "$remote_xray" > "$p.jsonl"
+    python3 -B tests/rewrite/check_mihomo_tfo.py "$p" "$p.jsonl" "$server" "$client" > "$p.json"
+done
+```
+
+The listener enables TCP Fast Open except in fallback. AB BA AB
+toggles only the fixed outbound's tcpFastOpen option via the config
+generator. Both sides use separate namespace-local access and exit
+addresses. The first persistent exchange runs before the load clock
+and primes the TCP path. Check its kernel counts separately from the
+74 following connections. Each accepted request still goes through
+method selection, independent authentication and CONNECT. The private
+network disappears when the unit exits. Discard candidate configs
+to revert. No provider capability or path behavior can be inferred.
+
+To count only candidate-compatible SOCKS configurations on disk,
+run `python3 -B rewrite/deploy/fast_open.py core.json --summary`.
+This reads one file without writing configurations, dialing providers
+or listing addresses or users. Eligibility describes the shape of the
+configuration. It does not demonstrate Fast Open support or that TCP
+metrics are available on the live path.

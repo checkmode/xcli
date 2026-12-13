@@ -109,6 +109,7 @@ def stability(rows, mode, digest, partial=False, *, compensated=False, cycle=Fal
 
 
 def standalone(rows, profile, digest, partial=False, *, mihomo_digest=None, upload_shift=0):
+    check(all("tfo" not in row for row in rows), "use the fixed-exit Fast Open checker")
     cycle = profile in ("cycle-stock", "cycle-bounded")
     if cycle:
         check(mihomo_digest and upload_shift == 0, "cycle requires Mihomo without fixed shift")

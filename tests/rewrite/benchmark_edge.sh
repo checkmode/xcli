@@ -453,6 +453,7 @@ case "${1:-baseline}" in
     dial-hy2-feedback-step|dial-hy2-feedback-weak|dial-hy2-feedback-steady|\
     dial-hy2-grid-step|dial-hy2-grid-weak|dial-hy2-grid-steady|\
     dial-hy2-ceiling-step|dial-hy2-ceiling-weak|dial-hy2-ceiling-steady|\
+    dial-hy2-mihomo-tfo-step|dial-hy2-mihomo-tfo-weak|dial-hy2-mihomo-tfo-steady|dial-hy2-mihomo-tfo-fallback-weak|\
     dial-hy2-mihomo-turn-step|dial-hy2-mihomo-turn-early-weak|dial-hy2-mihomo-turn-late-weak|\
     dial-hy2-mihomo-cap-step|dial-hy2-mihomo-cap-weak|dial-hy2-mihomo-cap-steady|\
     dial-hy2-mihomo-lift-step|dial-hy2-mihomo-lift-weak|dial-hy2-mihomo-lift-steady|\
@@ -498,6 +499,13 @@ case "${1:-baseline}" in
                                     grid01 grid10 grid00 grid11
                                     grid10 grid11 grid01 grid00
                                     grid11 grid00 grid10 grid01" ;;
+            dial-hy2-mihomo-tfo-*)
+                control=bounded fast=exit
+                if [ "$1" = dial-hy2-mihomo-tfo-fallback-weak ]; then fast=fallback; fi
+                for fast_client in 0 1 1 0 0 1; do
+                    run_case 1 hysteria 0 "$loss" 0
+                done
+                exit 0 ;;
             dial-hy2-mihomo-turn-*)
                 case "$1" in
                     *-early-weak) turn_ms=-250 ;;

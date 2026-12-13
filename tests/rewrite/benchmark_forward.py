@@ -85,12 +85,13 @@ if FAST not in ("off", "exit", "access", "both", "fallback") or (
     FAST_CLIENT and FAST == "off"
 ):
     raise ValueError("invalid Fast Open mode")
+FAST_FLOW = bool(MIHOMO and LAYER == "hysteria" and FAST in ("exit","fallback"))
 if FAST != "off" and (
     not EXIT_EDGE
-    or MIHOMO
+    or (MIHOMO and not FAST_FLOW)
     or os.getenv("BENCH_EDGE") != "1"
     or os.getenv("BENCH_HTTP_EXIT") == "1"
-    or (LAYER != "websocket" and not (LAYER == "hysteria" and FAST == "exit"))
+    or (LAYER != "websocket" and not FAST_FLOW and not (LAYER == "hysteria" and FAST == "exit"))
 ):
     raise ValueError("Fast Open tests require an isolated two-leg profile")
 DIRECT = PROFILE and LAYER == "reality"
@@ -440,6 +441,9 @@ if FLOW and (not EXIT_EDGE or LAYER != "hysteria" or HTTP_EXIT
              or os.getenv("BENCH_FIRST_WAVE") == "1"):
     raise ValueError("flow comparison requires the stock isolated Hysteria2 profile")
 
+if FAST_FLOW and not (FLOW and WINDOWS==1 and CORE_BUILD and CONTROL=="bounded"
+                      and os.getenv("BENCH_TURN","off")=="off" and os.getenv("BENCH_UPLOAD_SHIFT","0")=="0"):
+    raise ValueError("expected single standalone Mihomo window")
 TURN = os.getenv("BENCH_TURN","off")
 if TURN != "off" and not (TURN in ("fifo","first") and FLOW and MIHOMO and CORE_BUILD
                           and WINDOWS==1 and CONTROL=="bounded"):
@@ -621,7 +625,9 @@ class Target(socketserver.BaseRequestHandler):
             target = self.server.peers[actor]
             target.accepts.append(time.monotonic_ns())
         op = s.recv(1)
-        if FAST != "off" and op == b"e" and len(self.server.phases) < 101:
+        if FAST_FLOW:
+            self.server.handshakes.append([round((auth_at-method_at)*1e9),round((connect_at-auth_at)*1e9)])
+        elif FAST != "off" and op == b"e" and len(self.server.phases) < 101:
             self.server.phases.append((
                 (auth_at - method_at) * 1000,
                 (connect_at - auth_at) * 1000,
@@ -1257,9 +1263,16 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
     events = []
     if FACTOR == 6 or CONTROL in DECISION_MODES:
         clock_offset = time.time_ns()-time.monotonic_ns()
+    if FAST_FLOW:
+        target.handshakes = []
+        initial_fast = fast_counts()
+        cold_start = time.monotonic_ns()
     session = connect() if persistent is None else contextlib.nullcontext(persistent)
     with session as live, ThreadPoolExecutor(max_workers=4) as pool:
         verify_live(live, index_window)
+        if FAST_FLOW:
+            cold_ns = time.monotonic_ns()-cold_start
+            after_cold = fast_counts()
         if shared:
             gate, owner, _ = shared
             gate.wait()
@@ -1307,6 +1320,11 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
             extra.update(core_build=True)
             if MIHOMO:
                 import hashlib
+                if FAST_FLOW:
+                    extra.update(tfo=dict(listener=FAST, enabled=FAST_CLIENT, cold_ns=cold_ns,
+                        cold={k:v-initial_fast[k] for k,v in after_cold.items()},
+                        warm={k:v-after_cold[k] for k,v in fast_counts().items()},
+                        stages=target.handshakes))
                 if TURN != "off":
                     trace = json.loads(Path("turn.trace").read_text())
                     if trace["Mode"]!=TURN:
