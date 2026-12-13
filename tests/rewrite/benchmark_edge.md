@@ -3415,3 +3415,56 @@ repeat both arms of each timing rejection. Pass additional JSONL
 files to the checker in retry order. Each must cover precisely all
 then-failing pairs in ascending order. Each profile order is checked
 against the same server and stock client hashes.
+
+### Continuous scoped HY2 sender comparison
+
+Use the Linux arm64 baseline pair from the shared-FIFO build. Run
+one copy per arm in separate offline Linux containers with only
+loopback, a read-only copy of the scripts and binaries, a writable
+temporary directory, Python 3.13 and OpenSSL. The two arms use separate
+queues and independent processes on one physical host. Run the following
+command once per container, capturing stdout on the host. Set MODE to
+stock or bounded. Use --smoke only for a one-window functional check.
+
+```sh
+python3 -B tests/rewrite/hy2_scoped_soak.py "$OUT/baseline/stock" "$OUT/baseline/candidate" "$MODE"
+```
+
+The scoped candidate serves both modes. Stock omits optimization and
+bounded selects the single local UDP listener by its configured port.
+The client always uses the unmodified binary. A persistent stream opens
+before the timer, exchanges an indexed token every half second and
+checks one final reply after 1,800 seconds. A new UDP source, failed
+heartbeat, process exit, wrong policy marker, failed upload acknowledgement,
+or missing or corrupt payload invalidates the run. Short-request failures
+are counted separately. The initial sample times the first sentinel
+exchange after connecting to the local TCP listener.
+
+Each 30 s window drops the shared simulation's downstream from 40 to
+16 Mbps during seconds 1 through 4. There is only one client per arm.
+A 12 MiB indexed download starts at second 0. A 12 MiB indexed upload
+starts at second 10 and completion requires a fixture acknowledgement.
+The fixture uses no Internet route and adds no SOCKS provider RTT. The
+downstream probe schedule is 40 fresh streams at 125 ms intervals from
+zero. The upstream schedule is 20 at 250 ms intervals from second 10.
+These intervals include any post-transfer idle time. Probe timing includes
+dispatch lag and local open. Only the first byte is timed and the entire
+token must match. Report heartbeat times both from scheduled dispatch
+and from the actual write. A delayed sequential heartbeat can delay the
+next, so these distributions answer different questions.
+
+```sh
+python3 -B tests/rewrite/test_hy2_scoped_soak.py
+python3 -B tests/rewrite/check_hy2_scoped_soak.py stock.jsonl bounded.jsonl
+```
+
+Check the complete series including timing outliers. As a sensitivity
+check also compare the matched window indices where both arms meet
+the pre-existing shaper P99 below 5 ms and probe dispatch below 50 ms.
+No window replacements or reconnects are allowed. The initial executable
+hashing is inside the timer and can delay the first window. Per-process
+CPU deltas and RSS pairs list server then client. RSS peaks are sampled
+at about 50 ms intervals and end-of-window RSS is taken after the last
+scheduled heartbeat. The CPU samples exclude the harness and small gaps
+at window boundaries. Report sums of simulated discards in up/down order.
+Stop the temporary processes to remove all traffic and shaping.

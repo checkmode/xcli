@@ -41,6 +41,14 @@ class Exit(socketserver.BaseRequestHandler):
             if op == b"D":
                 for block in PAYLOAD:
                     self.request.sendall(block)
+            elif op == b"U":
+                for block in PAYLOAD:
+                    if r.read(len(block)) != block:
+                        raise RuntimeError("upload mismatch")
+                self.request.sendall(b"OK")
+            elif op == b"S":
+                while token := r.read(16):
+                    self.request.sendall(token)
             elif op == b"E":
                 token = r.read(16)
                 if len(token) != 16:
