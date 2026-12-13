@@ -222,6 +222,19 @@ class Shared(unittest.TestCase):
                                 (249_999_999, 250_000_000, 449_999_999, 450_000_000, chunks[-1])]
         self.assertEqual(upload_overlap(row)["fresh"], dict(inside=[11, 11], outside=[11]))
 
+    def test_matching_upload_opens(self):
+        from check_share import matched_opens
+        rows = self.light_rows(["bounded"]*4)
+        for i, row in enumerate(rows):
+            row["margin"] = "base" if i < 3 else "elastic"
+            bulk, peer = row["peers"]
+            if i in (0, 3):
+                s = bulk["events"][1]["streams"][0]
+                s[20:] = [t+200_000_000 for t in s[20:]]
+            peer["upload_fresh"] = [[400_000_000, 500_000_000+i*10_000_000]]
+        self.assertEqual(matched_opens(rows), dict(eligible_cells=2, matched=[
+            dict(arm="base", index=0, inside=1, outside=2, delta_ms=-15)]))
+
     def test_shifted_capacity(self):
         from check_share import TIMING_PAIRS, SCHEDULES
         for mode, (a, b) in TIMING_PAIRS.items():

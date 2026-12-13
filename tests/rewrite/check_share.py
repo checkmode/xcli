@@ -323,6 +323,26 @@ def upload_overlap(row):
     return result
 
 
+def matched_opens(rows):
+    # Compare at the same request index and policy across replicates.
+    # Average repeated observations within a cell before differencing.
+    cells = {}
+    for row in rows:
+        bulk, peer = row["peers"]
+        chunks = bulk["events"][1]["streams"][0][2:66]
+        for index, (a, b) in enumerate(peer["upload_fresh"]):
+            if 250_000_000 <= a < chunks[-1]:
+                gap = any(x <= a < y and y-x > 100_000_000 for x, y in zip(chunks, chunks[1:]))
+                cells.setdefault((row["margin"], index), ([], []))[gap].append((b-a)/1e6)
+    matches = []
+    for (arm, index), (outside, inside) in sorted(cells.items()):
+        if inside and outside:
+            diff = sum(inside)/len(inside)-sum(outside)/len(outside)
+            matches.append(dict(arm=arm, index=index, inside=len(inside), outside=len(outside),
+                                delta_ms=round(diff, 3)))
+    return dict(eligible_cells=len(cells), matched=matches)
+
+
 def cross_effects(rows, runs):
     # Only contrast runs from the same four-arm block. Positive latency
     # differences mean more delay. Rate differences are in Mbps.
@@ -384,7 +404,8 @@ def split_comparison(rows, profile, digest):
                          listeners=[sum(r["listeners"][i] for r in group) for i in range(2)],
                          drops=sum(r["drops"]["40:"] for r in group)))
     if profile in CROSS:
-        return dict(profile=profile, digest=digest, arms=arms, runs=runs, blocks=cross_effects(rows, runs))
+        return dict(profile=profile, digest=digest, arms=arms, runs=runs, blocks=cross_effects(rows, runs),
+                    opens_by_index=matched_opens(rows))
     for i in range(0, 6, 2):
         left, right = sorted(runs[i:i+2], key=lambda r: r["arm"] != a)
         def p95(r, k):

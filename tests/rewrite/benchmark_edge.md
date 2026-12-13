@@ -2387,3 +2387,10 @@ chunk 64, excluding that endpoint. Inside means between consecutive
 chunk completions separated by more than 100 ms, including the
 left endpoint only. This classification is observational and
 does not identify the client's congestion controller state.
+
+For fresh upload-phase opens, opens_by_index also matches within
+a profile, policy and request index. Each cell must include at
+least one start inside a gap and one outside. The delta is the
+mean inside latency minus the mean outside latency for that cell.
+No matching across policies or interpolation of missing cells
+is allowed. Cells can share a trial and are not independent.
