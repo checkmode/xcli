@@ -23,9 +23,9 @@ def main():
     shifts = {"early": -250, "late": 250, "near": -31, "far": 31, "normal": 0, "sham": 0}
     trace = os.getenv("BENCH_FLIGHT_TRACE") == "1"
     margin = os.getenv("BENCH_FLIGHT_LIMIT", "off")
-    if trace and (margin not in ("base", "trim") or timing != "normal" or loss != "0%"):
+    if trace and (margin not in ("base", "trim", "lease") or timing != "normal" or loss != "0%"):
         raise ValueError("invalid queue trace")
-    weak = margin in ("base", "trim") and timing == "normal"
+    weak = margin in ("base", "trim", "lease") and timing == "normal"
     if timing != "off" and (timing not in shifts or (loss != "0%" and not weak) or any(
             os.getenv("BENCH_"+key) != value for key, value in
             dict(STEP="1", WAVE="1", CONTROL="bounded", GROUP="recovery", RESERVE="warm",

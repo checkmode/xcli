@@ -48,7 +48,7 @@ run_case() {
         streams=$1 layer=$2 mux=$3 loss=$4 soak=$5
         systemd-run --expand-environment=no --quiet --wait --collect --pipe \
             --setenv="XRAY=${XRAY:-/usr/local/lib/xcli/xray}" \
-            --setenv="BENCH_FLIGHT_LIMIT=${margin:-off}" --setenv="BENCH_FLIGHT_TRACE=${flight_trace:-0}" --setenv="BENCH_DROP_TEST=${drop_test:-off}" --setenv="BENCH_ALL_CUT=${all_cut:-0}" --setenv="BENCH_PROBE_EVENTS=${probe_events:-0}" --setenv="BENCH_UPLOAD_MIB=${upload_mib:-0}" \
+            --setenv="BENCH_LEASE=${lease:-0}" --setenv="BENCH_FLIGHT_LIMIT=${margin:-off}" --setenv="BENCH_FLIGHT_TRACE=${flight_trace:-0}" --setenv="BENCH_DROP_TEST=${drop_test:-off}" --setenv="BENCH_ALL_CUT=${all_cut:-0}" --setenv="BENCH_PROBE_EVENTS=${probe_events:-0}" --setenv="BENCH_UPLOAD_MIB=${upload_mib:-0}" \
             --setenv="BENCH_PROBE_US=${probe_us:-62500}" --setenv="BENCH_PATH_PAIR=${path_pair:-0}" --setenv="BENCH_FACTOR=${factor:-0}" --setenv="BENCH_STAGGER=${stagger:-0}" --setenv="BENCH_SPLIT_EXIT=${split_exit:-0}" --setenv="BENCH_LIGHT_PEER=${light_peer:-0}" --setenv="BENCH_SHARE=${share:-0}" --setenv="BENCH_RESTORE=${restore:-100}" --setenv="BENCH_WINDOWS=${windows:-1}" --setenv="BENCH_WAVE=${wave:-0}" \
             --setenv="BENCH_COMPENSATION=${compensation:-1}" --setenv="BENCH_CONTROL=${control:-off}" --setenv="BENCH_STEP=${step:-0}" \
             --setenv="BENCH_FLOW_CAP=${flow_cap:-0}" --setenv="BENCH_BRUTAL_MBPS=${flow_rate:-60}" \
@@ -236,6 +236,7 @@ case "${1:-baseline}" in
             if [ "$reserve" = warm ]; then group=recovery meter=mapped; fi
             run_case 1 hysteria 0 "$loss" 0
         done ;;
+    dial-hy2-lease-step|dial-hy2-lease-far|dial-hy2-lease-steady|dial-hy2-lease-trace|dial-hy2-lease-weak|\
     dial-hy2-margin-step|dial-hy2-margin-far|dial-hy2-margin-steady|dial-hy2-margin-trace|dial-hy2-margin-weak)
         test -n "${BENCH_TRIAL_SERVER:-}"
         flow=3 flow_cap=100 exit_edge=1 exit_delay=20 loss=0% step=1 wave=1 share=1
@@ -247,7 +248,9 @@ case "${1:-baseline}" in
             *-weak) loss=0.25% ;;
             *-far) drop_test=far ;;
         esac
-        for margin in base trim trim base base trim; do
+        candidate=trim
+        case "$1" in dial-hy2-lease-*) candidate=lease lease=1 ;; esac
+        for margin in base "$candidate" "$candidate" base base "$candidate"; do
             run_case 1 hysteria 0 "$loss" 0
         done ;;
     dial-hy2-timing-shift|dial-hy2-timing-phase|dial-hy2-timing-sham)

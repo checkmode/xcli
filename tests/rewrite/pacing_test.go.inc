@@ -563,3 +563,34 @@ func TestFlightMargin(t *testing.T) {
         }
     }
 }
+
+func TestFlightLease(t *testing.T) {
+    const cap = 7500000
+    t.Setenv("XCLI_PACING_FIXTURE", "bounded")
+    t.Setenv("XCLI_FLIGHT_LIMIT", "lease")
+    s := NewBrutalSender(cap, false)
+    s.SetRTTStatsProvider(pacingRTT{})
+    d := s.trial
+    if !d.lease || !d.ledger || s.GetCongestionWindow() != 315000 { t.Fatal("initial window") }
+    base := 40*time.Millisecond
+    now := time.Second
+    feed := func(gap, delay time.Duration) {
+        now += gap
+        d.observe(now, base, base+delay, cap, []congestion.AckedPacketInfo{{BytesAcked:600000}})
+    }
+    feed(0, 0)
+    d.bank = 100*time.Millisecond
+    feed(2*base, 0)
+    if d.boost { t.Fatal("premature lease") }
+    feed(2*base, 0)
+    if !d.boost || s.GetCongestionWindow() != 375000 { t.Fatal("missing lease") }
+    feed(time.Millisecond, 4*time.Millisecond)
+    if d.boost || d.clean || s.GetCongestionWindow() != 315000 { t.Fatal("late revocation") }
+    feed(2*base, 0)
+    if d.boost { t.Fatal("unearned renewal") }
+    feed(2*base, 0)
+    if !d.boost { t.Fatal("missing renewal") }
+    d.sentAt = now
+    d.charge(now, cap/10, cap)
+    if d.boost || d.bank != 0 || s.GetCongestionWindow() != 315000 { t.Fatal("exhausted lease") }
+}

@@ -4,7 +4,7 @@
 type deliveryControl struct {
     flightOnly, rapid, pulse, balance, catchup bool
     ledger, boost, bounded, slope bool
-    trim, sampleFlight bool
+    trim, lease, sampleFlight bool
     lastFlight time.Duration
     acknowledged congestion.ByteCount
     startDelay time.Duration
@@ -41,6 +41,11 @@ func (d *deliveryControl) cancel(ceiling congestion.ByteCount) {
 func (d *deliveryControl) observe(now, base, smooth time.Duration, ceiling congestion.ByteCount, packets []congestion.AckedPacketInfo) {
     if base <= 0 || smooth <= 0 || len(packets) == 0 { return }
     interval := max(80*time.Millisecond, 2*base)
+    // Revoke the premium on the first congested ACK, without waiting
+    // for the rate estimator. Require two clean intervals to renew.
+    if d.lease && smooth-base >= max(3*time.Millisecond, base/12) {
+        d.boost, d.clean = false, false
+    }
     if d.compensate {
         d.expire(now, ceiling)
         d.idleAt = now+3*interval
@@ -237,7 +242,9 @@ func (t *sendTrace) record(b *BrutalSender, now time.Duration, size congestion.B
 // delivery estimate. Keep the original fraction on short-RTT paths.
 func (d *deliveryControl) flightWindow(ceiling congestion.ByteCount, base time.Duration) congestion.ByteCount {
     span := base.Seconds()*1.25
-    if d.trim { span = min(span, base.Seconds()+0.002) }
+    if d.trim && !(d.lease && d.boost && d.bank > 0) {
+        span = min(span, base.Seconds()+0.002)
+    }
     return congestion.ByteCount(float64(d.flightRate(ceiling))*span)
 }
 
@@ -251,7 +258,8 @@ func (d *deliveryControl) snapshot(b *BrutalSender, now time.Duration, prior con
     f, err := os.OpenFile("flight.trace", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
     if err != nil { panic(err) }
     _, err = fmt.Fprintln(f, stamp, d.acknowledged, prior, b.GetCongestionWindow(), d.rate,
-        b.rttStats.MinRTT().Nanoseconds(), b.rttStats.SmoothedRTT().Nanoseconds())
+        b.rttStats.MinRTT().Nanoseconds(), b.rttStats.SmoothedRTT().Nanoseconds(),
+        d.target(b.bps), d.bank.Nanoseconds())
     if err != nil { panic(err) }
     if err := f.Close(); err != nil { panic(err) }
 }

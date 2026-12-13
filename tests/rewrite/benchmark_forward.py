@@ -214,8 +214,9 @@ WINDOWS = int(os.getenv("BENCH_WINDOWS", "1"))
 SHARE = os.getenv("BENCH_SHARE") == "1"
 SPLIT_EXIT = os.getenv("BENCH_SPLIT_EXIT") == "1"
 MARGIN = os.getenv("BENCH_FLIGHT_LIMIT", "off")
+LEASE = os.getenv("BENCH_LEASE") == "1"
 FLIGHT_TRACE = os.getenv("BENCH_FLIGHT_TRACE") == "1"
-if (MARGIN != "off" or FLIGHT_TRACE) and not (SPLIT_EXIT and MARGIN in ("base", "trim")
+if (MARGIN != "off" or FLIGHT_TRACE or LEASE) and not (SPLIT_EXIT and MARGIN in ("base", "lease" if LEASE else "trim")
         and GROUP == "recovery" and RESERVE == "warm" and os.getenv("BENCH_LIGHT_PEER") == "1"):
     raise ValueError("invalid flight margin experiment")
 ALL_CUT = os.getenv("BENCH_ALL_CUT") == "1"
@@ -1010,14 +1011,19 @@ def shared_flow(ports, target, processes):
         extra = {}
         if MARGIN != "off":
             extra["margin"] = MARGIN
+        if LEASE:
+            extra["lease_trial"] = True
         if FLIGHT_TRACE:
             drift = time.time_ns()-time.monotonic_ns()-clock_offset
             points = []
             for line in Path("flight.trace").read_text().splitlines():
                 stamp, *values = map(int, line.split())
                 ns = stamp-clock_offset-target.origin
-                if 5_500_000_000 <= ns <= 6_500_000_000:
-                    points.append([ns, *values])
+                if LEASE:
+                    if 4_000_000_000 <= ns <= 6_500_000_000 or 8_000_000_000 <= ns <= 10_000_000_000:
+                        points.append([ns, *values])
+                elif 5_500_000_000 <= ns <= 6_500_000_000:
+                    points.append([ns, *values[:6]])
             extra.update(flight=points, drift_ns=drift)
         print(json.dumps(dict(peers=peers, listeners=accepts, unused=unused, **extra,
                               outbound=reserve_metrics(None, start_cpu))), flush=True)

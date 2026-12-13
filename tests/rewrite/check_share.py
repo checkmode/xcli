@@ -9,7 +9,9 @@ from check_wave import SECOND, opens, recovery
 
 SLOPE = ("slope", "slope-step", "slope-weak")
 MARGIN = ("margin-step", "margin-far", "margin-weak", "margin-trace", "margin-steady")
-SHIFTED = MARGIN[:-1]
+LEASE = tuple(m.replace("margin-", "lease-") for m in MARGIN)
+WINDOW_TESTS = MARGIN+LEASE
+SHIFTED = MARGIN[:-1]+LEASE[:-1]
 TIMING = ("timing-shift", "timing-phase", "timing-sham")
 SCHEDULES = {"early": (5.75, 25), "late": (6.25, 25), "near": (5.969, 25),
              "far": (6.031, 25), "normal": (6, 25), "sham": (6, 100)}
@@ -85,12 +87,12 @@ def light_trial(data, profile, digest, arm):
     """Measure the interactive peer independently of bulk throughput."""
     check(len(data["peers"]) == 2, "missing peer")
     bulk, peer = data["peers"]
-    loss = "0.25%" if profile in ("light-weak", "split-weak", "margin-weak") else "0%"
+    loss = "0.25%" if profile in ("light-weak", "split-weak", "margin-weak", "lease-weak") else "0%"
     for i, r in enumerate((bulk, peer)):
         check(r["actor"] == i and r["control"] == arm and r["digest"] == digest
               and r.get("compensation", True) is True and "outbound" not in r, "wrong shared sender")
     result = trial(bulk, loss, "cap", 1, 60, shared=True)
-    bulk_opens = opens(dict(bulk, changes=data["changes"]), profile in ("light", "light-weak", "split-steady", "margin-steady"),
+    bulk_opens = opens(dict(bulk, changes=data["changes"]), profile in ("light", "light-weak", "split-steady", "margin-steady", "lease-steady"),
                        timing=SCHEDULES[data["timing"]] if profile in TIMING+SHIFTED else None)
     check(peer["width"] == peer["bytes_per_stream"] == peer["throttles"] == 0
           and peer["accepts"] == 145 and peer["loss"] == loss and peer["rate"] == 60
@@ -168,11 +170,11 @@ def split_trial(data, profile, digest, arm):
         check(data.get("timing") == arm, "unexpected timing arm")
     guarded = profile in GUARD
     policy = ("warm" if profile == "guard-clean" else "cut") if guarded else arm
-    if profile in MARGIN:
+    if profile in WINDOW_TESTS:
         check(data.get("margin") == arm, "incorrect margin order")
         if profile in SHIFTED:
-            check(data["timing"] == ("far" if profile == "margin-far" else "normal"), "incorrect offset")
-    if profile in TIMING+MARGIN:
+            check(data["timing"] == ("far" if profile in ("margin-far", "lease-far") else "normal"), "incorrect offset")
+    if profile in TIMING+WINDOW_TESTS:
         policy = "warm"
     group = arm if guarded else ("recovery" if arm != "stock" else None)
     check(out.get("all_cut", False) is (profile == "guard-down"), "wrong fault injection")
@@ -247,11 +249,28 @@ def flight_evidence(row):
     points, backlog = row["flight"], row["backlog"]
     check(abs(row["drift_ns"]) < 2_000_000 and len(points) > 50, "clock drift or sparse ACKs")
     prev = total = 0
-    for stamp, acked, prior, cwnd, rate, base, smooth in points:
+    extended = row.get("lease_trial", False)
+    # Xray 1b1647c Bandwidth.Bps uses binary multiples for "mbps".
+    ceiling = 60*1024**2//8
+    for point in points:
+        check(len(point) == (9 if extended else 7), "bad trace width")
+        stamp, acked, prior, cwnd, rate, base, smooth = point[:7]
+        covered = (4*SECOND <= stamp <= 6500_000_000 or 8*SECOND <= stamp <= 10*SECOND
+                   if extended else 5500_000_000 <= stamp <= 6500_000_000)
         check(all(type(n) is int and n >= 0 for n in (stamp, acked, prior, cwnd, rate, base, smooth))
-              and prev < stamp and total <= acked and 5500_000_000 <= stamp <= 6500_000_000
+              and prev < stamp and total <= acked and covered
               and rate > 0 and base > 0 and smooth > 0, "invalid ACK sample")
-        span = base*1.25 if row["margin"] == "base" else min(base*1.25, base+2_000_000)
+        wide = row["margin"] == "base"
+        if extended:
+            target, bank = point[7:]
+            check(type(bank) is int and 0 <= bank <= SECOND and type(target) is int
+                  and 0 < rate <= ceiling and target in (rate, ceiling*5//4), "invalid recovery credit")
+            if target > rate:
+                check(bank > 0 and rate == ceiling, "premium without credit")
+                if not wide:
+                    check(smooth-base < max(3_000_000, base//12), "overdue lease")
+                wide = True
+        span = base*1.25 if wide else min(base*1.25, base+2_000_000)
         check(abs(cwnd-rate*span/SECOND) <= 1, "flight cap disagrees with trial")
         prev, total = stamp, acked
     start = row["changes"][2][1]
@@ -267,7 +286,18 @@ def flight_evidence(row):
     after = [p for p in points if start <= p[0] < start+300_000_000]
     check(len(before) >= 5 and len(after) >= 5 and before[-1][1] < after[-1][1], "missing change coverage")
     peak = max(backlog[3:], key=lambda p: p[2])
-    return dict(prior_bytes=median(p[2] for p in before), window_bytes=median(p[3] for p in before),
+    extra = {}
+    if extended:
+        recovery = []
+        for offset in (4, 8):
+            samples = [p for p in points if offset*SECOND <= p[0] < (offset+2)*SECOND]
+            check(len(samples) > 50 and samples[-1][0]-samples[0][0] > 1800_000_000, "short recovery")
+            premium = [p for p in samples if p[7] > p[4]]
+            recovery.append(dict(samples=len(samples), boosted=len(premium),
+                last_boost_ms=round((premium[-1][0]-offset*SECOND)/1e6, 2) if premium else None,
+                ack_mbps=round(8000*(samples[-1][1]-samples[0][1])/(samples[-1][0]-samples[0][0]), 3)))
+        extra.update(recovery=recovery, boosted_before=sum(p[7] > p[4] for p in before), before=len(before))
+    return dict(**extra, prior_bytes=median(p[2] for p in before), window_bytes=median(p[3] for p in before),
                 pre_queue_bytes=median(p[2] for p in backlog[:3]), peak_queue_bytes=peak[2],
                 peak_at_ms=round(((peak[0]+peak[1])/2-start)/1e6, 3),
                 peak_rtt_ms=round(max(p[6] for p in after)/1e6, 3),
@@ -280,13 +310,13 @@ def split_comparison(rows, profile, digest):
         a, b = "recovery", "guard"
     if profile in TIMING:
         a, b = TIMING_PAIRS[profile]
-    if profile in MARGIN:
-        a, b = "base", "trim"
+    if profile in WINDOW_TESTS:
+        a, b = "base", "lease" if profile in LEASE else "trim"
     runs = [split_trial(row, profile, digest, arm) for row, arm in zip(rows, (a, b, b, a, a, b))]
     if profile in TIMING+SHIFTED:
         for row, run in zip(rows, runs):
             run["transition"] = transition(row)
-            if profile == "margin-trace":
+            if profile in ("margin-trace", "lease-trace"):
                 run["evidence"] = flight_evidence(row)
     arms, gains = [], []
     for arm in (a, b):
@@ -313,14 +343,15 @@ def split_comparison(rows, profile, digest):
 
 
 def compare(rows, profile, digest):
-    check(profile in PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT+SPLIT+GUARD+TIMING+MARGIN and len(rows) == 6, "expected a complete series")
+    check(profile in PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT+SPLIT+GUARD+TIMING+WINDOW_TESTS and len(rows) == 6, "expected a complete series")
     check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad digest")
     check(all(("timing" in row) == (profile in TIMING+SHIFTED) for row in rows), "unexpected timing metadata")
     for row in rows:
-        check(("margin" in row) == (profile in MARGIN), "unexpected flight metadata")
-        check(all((key in row) == (profile == "margin-trace") for key in ("flight", "drift_ns", "backlog")),
+        check(row.get("lease_trial", False) is (profile in LEASE), "unexpected lease trial")
+        check(("margin" in row) == (profile in WINDOW_TESTS), "unexpected flight metadata")
+        check(all((key in row) == (profile in ("margin-trace", "lease-trace")) for key in ("flight", "drift_ns", "backlog")),
               "unexpected flight trace")
-    if profile in SPLIT+GUARD+TIMING+MARGIN:
+    if profile in SPLIT+GUARD+TIMING+WINDOW_TESTS:
         return split_comparison(rows, profile, digest)
     check(all(not {"listeners", "unused", "outbound"}.intersection(row) for row in rows),
           "unexpected split exits")
@@ -394,7 +425,7 @@ def before_drop(rows):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT+SPLIT+GUARD+TIMING+MARGIN)
+    parser.add_argument("profile", choices=PROFILES+BALANCE+CATCHUP+DUET+SLOPE+LIGHT+SPLIT+GUARD+TIMING+WINDOW_TESTS)
     parser.add_argument("path", type=Path)
     parser.add_argument("digest")
     args = parser.parse_args()

@@ -2297,3 +2297,39 @@ the sampled queue and smoothed RTT peaks over roughly 300 ms.
 Netem backlog includes packets held for the simulated delay.
 Sampled maxima can miss short peaks. Keep traced throughput results
 separate from uninstrumented comparisons.
+
+## Credit-backed flight expansion
+
+Use the same private two-user fixture, schedules and Base sender
+as the flight margin experiment. Compare Base and Lease in AB,
+BA, AB order for each profile. The trace profile is separate.
+
+```sh
+set -eu
+OUT=$(mktemp -d)
+GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH) CGO_ENABLED=1 \
+    python3 build_reserve.py "$XRAY_SOURCE" --race --pacing --meter --cohort --split-exit
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+    python3 build_reserve.py "$XRAY_SOURCE" "$OUT/trial" --pacing --meter --cohort --split-exit
+sha=$(shasum -a 256 "$OUT/trial" | cut -d ' ' -f1)
+for mode in lease-step lease-far lease-weak lease-steady lease-trace; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-$mode" --trial-server "$OUT/trial" > "$OUT/$mode.jsonl"
+    python3 check_share.py "$mode" "$OUT/$mode.jsonl" "$sha" > "$OUT/$mode.json"
+done
+```
+
+Lease limits headroom to 2 ms except while the sender spends
+earned credit at the 25% premium. Each normal sampling interval
+requires two consecutive clean loaded samples and sufficient
+credit for renewal. A smoothed RTT increase over minimum of at
+least max(3 ms, minimum RTT / 12) cancels the premium immediately
+on a nonempty ACK batch. Credit depletion also ends the premium.
+
+Trace retains the windows 4 to 6.5 s and 8 to 10 s. Flight rows
+append the current pacing target in bytes/s and credit in ns.
+Xray 1b1647c parses `60 mbps` with a binary multiplier, giving
+7,864,320 bytes/s and a 9,830,400 bytes/s premium. Application
+rates and ACK rates in the reports use decimal megabits/s.
+ACK rates count acknowledged QUIC bytes between the first and
+last samples in each two-second recovery window. Boosted sample
+counts describe callback observations, not continuous time.

@@ -163,6 +163,29 @@ class Shared(unittest.TestCase):
                 compare(rows, "margin-trace", "a"*64)
             d[k] = old
 
+        for row in rows:
+            row["lease_trial"] = True
+            if row["margin"] == "trim":
+                row["margin"] = "lease"
+            row["flight"] = []
+            for t in (*range(4000, 6500, 6), *range(8000, 10000, 6)):
+                boosted = t < 5000
+                limit = 393216 if boosted or row["margin"] == "base" else 330301
+                row["flight"].append([t*10**6, t*1000, 200000, limit, 7864320, 40000000,
+                                      41000000, 9830400 if boosted else 7864320, 200000000])
+        r = compare(rows, "lease-trace", "a"*64)
+        evidence = r["runs"][1]["evidence"]
+        self.assertEqual(evidence["window_bytes"], 330301)
+        self.assertGreater(evidence["recovery"][0]["boosted"], 0)
+        self.assertEqual(evidence["recovery"][1]["boosted"], 0)
+        for i, k, value in ((0, 8, 0), (0, 6, 45000000), (0, 3, 330301), (-1, 3, 393216)):
+            point = rows[1]["flight"][i]
+            old = point[k]
+            point[k] = value
+            with self.assertRaises(ValueError):
+                compare(rows, "lease-trace", "a"*64)
+            point[k] = old
+
     def test_shifted_capacity(self):
         from check_share import TIMING_PAIRS, SCHEDULES
         for mode, (a, b) in TIMING_PAIRS.items():

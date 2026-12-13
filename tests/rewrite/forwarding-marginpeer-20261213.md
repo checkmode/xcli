@@ -9,8 +9,11 @@ the queue schedule stay fixed within each pair.
 
 The existing Bounded sender permits a congestion window equal to
 1.25 times the current rate times minimum RTT. Trim caps the extra
-time at 2 ms. At 60 Mbps and 40 ms minimum RTT the window drops
-from 375,000 to 315,000 bytes. Both arms retain the same rate
+time at 2 ms. At a decimal 60 Mbps and 40 ms minimum RTT the window drops
+from 375,000 to 315,000 bytes in the Go unit test. Xray 1b1647c
+interprets the fixture setting `60 mbps` as 7,864,320 bytes/s.
+At exactly 40 ms that yields 393,216 and 330,301 bytes respectively.
+The observed caps below use the measured minimum RTT. Both arms retain the same rate
 estimator, accounting for recovery credit and pacing algorithm.
 The flight limit can constrain delivery even while the pacing
 target allows a premium. The algorithm sees no future changes.
