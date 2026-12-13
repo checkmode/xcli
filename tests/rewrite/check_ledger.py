@@ -10,7 +10,14 @@ from check_flow import LONG_VOLUME, check, latency, summarize
 PROFILES = ("step", "weak", "narrow", "fixed", "steady")
 ARMS = ("stock", "rapid", "ledger")
 SUSTAIN = tuple("sustain-"+a for a in ARMS)
-ORDERS = tuple(ARMS[-i:] + ARMS[:-i] for i in range(3))
+BOUNDED = tuple("bounded-"+p for p in PROFILES if p != "fixed")
+
+
+def rotations(arms):
+    return tuple(arms[-i:] + arms[:-i] for i in range(3))
+
+
+ORDERS = rotations(ARMS)
 NOMINAL = 60*2**20//8
 
 
@@ -20,7 +27,7 @@ def telemetry(row, profile):
     check(type(drift) is int and abs(drift) < 5_000_000, "clock drift")
     check(len(samples) >= 80 and -10**9 < samples[0][0] < 0 and
           15*10**9 < samples[-1][0] < 17*10**9, "incomplete send trace")
-    ledger = row["control"] == "ledger" and profile != "fixed"
+    ledger = row["control"] in ("ledger", "bounded") and profile != "fixed"
     limit = NOMINAL if profile == "fixed" or row["control"] == "rapid" else NOMINAL*5//4
     stamp, total, premium, peak, saved = -2*10**9, 0, 0, 0, 0
     for sample in samples:
@@ -36,26 +43,31 @@ def telemetry(row, profile):
 
 
 def compare(rows, profile, digest):
-    check(profile in PROFILES and len(rows) == 9, "expected three triplets")
+    bounded = profile in BOUNDED
+    arms_order = ("rapid", "ledger", "bounded") if bounded else ARMS
+    case = profile.removeprefix("bounded-") if bounded else profile
+    check(case in PROFILES and len(rows) == 9, "expected three triplets")
     check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "bad digest")
     runs, contrasts = [], []
-    for block, order in enumerate(ORDERS):
+    for block, order in enumerate(rotations(arms_order)):
         group = {}
         for i, arm in enumerate(order):
             row = rows[3*block+i]
-            result = measure_arm(row, profile, 6, arm+"-warm", digest)
-            result.update(sender=telemetry(row, profile), arm=arm)
+            result = measure_arm(row, case, 6, arm+"-warm", digest)
+            result.update(sender=telemetry(row, case), arm=arm)
             runs.append(result)
             group[arm] = result
-        contrasts.append({a: difference(group[a], group["ledger"]) for a in ARMS[:2]})
+        contrasts.append({a: difference(group[a], group[arms_order[-1]]) for a in arms_order[:2]})
     arms = {}
-    for arm in ARMS:
+    for arm in arms_order:
         group = [r for r in runs if r["arm"] == arm]
         times = [t for r in group for w in r["windows"].values() for t in w["first"]]
         arms[arm] = dict(**summarize(group), first_ms=latency(times),
                          over_500=sum(t > 500 for t in times),
                          hits=sum(r["exit"]["stats"]["hit"] for r in group),
                          sender={k: median(r["sender"][k] for r in group) for k in group[0]["sender"]})
+        if bounded:
+            arms[arm]["transitions"] = transitions([r for r in rows if r["control"] == arm])
     return dict(profile=profile, digest=digest, arms=arms, contrasts=contrasts, runs=runs)
 
 
@@ -85,7 +97,7 @@ def sustain(rows, profile, digest):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=PROFILES+SUSTAIN)
+    parser.add_argument("profile", choices=PROFILES+SUSTAIN+BOUNDED)
     parser.add_argument("data", type=Path)
     parser.add_argument("digest")
     args = parser.parse_args()

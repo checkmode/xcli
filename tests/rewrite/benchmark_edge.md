@@ -1834,3 +1834,30 @@ Keep different arms in separate namespaces. The CLI requires all 45
 windows. The optional partial verifier is for monitoring only.
 Stop using the experimental build to roll back. These modes have no
 production installer or client configuration changes.
+
+### Separating recovery pacing from the flight limit
+
+Use the same pinned combined build procedure as Ledger. Compare
+Rapid, Ledger and bounded in rotating triplets. Bounded retains
+the 25% pacing premium but computes the congestion window from the
+unboosted rate. At the nominal input and a 40 ms minimum RTT, the
+window during a premium falls from 491,520 to 393,216 bytes.
+These are controller limits, not measurements of the actual queue.
+
+```sh
+set -e
+sha=$(shasum -a 256 "$OUT/paired" | cut -d ' ' -f1)
+for p in step narrow weak steady; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-bounded-$p" --trial-server "$OUT/paired" > "$OUT/bounded-$p.jsonl"
+    python3 check_ledger.py "bounded-$p" "$OUT/bounded-$p.jsonl" "$sha" > "$OUT/bounded-$p.json"
+done
+```
+
+Examine all first-byte samples, paired goodput and the last open
+before each downstream capacity change. Transition keys combine
+the new capacity and one-based request index. For example, 25@48
+identifies the request scheduled at 5.9375 s before the capacity
+falls to 25 Mbps. The across count checks whether the reply came
+after the change completed. Other groups all remaining opens.
+Steady has no changes. There are only three opens per transition
+per arm, so check all three values before interpreting a percentile.

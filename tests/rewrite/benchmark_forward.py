@@ -213,13 +213,15 @@ if GROUP == "rebound" and FACTOR != 5:
 if FACTOR == 5 and not (WINDOWS == 3 and CONTROL == "rapid" and RESERVE == "warm"
                         and GROUP in ("recovery", "rebound") and METER == "mapped"):
     raise ValueError("invalid repeated burst arm")
+if CONTROL == "bounded" and FACTOR != 6:
+    raise ValueError("bounded requires a traced trial")
 if CONTROL == "ledger" and FACTOR not in (6, 7):
     raise ValueError("invalid ledger trial")
 if FACTOR in (6, 7) and (WINDOWS != (1 if FACTOR == 6 else 45) or RESERVE != "warm"):
     raise ValueError("invalid trace trial")
 if FACTOR and not (((FACTOR in (1, 2, 3) and WINDOWS == 1) or (FACTOR == 4 and WINDOWS == 45) or FACTOR in (5, 6, 7))
                    and PLAIN_PATH and WAVE and not SHARE
-                   and not PATTERN and DEMAND == "off" and CONTROL in ("stock", "rapid", "ledger")
+                   and not PATTERN and DEMAND == "off" and CONTROL in ("stock", "rapid", "ledger", "bounded")
                    and (FACTOR == 5 or (RESERVE, GROUP, METER) in (("stock", "off", "stock"), ("warm", "recovery", "mapped")))):
     raise ValueError("invalid combined pacing and exit trial")
 STAGGER = int(os.getenv("BENCH_STAGGER", "0"))
@@ -237,7 +239,7 @@ elif WINDOWS != 1 and not ((WINDOWS == 45 or FACTOR == 5) and WAVE and CONTROL i
     raise ValueError("invalid stability trial")
 if (WAVE and CONTROL == "off") or (not WAVE and CONTROL in ("flight", "rapid", "credit", "carry", "balance", "catchup", "pulse")):
     raise ValueError("invalid wave profile")
-if CONTROL != "off" and (CONTROL not in ("stock", "adaptive", "flight", "rapid", "credit", "carry", "balance", "catchup", "pulse", "ledger") or not TRIAL_SERVER
+if CONTROL != "off" and (CONTROL not in ("stock", "adaptive", "flight", "rapid", "credit", "carry", "balance", "catchup", "pulse", "ledger", "bounded") or not TRIAL_SERVER
         or (not FACTOR and (RESERVE != "off" or ROLLOVER)) or os.getenv("BENCH_FLOW") != "3" or os.getenv("BENCH_FLOW_CAP") != "100"
         or RATE != 60 or os.getenv("BENCH_STEP") not in ("0", "1")):
     raise ValueError("invalid controller profile")

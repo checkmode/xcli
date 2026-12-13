@@ -143,6 +143,7 @@ case "${1:-baseline}" in
         plain_path=1 rollover=4 factor=7 windows=45 compensation=1
         control=${1##*-} reserve=warm group=recovery meter=mapped
         run_case 1 hysteria 0 0% 0 ;;
+    dial-hy2-bounded-step|dial-hy2-bounded-weak|dial-hy2-bounded-narrow|dial-hy2-bounded-steady|\
     dial-hy2-ledger-step|dial-hy2-ledger-weak|dial-hy2-ledger-steady|dial-hy2-ledger-narrow|dial-hy2-ledger-fixed)
         test -n "${BENCH_TRIAL_SERVER:-}"
         flow=3 flow_cap=100 exit_edge=1 exit_delay=20 step=1 wave=1 loss=0%
@@ -153,7 +154,11 @@ case "${1:-baseline}" in
             *-narrow) restore=65 ;;
             *-fixed) compensation=0 ;;
         esac
-        for control in stock rapid ledger ledger stock rapid rapid ledger stock; do
+        case "$1" in
+            dial-hy2-bounded-*) a=rapid b=ledger c=bounded ;;
+            *) a=stock b=rapid c=ledger ;;
+        esac
+        for control in "$a" "$b" "$c" "$c" "$a" "$b" "$b" "$c" "$a"; do
             run_case 1 hysteria 0 "$loss" 0
         done ;;
     dial-hy2-rebound)

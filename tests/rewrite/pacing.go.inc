@@ -3,7 +3,7 @@
 // from tiny application-limited ACK bursts or count idle time as delivery.
 type deliveryControl struct {
     flightOnly, rapid, pulse, balance, catchup bool
-    ledger, boost bool
+    ledger, boost, bounded bool
     bank, sentAt time.Duration
     progress congestion.ByteCount
     bulkAt time.Duration
@@ -181,6 +181,13 @@ func (d *deliveryControl) charge(now time.Duration, size, ceiling congestion.Byt
 func (d *deliveryControl) target(ceiling congestion.ByteCount) congestion.ByteCount {
     if d.boost { return ceiling+ceiling/4 }
     return d.rate
+}
+
+// During recovery a 25% pacing premium already consumes the 25% flight
+// headroom. Avoid multiplying both factors in the bounded variant.
+func (d *deliveryControl) flightRate(ceiling congestion.ByteCount) congestion.ByteCount {
+    if d.bounded { return d.rate }
+    return d.target(ceiling)
 }
 
 // Optional synthetic fixture telemetry. Sample on sends, keeping aggregate

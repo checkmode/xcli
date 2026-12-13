@@ -495,3 +495,25 @@ func TestLedgerFeedback(t *testing.T) {
 		t.Fatal("clock rollback")
 	}
 }
+
+func TestBoundedFlightDuringRecovery(t *testing.T) {
+	const cap = 7500000
+	for _, mode := range []string{"ledger", "bounded"} {
+		t.Setenv("XCLI_PACING_FIXTURE", mode)
+		s := NewBrutalSender(cap, false)
+		s.SetRTTStatsProvider(pacingRTT{})
+		d := s.trial
+		d.boost = true
+		want := congestion.ByteCount(375000)
+		if mode == "ledger" {
+			want = 468750
+		}
+		if !d.ledger || d.target(cap) != cap*5/4 || s.GetCongestionWindow() != want || s.CanSend(want+1) {
+			t.Fatal(mode, "incorrect recovery bound")
+		}
+		d.boost, d.rate = false, cap/2
+		if s.GetCongestionWindow() != 187500 {
+			t.Fatal(mode, "incorrect drain bound")
+		}
+	}
+}

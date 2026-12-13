@@ -18,13 +18,13 @@ def render(raw):
         trial *deliveryControl""").replace("bs.pacer = ", """
     mode := os.Getenv("XCLI_PACING_FIXTURE")
     if os.Getenv("XCLI_PACING_TRACE") == "1" { bs.trace = &sendTrace{} }
-    ledger := mode == "ledger"
+    ledger := mode == "ledger" || mode == "bounded"
     pulse := mode == "pulse"
     balance := mode == "balance" || mode == "catchup"
     credit := mode == "credit" || mode == "carry"
     if mode == "adaptive" || mode == "flight" || mode == "rapid" || credit || balance || pulse || ledger {
         bs.trial = &deliveryControl{rate: bs.bps, flightOnly: mode == "flight", rapid: mode == "rapid" || credit || balance || pulse || ledger, pulse: pulse,
-            ledger: ledger && !disableLossCompensation,
+            ledger: ledger && !disableLossCompensation, bounded: mode == "bounded",
             balance: balance, catchup: mode == "catchup",
             compensate: credit && !disableLossCompensation, carry: mode == "carry"}
     }
@@ -32,7 +32,7 @@ def render(raw):
         if bs.trial != nil && !bs.trial.flightOnly { return bs.trial.target(bs.bps) }
         return congestion.ByteCount(float64(bs.bps)""").replace("if cwnd < b.maxDatagramSize", """
     if b.trial != nil && b.rttStats.MinRTT() > 0 {
-        cwnd = congestion.ByteCount(float64(b.trial.target(b.bps)) * b.rttStats.MinRTT().Seconds() * 1.25)
+        cwnd = congestion.ByteCount(float64(b.trial.flightRate(b.bps)) * b.rttStats.MinRTT().Seconds() * 1.25)
     }
     if cwnd < b.maxDatagramSize""").replace("b.pacer.SentPacket(sentTime, bytes)", """
     if b.trial != nil && b.trial.compensate {

@@ -279,6 +279,7 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-joint-cut", "dial-hy2-joint-pairs", "dial-hy2-joint-quads",
                 "dial-hy2-joint-boundary", "dial-hy2-joint-feedback",
                 "dial-hy2-fixed", "dial-hy2-fixed-weak",
+                *(f"dial-hy2-bounded-{case}" for case in ("step", "weak", "narrow", "steady")),
                 *(f"dial-hy2-ledger-{case}" for case in ("step", "steady", "weak", "fixed", "narrow")),
                 *(f"dial-hy2-sustain-{arm}" for arm in ("stock", "rapid", "ledger")),
                 "dial-hy2-rebound",
@@ -327,9 +328,10 @@ class EdgeModes(unittest.TestCase):
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
-                    if mode.startswith("dial-hy2-ledger-"):
-                        from check_ledger import ORDERS
-                        self.assertEqual([r["CONTROL"] for r in rows], [a for order in ORDERS for a in order])
+                    if mode.startswith(("dial-hy2-ledger-", "dial-hy2-bounded-")):
+                        from check_ledger import ORDERS, rotations
+                        orders = rotations(("rapid", "ledger", "bounded")) if "bounded" in mode else ORDERS
+                        self.assertEqual([r["CONTROL"] for r in rows], [a for order in orders for a in order])
                         for r in rows:
                             self.assertEqual((r["FACTOR"], r["RESERVE"], r["GROUP"]), ("6", "warm", "recovery"))
                             self.assertEqual(r["STEP"], "0" if mode.endswith("steady") else "1")

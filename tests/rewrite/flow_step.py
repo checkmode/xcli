@@ -10,7 +10,7 @@ def main():
     if (not parent or parent == os.readlink("/proc/self/ns/net")
             or os.listdir("/sys/class/net") != ["lo"]
             or os.getenv("BENCH_FLOW_CAP") != "100"
-            or os.getenv("BENCH_CONTROL") not in ("stock", "adaptive", "flight", "rapid", "credit", "carry", "balance", "catchup", "pulse", "ledger")):
+            or os.getenv("BENCH_CONTROL") not in ("stock", "adaptive", "flight", "rapid", "credit", "carry", "balance", "catchup", "pulse", "ledger", "bounded")):
         raise RuntimeError("private pacing fixture required")
     loss = os.environ["BENCH_LOSS"]
     if loss not in ("0%", "0.25%"):

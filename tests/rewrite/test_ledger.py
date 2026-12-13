@@ -36,6 +36,17 @@ class Ledger(unittest.TestCase):
         self.assertEqual(result["35@16"]["across"], 0)
         self.assertEqual(result["other"]["count"], 68)
 
+    def test_bounded_triplets(self):
+        rows = samples()
+        for row in rows:
+            row["control"] = {"stock": "rapid", "rapid": "ledger", "ledger": "bounded"}[row["control"]]
+        result = compare(rows, "bounded-step", "a"*64)
+        self.assertEqual(result["arms"]["bounded"]["transitions"]["25@48"]["count"], 3)
+        self.assertEqual(set(result["contrasts"][0]), {"rapid", "ledger"})
+        for bad in ("step", "bounded-fixed", "bounded-narrow"):
+            with self.assertRaises(ValueError):
+                compare(rows, bad, "a"*64)
+
     def test_invalid_trace(self):
         for arm, column, value in ((0, 0, 0), (0, 1, 0), (1, 2, 100), (1, 3, NOMINAL+1),
                                    (2, 3, NOMINAL*5//4+1), (2, 4, 0), (2, 5, 10**9+1), (0, 5, 1)):
