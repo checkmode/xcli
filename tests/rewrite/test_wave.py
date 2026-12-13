@@ -1,0 +1,76 @@
+import socket
+from concurrent.futures import ThreadPoolExecutor
+import unittest
+
+from benchmark_forward import receive, verify_live
+from check_wave import audit, opens, stability
+from test_pacing import row
+
+
+def sample(control):
+    r = row(control)
+    r["accepts"] = 75
+    r["fresh"] = [[t, t+250_000_000] for t in range(62_500_000, 9*10**9, 125_000_000)]
+    r["changes"] = [[rate, i*10**9, i*10**9+10**6] for i, rate in
+                    ((2, 35), (4, 100), (6, 25), (8, 100))]
+    return r
+
+
+class Wave(unittest.TestCase):
+    def test_independent_opens(self):
+        rows = [sample(c) for c in "stock rapid rapid stock stock rapid".split()]
+        for r in rows:
+            if r["control"] == "stock":
+                for a in r["fresh"][-4:]:
+                    a[1] += 750_000_000
+        report = audit(rows, "rapid", "a"*64)
+        self.assertEqual(report["arms"][0]["first_ms"], dict(p50=250, p95=1000, p99=1000))
+        self.assertEqual(report["arms"][0]["above_500"], 12)
+        self.assertEqual([p["p95_reduction"] for p in report["gain_pct"]], [75]*3)
+        for mode in ("rapid-weak", "flight", "rapid-fixed", "rapid-steady"):
+            with self.assertRaises(ValueError):
+                audit(rows, mode, "a"*64)
+
+    def test_missing_or_late(self):
+        for key in ("fresh", "changes"):
+            r = sample("rapid")
+            r[key].pop()
+            with self.assertRaises(ValueError):
+                opens(r, False)
+        r = sample("rapid")
+        r["fresh"][0][0] += 50_000_000
+        with self.assertRaises(ValueError):
+            opens(r, False)
+        r = sample("stock")
+        r["changes"][2][0] = 35
+        with self.assertRaises(ValueError):
+            opens(r, False)
+
+    def test_live_operation_only_once(self):
+        a, b = socket.socketpair()
+        def echo():
+            self.assertEqual(receive(b, 1), b"e")
+            for i in range(45):
+                token = receive(b, 4)
+                self.assertEqual(token, i.to_bytes(4, "big") if i else b"init")
+                b.sendall(token)
+        with a, b, ThreadPoolExecutor(1) as worker:
+            a.settimeout(2)
+            b.settimeout(2)
+            job = worker.submit(echo)
+            for i in range(45):
+                verify_live(a, i)
+            job.result()
+
+    def test_continuity(self):
+        rows = [dict(sample("rapid"), window=i, offset_ns=i*40*10**9,
+                     compensation=False, accepts=74 if i else 75) for i in range(45)]
+        result = stability(rows, "soak-rapid", "a"*64)
+        self.assertEqual(result["duration_s"], 1800)
+        for invalid in (rows[1:], rows[:-1], rows[::-1]):
+            with self.assertRaises(ValueError):
+                stability(invalid, "soak-rapid", "a"*64)
+        for key, value in (("offset_ns", 0), ("window", 8), ("control", "stock"),
+                           ("accepts", 75), ("compensation", True)):
+            with self.assertRaises(ValueError):
+                stability([rows[0], dict(rows[1], **{key: value})]+rows[2:], "soak-rapid", "a"*64)

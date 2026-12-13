@@ -1,0 +1,109 @@
+"""Matched fresh application opens during two access-capacity drops."""
+import argparse
+import json
+from pathlib import Path
+from statistics import median
+
+from check_flow import compare, check, latency, trial, resources, summarize
+
+MODES = ("adaptive", "flight", "rapid", "rapid-weak", "rapid-steady", "rapid-fixed")
+SECOND = 10**9
+WINDOWS = {"initial": (0, 2), "drop1": (2, 4), "restore1": (4, 6),
+           "drop2": (6, 8), "restore2": (8, 9)}
+
+
+def opens(row, steady, *, reused=False):
+    changes = row["changes"]
+    expected = () if steady else ((2, 35), (4, 100), (6, 25), (8, 100))
+    check(len(changes) == len(expected), "wrong change count")
+    for (rate, start, end), (offset, target) in zip(changes, expected):
+        check(rate == target and type(start) is int and type(end) is int
+              and offset*SECOND <= start < end < offset*SECOND+50_000_000, "bad capacity change")
+    check(row["accepts"] == (74 if reused else 75) and len(row["fresh"]) == 72, "missing independent opens")
+    sent, times, lag = [], [], []
+    for i, (a, b) in enumerate(row["fresh"]):
+        due = 62_500_000+i*125_000_000
+        check(type(a) is int and type(b) is int and due <= a < due+50_000_000
+              and a < b < 20*SECOND, "invalid request timing")
+        sent.append(a)
+        times.append(round((b-a)/1e6, 3))
+        lag.append(round((a-due)/1e6, 3))
+    chunks = row["events"][0]["streams"][0][2:-1]
+    check(chunks[-1] > sent[-1], "incomplete bulk overlap")
+    windows = {}
+    for name, (left, right) in WINDOWS.items():
+        def inside(t):
+            return left*SECOND <= t < right*SECOND
+        values = [t for a, t in zip(sent, times) if inside(a)]
+        check(len(values) == 8*(right-left), "missing window")
+        count = sum(inside(t) for t in chunks)
+        windows[name] = dict(first=values, mbps=round(count*256*1024*8/1e6/(right-left), 3))
+    return dict(first_ms=latency(times), max_lag_ms=max(lag), windows=windows)
+
+
+def stability(rows, mode, digest, partial=False):
+    check(mode in ("soak-stock", "soak-rapid"), "unknown stability trial")
+    check(len(rows) == 45 or (partial and 0 < len(rows) < 45), "incomplete stability run")
+    check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), "invalid digest")
+    control = mode.split("-")[1]
+    results, samples, first = [], [], []
+    end = 0
+    for i, row in enumerate(rows):
+        check(row["window"] == i and row["control"] == control and row["compensation"] is False
+              and row["digest"] == digest, "wrong window or controller")
+        start = row["offset_ns"]
+        check(type(start) is int and (start == 0 if not i else end <= start < end+SECOND),
+              "discontinuous run")
+        end = start+row["elapsed_ns"]
+        result = trial(row, "0%", "cap", 1, 60)
+        result.update(**opens(row, False, reused=i > 0))
+        results.append(result)
+        samples.extend(row["resources"])
+        first.extend(t for w in result["windows"].values() for t in w["first"])
+    usage = resources(samples, len(samples)-1, interval=1, names=("client", "core"))
+    return dict(profile=mode, digest=digest, windows=len(rows), duration_s=round(end/SECOND, 3),
+                summary=summarize(results), first_ms=latency(first), above_500=sum(t>500 for t in first),
+                max_lag_ms=max(r["max_lag_ms"] for r in results), usage=usage,
+                per_window=[dict(first_ms=r["first_ms"], down=r["d"]["mbps"], up=r["u"]["mbps"],
+                                 peak_mib=r["usage"]["sampled_peak_mib"], fds=r["usage"]["final_fds"])
+                            for r in results])
+
+
+def audit(rows, mode, digest):
+    if mode in ("soak-stock", "soak-rapid"):
+        return stability(rows, mode, digest)
+    check(mode in MODES and all("window" not in r for r in rows), "wrong wave mode")
+    check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)
+          and all(r["digest"] == digest for r in rows), "wrong trial executable")
+    check(all(r.get("compensation", True) is (mode != "rapid-fixed") for r in rows),
+          "wrong compensation")
+    candidate = mode.split("-")[0]
+    report = compare(rows, "0.25%" if mode.endswith("-weak") else "0%", mode="cap", controller=candidate)
+    report.update(profile=mode, digest=digest)
+    for row, result in zip(rows, report["results"]):
+        result.update(control=row["control"], **opens(row, mode.endswith("-steady")))
+    for name, arm in zip(("stock", candidate), report["arms"]):
+        group = [r for r in report["results"] if r["control"] == name]
+        arm.update(control=name, max_lag_ms=max(r["max_lag_ms"] for r in group))
+        windows = {}
+        all_times = []
+        for key in WINDOWS:
+            values = [t for r in group for t in r["windows"][key]["first"]]
+            all_times.extend(values)
+            windows[key] = dict(first_ms=latency(values),
+                                mbps=median(r["windows"][key]["mbps"] for r in group))
+        arm.update(first_ms=latency(all_times), windows=windows, above_500=sum(t > 500 for t in all_times))
+    for i, pair in enumerate(report["gain_pct"]):
+        arms = {r["control"]: r["first_ms"]["p95"] for r in report["results"][2*i:2*i+2]}
+        pair["p95_reduction"] = round(100*(1-arms[candidate]/arms["stock"]), 2)
+    return report
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=MODES+("soak-stock", "soak-rapid"))
+    parser.add_argument("path", type=Path)
+    parser.add_argument("digest")
+    args = parser.parse_args()
+    print(json.dumps(audit([json.loads(line) for line in args.path.read_text().splitlines()],
+                           args.mode, args.digest), indent=2))

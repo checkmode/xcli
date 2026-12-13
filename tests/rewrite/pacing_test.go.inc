@@ -59,7 +59,7 @@ func (pacingRTT) MinRTT() time.Duration      { return 40 * time.Millisecond }
 func (pacingRTT) SmoothedRTT() time.Duration { return 70 * time.Millisecond }
 
 func TestPacingIntegration(t *testing.T) {
-	for _, mode := range []string{"stock", "adaptive"} {
+	for _, mode := range []string{"stock", "adaptive", "rapid", "flight"} {
 		t.Setenv("XCLI_PACING_FIXTURE", mode)
 		s := NewBrutalSender(7500000, true)
 		s.SetRTTStatsProvider(pacingRTT{})
@@ -68,7 +68,7 @@ func TestPacingIntegration(t *testing.T) {
 				[]congestion.AckedPacketInfo{{BytesAcked: 160000}}, nil)
 		}
 		want := congestion.ByteCount(1050000)
-		if mode == "adaptive" {
+		if mode != "stock" {
 			want = 206250
 		}
 		if got := s.GetCongestionWindow(); got != want {
@@ -76,6 +76,53 @@ func TestPacingIntegration(t *testing.T) {
 		}
 		if !s.CanSend(want-1) || s.CanSend(want+1) {
 			t.Fatal("flight bound not used")
+		}
+	}
+}
+
+func TestRapidRequiresTwoLoadedSamples(t *testing.T) {
+	const base = 40 * time.Millisecond
+	for _, name := range []string{"flight", "adaptive", "rapid"} {
+		t.Setenv("XCLI_PACING_FIXTURE", name)
+		s := NewBrutalSender(7500000, true)
+		d := s.trial
+		if d.flightOnly != (name == "flight") {
+			t.Fatal("pacer mode", name)
+		}
+		d.rate = 4000000
+		now := time.Second
+		feed := func(n congestion.ByteCount, delay time.Duration) {
+			d.observe(now, base, base+delay, 7500000, []congestion.AckedPacketInfo{{BytesAcked: n}})
+			now += 80 * time.Millisecond
+		}
+		feed(1000, 0)
+		feed(330000, 0)
+		if d.rate != 4250000 {
+			t.Fatal("first probe", d.rate)
+		}
+		feed(350000, 0)
+		if name != "rapid" {
+			if d.rate != 4515625 {
+				t.Fatal("ordinary probe", d.rate)
+			}
+			continue
+		}
+		if d.rate != 5312500 {
+			t.Fatal("fast probe", d.rate)
+		}
+		feed(8000, 0)
+		feed(450000, 0)
+		if d.rate != 5644531 {
+			t.Fatal("sparse samples must reset", d.rate)
+		}
+		feed(500000, 0)
+		feed(600000, 0)
+		if d.rate != 7500000 {
+			t.Fatal("ceiling", d.rate)
+		}
+		feed(280000, 25*time.Millisecond)
+		if d.rate != 4125000 || d.clean {
+			t.Fatal("second reduction", d.rate)
 		}
 	}
 }

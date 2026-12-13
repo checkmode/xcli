@@ -40,6 +40,7 @@ def audit(rows, profile, digest):
     check(profile in PROFILES, "unknown profile")
     check(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)
           and all(r["digest"] == digest for r in rows), "wrong trial binary")
+    check(all("fresh" not in r for r in rows), "unexpected fresh opens")
     compensation = not profile.startswith("fixed")
     check(all(r.get("compensation", True) is compensation for r in rows), "wrong compensation")
     report = compare(rows, "0.25%" if profile.endswith("weak") else "0%", mode="cap", controller=True)

@@ -15,11 +15,12 @@ def render(raw):
         raise ValueError("requires Xray 1b1647c brutal.go")
     text = raw.decode().replace("type BrutalSender struct {", """type BrutalSender struct {
         trial *deliveryControl""").replace("bs.pacer = ", """
-    if os.Getenv("XCLI_PACING_FIXTURE") == "adaptive" {
-        bs.trial = &deliveryControl{rate: bs.bps}
+    mode := os.Getenv("XCLI_PACING_FIXTURE")
+    if mode == "adaptive" || mode == "flight" || mode == "rapid" {
+        bs.trial = &deliveryControl{rate: bs.bps, flightOnly: mode == "flight", rapid: mode == "rapid"}
     }
     bs.pacer = """).replace("return congestion.ByteCount(float64(bs.bps)", """
-        if bs.trial != nil { return bs.trial.rate }
+        if bs.trial != nil && !bs.trial.flightOnly { return bs.trial.rate }
         return congestion.ByteCount(float64(bs.bps)""").replace("if cwnd < b.maxDatagramSize", """
     if b.trial != nil && b.rttStats.MinRTT() > 0 {
         cwnd = congestion.ByteCount(float64(b.trial.rate) * b.rttStats.MinRTT().Seconds() * 1.25)

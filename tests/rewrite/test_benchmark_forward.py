@@ -279,6 +279,9 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-joint-cut", "dial-hy2-joint-pairs", "dial-hy2-joint-quads",
                 "dial-hy2-joint-boundary", "dial-hy2-joint-feedback",
                 "dial-hy2-fixed", "dial-hy2-fixed-weak",
+                "dial-hy2-wave-soak-rapid", "dial-hy2-wave-soak-stock",
+                "dial-hy2-wave-adaptive", "dial-hy2-wave-flight", "dial-hy2-wave-rapid",
+                "dial-hy2-wave-rapid-weak", "dial-hy2-wave-rapid-steady", "dial-hy2-wave-rapid-fixed",
                 "dial-hy2-step", "dial-hy2-step-weak", "dial-hy2-steady",
                 "hy2-flow-paced", "hy2-flow-paced-weak",
                 "hy2-flow-cap", "hy2-flow-cap-weak",
@@ -309,6 +312,24 @@ class EdgeModes(unittest.TestCase):
                     rows = [dict(item.split("=", 1) for item in line.split())
                             for line in output.splitlines()]
                     self.assertTrue(all(row["PRIVATE"] == "yes" for row in rows))
+                    if mode.startswith("dial-hy2-wave-soak-"):
+                        r, = rows
+                        self.assertEqual(r["CONTROL"], mode.split("-")[-1])
+                        self.assertEqual((r["WINDOWS"], r["WAVE"], r["STEP"]), ("45", "1", "1"))
+                        self.assertEqual((r["COMPENSATION"], r["FLOW_CAP"]), ("0", "100"))
+                        continue
+                    self.assertTrue(all(r["WINDOWS"] == "1" for r in rows))
+                    if mode.startswith("dial-hy2-wave-"):
+                        b = mode.split("-")[3]
+                        self.assertEqual([r["CONTROL"] for r in rows], ["stock", b, b, "stock", "stock", b])
+                        for r in rows:
+                            self.assertEqual((r["WAVE"], r["FLOW"], r["STREAMS"]), ("1", "3", "1"))
+                            self.assertEqual((r["BRUTAL_MBPS"], r["FLOW_CAP"]), ("60", "100"))
+                            self.assertEqual(r["STEP"], "0" if mode.endswith("steady") else "1")
+                            self.assertEqual(r["COMPENSATION"], "0" if mode.endswith("fixed") else "1")
+                            self.assertEqual(r["LOSS"], "0.25%" if mode.endswith("weak") else "0%")
+                        continue
+                    self.assertTrue(all(r["WAVE"] == "0" for r in rows))
                     if mode.startswith(("dial-hy2-ste", "dial-hy2-fixed")):
                         self.assertEqual([r["CONTROL"] for r in rows],
                                          "stock adaptive adaptive stock stock adaptive".split())

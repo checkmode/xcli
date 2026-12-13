@@ -100,11 +100,38 @@ def summarize(group):
     return summary
 
 
+def trial(row, loss, mode, width, rate, exit_rtt=40, digest=None, arm=None):
+    chain = digest is not None
+    sustained = mode != "short"
+    volume = LONG_VOLUME if sustained else VOLUME
+    check(("outbound" in row) == chain, "wrong workload")
+    extra = reserve(row, arm, digest) if chain else {}
+    check(all(type(row[k]) is int for k in ("rate", "width", "bytes_per_stream", "throttles"))
+          and row["layer"] == "hysteria" and row["rate"] == rate and row["loss"] == loss
+          and row["exit_rtt_ms"] == exit_rtt and row["width"] == width
+          and row["bytes_per_stream"]*width == volume and row["throttles"] == 0
+          and 40*10**9 <= row["elapsed_ns"] < 41*10**9 and len(row["events"]) == 2
+          and type(row["packets"]) is int and row["packets"] > 0, "wrong profile")
+    usage = resources(row["resources"], 14, interval=1, names=("client", "core"))
+    if sustained:
+        extra.update(rate=rate, congestion="force-brutal" if rate else "bbr", volume=volume)
+    if mode in ("cap", "paced"):
+        queues = row["queues"]
+        check(row["cap_mbps"] == 100 and set(queues) == {"20:", "40:"}, "missing access queues")
+        for q in queues.values():
+            check(all(type(q[k]) is int and q[k] >= 0 for k in ("packets", "drops", "bytes"))
+                  and q["bytes"] >= volume and q["packets"] > 0, "bad queue counters")
+        extra.update(cap_mbps=100, queues=queues)
+    else:
+        check("cap_mbps" not in row and "queues" not in row, "unexpected access cap")
+    return dict(**extra, width=width, usage=usage, packets=row["packets"],
+                **{op: event(r, width, op, chain, sustained) for op, r in zip("du", row["events"])})
+
+
 def compare(rows, loss, digest=None, exit_rtt=40, mode="short", *, controller=False):
     check(not controller or mode == "cap", "pacing trial must be capped")
     check(mode in ("short", "long", "cc", "cap", "paced"), "unknown comparison")
     sustained = mode != "short"
-    volume = LONG_VOLUME if sustained else VOLUME
     check(not sustained or (digest is None and exit_rtt == 40), "bad long comparison")
     check(loss in ("0%", "0.25%") and len(rows) == 6, "expected three pairs")
     results = []
@@ -117,7 +144,9 @@ def compare(rows, loss, digest=None, exit_rtt=40, mode="short", *, controller=Fa
     if mode == "paced":
         order = (60, 85, 85, 60, 60, 85)
     if controller:
-        order = ("stock", "adaptive", "adaptive", "stock", "stock", "adaptive")
+        candidate = "adaptive" if controller is True else controller
+        check(candidate in ("adaptive", "flight", "rapid"), "unknown controller")
+        order = ("stock", candidate, candidate, "stock", "stock", candidate)
     for row, arm in zip(rows, order):
         width = 1 if chain or cc else arm
         rate = arm if cc and not controller else 60
@@ -125,28 +154,7 @@ def compare(rows, loss, digest=None, exit_rtt=40, mode="short", *, controller=Fa
             check(row["control"] == arm, "wrong pacing order")
         else:
             check("control" not in row and "changes" not in row, "unexpected controller")
-        check(("outbound" in row) == chain, "wrong workload")
-        extra = reserve(row, arm, digest) if chain else {}
-        check(all(type(row[k]) is int for k in ("rate", "width", "bytes_per_stream", "throttles"))
-              and row["layer"] == "hysteria" and row["rate"] == rate and row["loss"] == loss
-              and row["exit_rtt_ms"] == exit_rtt and row["width"] == width
-              and row["bytes_per_stream"]*width == volume and row["throttles"] == 0
-              and 40*10**9 <= row["elapsed_ns"] < 41*10**9 and len(row["events"]) == 2
-              and type(row["packets"]) is int and row["packets"] > 0, "wrong profile")
-        usage = resources(row["resources"], 14, interval=1, names=("client", "core"))
-        if sustained:
-            extra.update(rate=rate, congestion="force-brutal" if rate else "bbr", volume=volume)
-        if mode in ("cap", "paced"):
-            queues = row["queues"]
-            check(row["cap_mbps"] == 100 and set(queues) == {"20:", "40:"}, "missing access queues")
-            for q in queues.values():
-                check(all(type(q[k]) is int and q[k] >= 0 for k in ("packets", "drops", "bytes"))
-                      and q["bytes"] >= volume and q["packets"] > 0, "bad queue counters")
-            extra.update(cap_mbps=100, queues=queues)
-        else:
-            check("cap_mbps" not in row and "queues" not in row, "unexpected access cap")
-        results.append(dict(**extra, width=width, usage=usage, packets=row["packets"],
-                            **{op: event(r, width, op, chain, sustained) for op, r in zip("du", row["events"])}))
+        results.append(trial(row, loss, mode, width, rate, exit_rtt, digest, arm))
     pairs = []
     for i in range(0, 6, 2):
         arms = dict(zip(order[i:i+2], results[i:i+2]))

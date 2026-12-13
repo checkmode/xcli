@@ -1418,3 +1418,53 @@ are grouped by intended tick. The separate echo measurement uses
 actual dispatch and groups by actual send time. A delayed response
 can leave many intended ticks in a window with few actual sends.
 Neither latency is a request first-byte distribution.
+
+## Fresh connections during repeated Hysteria2 capacity changes
+
+Rebuild the pacing overlay at this revision with the commands above.
+Use the same stock client, LAB_HOST and a fresh OUT. Run in tests/rewrite.
+Each short comparison is AB BA AB with one common server digest.
+
+```sh
+set -e
+sha=$(shasum -a 256 "$OUT/pacing" | cut -d ' ' -f1)
+for mode in adaptive flight rapid rapid-weak rapid-fixed rapid-steady soak-stock soak-rapid; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-wave-$mode" --trial-server "$OUT/pacing" > "$OUT/$mode.jsonl"
+    python3 check_wave.py "$mode" "$OUT/$mode.jsonl" "$sha" > "$OUT/$mode.json"
+done
+```
+
+The downlink starts at 100 Mbps and changes to 35, 100, 25 and
+100 Mbps at seconds 2, 4, 6 and 8. Steady omits these changes.
+The weak mode adds unseeded 0.25% access loss per direction. Fixed
+and both soak modes disable loss compensation on both arms. All
+other modes retain the stock compensation setting.
+
+- Adaptive is the previous delivery and delay controller.
+- Flight applies the adaptive flight limit with the original pacer.
+- Rapid uses the full adaptive controller and increases its rate
+  by 25% after two consecutive loaded low-delay samples. The normal
+  probe is 6.25%. Idle, sparse and high-delay samples reset evidence.
+  The rate stays bounded by the configured 60 Mbps setting.
+
+A persistent echo warms the access transport. A 64 MiB download
+starts at zero and a 64 MiB upload starts at 20 s. During download,
+an independent scheduler opens 72 fresh application connections at
+8/s, starting at 62.5 ms. Each sends an eight-byte ID to the echo
+fixture over a fresh authenticated SOCKS exit connection. The clock
+starts immediately before the local TCP open and stops on the first
+reply byte. The driver checks the entire ID. Up to 40 workers allow
+new requests to proceed while earlier ones wait. The checker requires
+every dispatch within 50 ms of schedule and a matching exit count.
+One failed request invalidates the run. It never retries or discards
+slow samples. Each window is classified by actual request start.
+
+Soak modes repeat 45 windows in one process pair and reuse the same
+live socket across all 7,200 heartbeats. Only the first window sends
+the echo operation byte. Each subsequent window checks a distinct
+four-byte marker on the existing connection. Expect 75 exit accepts
+in the first window and 74 thereafter. Queue counters after the
+first window are deltas. The checker validates ordering, clock gaps,
+CPU continuity and all 3,240 fresh requests per arm. Each soak lasts
+at least 30 minutes. It exercises periodic bursts with idle gaps.
+Use a standard non-trial mode to omit all overlay and shaping changes.

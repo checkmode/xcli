@@ -199,7 +199,14 @@ RESERVE_BURST = os.getenv("BENCH_RESERVE_BURST") == "1"
 if RESERVE_BURST and (not TRIAL_SERVER or SOAK or RESERVE not in ("stock", "warm")):
     raise ValueError("requires native burst comparison")
 CONTROL = os.getenv("BENCH_CONTROL", "off")
-if CONTROL != "off" and (CONTROL not in ("stock", "adaptive") or not TRIAL_SERVER
+WAVE = os.getenv("BENCH_WAVE") == "1"
+WINDOWS = int(os.getenv("BENCH_WINDOWS", "1"))
+if WINDOWS != 1 and not (WINDOWS == 45 and WAVE and CONTROL in ("stock", "rapid")
+                          and os.getenv("BENCH_COMPENSATION") == "0" and os.getenv("BENCH_STEP") == "1"):
+    raise ValueError("invalid stability trial")
+if (WAVE and CONTROL == "off") or (not WAVE and CONTROL in ("flight", "rapid")):
+    raise ValueError("invalid wave profile")
+if CONTROL != "off" and (CONTROL not in ("stock", "adaptive", "flight", "rapid") or not TRIAL_SERVER
         or RESERVE != "off" or os.getenv("BENCH_FLOW") != "3" or os.getenv("BENCH_FLOW_CAP") != "100"
         or RATE != 60 or ROLLOVER or os.getenv("BENCH_STEP") not in ("0", "1")):
     raise ValueError("invalid controller profile")
@@ -388,7 +395,7 @@ class ExitServer(socketserver.ThreadingTCPServer):
 
     def get_request(self):
         connection = super().get_request()
-        if LEAD != "off" or CHAIN:
+        if LEAD != "off" or CHAIN or WAVE:
             self.accepts.append(time.monotonic_ns())
         return connection
 
@@ -801,7 +808,48 @@ def read_flow(sock, block):
     return points
 
 
+def fresh_requests(connect, origin):
+    """Independent application opens, even while earlier echoes are stalled."""
+    def request(i):
+        token = i.to_bytes(8, "big")
+        start = time.monotonic_ns()
+        with connect() as sock:
+            sock.sendall(b"e"+token)
+            first = receive(sock, 1)
+            arrival = time.monotonic_ns()
+            if first+receive(sock, 7) != token:
+                raise RuntimeError("bad fresh echo")
+        return [start-origin, arrival-origin]
+
+    with ThreadPoolExecutor(max_workers=40) as workers:
+        tasks = []
+        for i in range(72):
+            due = origin + 62_500_000 + i*125_000_000
+            time.sleep(max(0, (due-time.monotonic_ns())/1e9))
+            tasks.append(workers.submit(request, i))
+        return [task.result() for task in tasks]
+
+
 def measure_flow(connect, target, processes):
+    if WINDOWS == 1:
+        return flow_window(connect, target, processes)
+    with connect() as live:
+        previous = {}
+        for index in range(WINDOWS):
+            target.phases.clear()
+            target.accepts.clear()
+            flow_window(connect, target, processes, live, index, previous)
+
+
+def verify_live(live, index_window):
+    # The fixture consumes the operation byte just once per connection.
+    token = index_window.to_bytes(4, "big") if index_window else b"init"
+    live.sendall(token if index_window else b"e"+token)
+    if receive(live, 4) != token:
+        raise RuntimeError("initial echo failed")
+
+
+def flow_window(connect, target, processes, persistent=None, index_window=0, previous=None):
     check_fixture_child(processes["core"])
     target.blocks = [bytes([i])+BLOCKS[1:] for i in range(PARALLEL)]
     before = throttles()
@@ -832,13 +880,14 @@ def measure_flow(connect, target, processes):
             return [*steps, start, *points, time.monotonic_ns()]
 
     events = []
-    with connect() as live, ThreadPoolExecutor(max_workers=4) as pool:
-        live.sendall(b"einit")
-        if receive(live, 4) != b"init":
-            raise RuntimeError("initial echo failed")
+    session = connect() if persistent is None else contextlib.nullcontext(persistent)
+    with session as live, ThreadPoolExecutor(max_workers=4) as pool:
+        verify_live(live, index_window)
         origin = time.monotonic_ns()
         if CONTROL != "off":
             print(origin, flush=True)
+        if WAVE:
+            probes = pool.submit(fresh_requests, connect, origin)
         for index, op in enumerate((b"d", b"u")):
             due = origin + index*20_000_000_000
             time.sleep(max(0, (due-time.monotonic_ns())/1e9))
@@ -847,7 +896,7 @@ def measure_flow(connect, target, processes):
             for tick in range(80):
                 scheduled = due + tick*250_000_000
                 time.sleep(max(0, (scheduled-time.monotonic_ns())/1e9))
-                payload = (index*80+tick).to_bytes(8, "big")
+                payload = (index_window*160+index*80+tick).to_bytes(8, "big")
                 start = time.monotonic_ns()
                 live.sendall(payload)
                 if receive(live, 8) != payload:
@@ -861,6 +910,8 @@ def measure_flow(connect, target, processes):
     if sorted(i for i, _ in target.phases) != list(range(PARALLEL)):
         raise RuntimeError("incomplete uploads")
     extra = {}
+    if WAVE:
+        extra.update(fresh=probes.result(), accepts=len(target.accepts))
     if CONTROL != "off":
         if os.environ["BENCH_COMPENSATION"] == "0":
             extra.update(compensation=False)
@@ -870,6 +921,12 @@ def measure_flow(connect, target, processes):
         extra.update(cap_mbps=FLOW_CAP, queues={
             q["handle"]: {k: q[k] for k in ("packets", "drops", "bytes")}
             for q in queues if q["kind"] == "netem" and q["handle"] in ("20:", "40:")})
+        if previous is not None:
+            totals = extra["queues"]
+            if previous:
+                extra["queues"] = {k: {name: n-previous[k][name] for name, n in q.items()}
+                                   for k, q in totals.items()}
+            previous.update(totals)
     if CHAIN:
         extra.update(outbound=reserve_metrics(None, start_cpu), accepts=len(target.accepts))
     stream_size = FLOW_TOTAL//PARALLEL if LONG_FLOW else len(BLOCKS)
