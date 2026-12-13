@@ -15,7 +15,7 @@ def package(source, output):
         build(source, tmp/"xray")
         overlay(source, tmp)
         items = {name: (ROOT/name).read_bytes() for name in
-                 ("build.py", "package.py", "bounded.go.inc", "bounded_test.go.inc", "README.md")}
+                 ("build.py", "package.py", "check_hy2_scope.py", "bounded.go.inc", "bounded_test.go.inc", "README.md")}
         items.update({"xray": (tmp/"xray").read_bytes(), "LICENSE": (source/"LICENSE").read_bytes(),
                       "SOURCE": f"Xray-core {REVISION}\nTree SHA256 {TREE}\nGo 1.27.5 linux/amd64 v1 CGO_ENABLED=0\n".encode()})
         for path in (HY/"hub.go", BRUTAL/"brutal.go", BRUTAL/"bounded_test.go"):

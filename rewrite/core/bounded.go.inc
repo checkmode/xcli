@@ -6,9 +6,26 @@ type boundedControl struct {
     clean, boost bool
 }
 
+func (b *BrutalSender) Bounded() bool { return b.bounded != nil }
+
+func canBound(bps uint64, disableLossCompensation bool) bool {
+    return !disableLossCompensation && bps > 0 && bps <= 1<<50
+}
+
+// A scoped value is deliberately distinct from "bounded": older builds
+// and malformed selectors fall back to stock rather than opting in globally.
+func NewPortSender(bps uint64, disableLossCompensation bool, port int) *BrutalSender {
+    b := NewInboundSender(bps, disableLossCompensation)
+    if b.bounded == nil && port > 0 && port <= 65535 && canBound(bps, disableLossCompensation) &&
+        os.Getenv("XCLI_HY2_PACING") == "bounded-port:"+strconv.Itoa(port) {
+        b.bounded = &boundedControl{rate: b.bps}
+    }
+    return b
+}
+
 func NewInboundSender(bps uint64, disableLossCompensation bool) *BrutalSender {
     b := NewBrutalSender(bps, disableLossCompensation)
-    if os.Getenv("XCLI_HY2_PACING") == "bounded" && !disableLossCompensation && b.bps > 0 && bps <= 1<<50 {
+    if os.Getenv("XCLI_HY2_PACING") == "bounded" && canBound(bps, disableLossCompensation) {
         b.bounded = &boundedControl{rate:b.bps}
     }
     return b

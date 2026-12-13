@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -36,8 +37,23 @@ def overlay(source, tmp):
     sender = BRUTAL / "brutal.go"
     h = replace((source/hub).read_text(), 'import (', '''import (
     "github.com/xtls/xray-core/transport/internet/hysteria/congestion/brutal"''')
+    h = replace(h, "type Listener struct {", """type Listener struct {
+    pacingPort int
+    pacingNotice sync.Once""")
+    h = replace(h, "type httpHandler struct {", """type httpHandler struct {
+    pacingPort int
+    pacingNotice *sync.Once""")
+    h = replace(h, "l := &Listener{", "l := &Listener{pacingPort: int(port),")
+    h = replace(h, "handler := &httpHandler{", """handler := &httpHandler{
+        pacingPort: l.pacingPort, pacingNotice: &l.pacingNotice,""")
     h = replace(h, "congestion.UseBrutal(conn, quicParams.BrutalUp, quicParams.BrutalDisableLossCompensation)",
-                "conn.SetCongestionControl(brutal.NewInboundSender(quicParams.BrutalUp, quicParams.BrutalDisableLossCompensation))")
+                """sender := brutal.NewPortSender(quicParams.BrutalUp, quicParams.BrutalDisableLossCompensation, h.pacingPort)
+                conn.SetCongestionControl(sender)
+                h.pacingNotice.Do(func() {
+                    mode := "stock"
+                    if sender.Bounded() { mode = "bounded" }
+                    errors.LogInfo(context.Background(), "XCLI HY2 sender=", mode, " port=", strconv.Itoa(h.pacingPort))
+                })""")
     s = replace((source/sender).read_text(), "type BrutalSender struct {", """type BrutalSender struct {
     bounded *boundedControl""")
     s = replace(s, "return congestion.ByteCount(float64(bs.bps)", """if bs.bounded != nil { return bs.bounded.target(bs.bps) }
@@ -74,17 +90,33 @@ def build(source, output):
     if version != "go1.27.5":
         raise ValueError("expected Go 1.27.5")
     with tempfile.TemporaryDirectory() as directory:
-        tmp = Path(directory)
+        tmp = Path(directory).resolve()
+        # Go forbids overlay replacements inside its module cache.
+        cache = subprocess.check_output(["go", "env", "GOMODCACHE"], env=env, text=True).strip()
+        if cache and source.is_relative_to(Path(cache).resolve()):
+            source = Path(shutil.copytree(source, tmp/"core", symlinks=True))
+            verify(source)
         flags = ["-mod=readonly", "-overlay", str(overlay(source, tmp))]
         if output is None:
-            subprocess.run(["go", "test", "-race", "-count=1", *flags, "./"+str(BRUTAL)], cwd=source, env=env, check=True)
+            result = subprocess.run(["go", "test", "-race", "-count=1", "-json", *flags, "./"+str(BRUTAL)],
+                                    cwd=source, env=env, text=True, stdout=subprocess.PIPE)
+            passed = set()
+            for line in result.stdout.splitlines():
+                event = json.loads(line)
+                if event.get("Action") == "pass":
+                    passed.add(event.get("Test"))
+                if "Output" in event:
+                    print(event["Output"], end="")
+            result.check_returncode()
+            if not {"TestPortSelection", "TestBoundedResponse", "TestInboundOptIn"} <= passed:
+                raise ValueError("missing sender overlay tests")
             return
         env.update(GOOS="linux", GOARCH="amd64", GOAMD64="v1", CGO_ENABLED="0")
         binary = tmp/"xray"
         subprocess.run(["go", "build", *flags, "-trimpath", "-buildvcs=false", "-ldflags=-s -w",
                         "-o", binary, "./main"], cwd=source, env=env, check=True)
         data = binary.read_bytes()
-        if b"XCLI_HY2_PACING" not in data or any(key in data for key in
+        if b"XCLI_HY2_PACING" not in data or b"bounded-port:" not in data or any(key in data for key in
                 (b"XCLI_PACING_FIXTURE", b"XCLI_CREDIT_RX", b"XCLI_RESERVE_FIXTURE", b"reserve.counts")):
             raise ValueError("unexpected sender build")
         with output.open("xb") as stream:

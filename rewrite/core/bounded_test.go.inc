@@ -56,3 +56,22 @@ func TestBoundedResponse(t *testing.T) {
 		t.Fatal("sparse ACKs")
 	}
 }
+
+func TestPortSelection(t *testing.T) {
+    for _, mode := range []string{"", "bounded-port:", "bounded-port:0", "bounded-port:-1",
+        "bounded-port:65536", "bounded-port:0443", "bounded-port:443 ", "bounded-port:443,444",
+        "bounded-port:443", "bounded-port:65535", "bounded"} {
+        t.Setenv("XCLI_HY2_PACING", mode)
+        for _, port := range []int{-1, 0, 443, 444, 65535, 65536} {
+            want := mode == "bounded" || (mode == "bounded-port:443" && port == 443) ||
+                (mode == "bounded-port:65535" && port == 65535)
+            if NewPortSender(7500000, false, port).Bounded() != want ||
+                NewPortSender(7500000, true, port).Bounded() ||
+                NewPortSender(0, false, port).Bounded() ||
+                NewPortSender(1<<50+1, false, port).Bounded() ||
+                NewBrutalSender(7500000, false).Bounded() {
+                t.Fatalf("unexpected sender for mode %q port %d", mode, port)
+            }
+        }
+    }
+}
