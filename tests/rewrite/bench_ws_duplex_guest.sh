@@ -7,23 +7,27 @@ ip link set lo mtu 1500
 echo "mtu $(cat /sys/class/net/lo/mtu)"
 recovery=
 bands=3
-if [ "${experiment:-}" = upstream ]; then test -n "${sender:-}" || exit 2; fi
-if [ "${experiment:-}" = reserve ] || [ "${experiment:-}" = upstream ]; then
-    fallback=--reserve
-    case "${sender:-}" in
-        "") ;;
-        cubic|bbr) fallback="--reserve --sender $sender" ;;
-        *) exit 2 ;;
-    esac
-fi
-if [ "${experiment:-}" = fixed ] || [ "${experiment:-}" = reserve ] || [ "${experiment:-}" = upstream ]; then
-    for module in inet_diag tcp_diag tcp_bbr; do insmod "/$module.ko"; done
-    echo 3 > /proc/sys/net/ipv4/tcp_fastopen
-    bands=4
-    if [ "${experiment:-}" != fixed ] && [ -n "${sender:-}" ]; then
-        /ipfull route add local 127.0.0.3/32 dev lo table local src 127.0.0.1 congctl lock "$sender"
-    fi
-fi
+case "${experiment:-}" in
+    downstream|upstream|limits) test -n "${sender:-}" || exit 2 ;;
+esac
+case "${experiment:-}" in
+    reserve|upstream|downstream|limits)
+        case "${sender:-}" in
+            "") fallback=--reserve ;;
+            cubic|bbr) fallback="--reserve --sender $sender" ;;
+            *) exit 2 ;;
+        esac ;;
+esac
+case "${experiment:-}" in
+    fixed|reserve|upstream|downstream|limits)
+        for module in inet_diag tcp_diag tcp_bbr; do insmod "/$module.ko"; done
+        case "$experiment" in downstream|limits) insmod /sch_fq.ko ;; esac
+        echo 3 > /proc/sys/net/ipv4/tcp_fastopen
+        bands=4
+        if [ "$experiment" != fixed ] && [ -n "${sender:-}" ]; then
+            /ipfull route add local 127.0.0.3/32 dev lo table local src 127.0.0.1 congctl lock "$sender"
+        fi ;;
+esac
 if [ "${experiment:-queues}" = cc ] || [ "${experiment:-queues}" = bbr ]; then
     for module in inet_diag tcp_diag tcp_bbr; do insmod "/$module.ko"; done
     recovery=--recovery
@@ -33,6 +37,12 @@ if [ "${experiment:-queues}" = cc ] || [ "${experiment:-queues}" = bbr ]; then
     fi
 fi
 case "${experiment:-queues}-$rep" in
+    limits-0|limits-2) order="hostfq-on fq-on" ;;
+    limits-1|limits-3) order="fq-on hostfq-on" ;;
+    downstream-0) order="fq-on fifo-on downaqm-on downflow-on" ;;
+    downstream-1) order="fifo-on downflow-on fq-on downaqm-on" ;;
+    downstream-2) order="downflow-on downaqm-on fifo-on fq-on" ;;
+    downstream-3) order="downaqm-on fq-on downflow-on fifo-on" ;;
     upstream-0) order="fifo-on flow-on dual-on aqm-on" ;;
     upstream-1) order="flow-on aqm-on fifo-on dual-on" ;;
     upstream-2) order="aqm-on dual-on flow-on fifo-on" ;;
@@ -74,8 +84,10 @@ for policy in $order; do
         /sbin/tc qdisc add dev lo parent 1:"$lane" handle "${lane}0:" netem delay 20ms loss "$loss"
         /sbin/tc qdisc add dev lo parent "${lane}0:1" handle "${lane}1:" tbf rate 100mbit burst 96kb limit 4194304
         case "$policy-$lane" in
-            flow-on-2|fair-*) set -- fq_codel limit 1000 flows 1024 target 5ms interval 10s noecn ;;
-            aqm-on-2|dual-on-*|down-3|both-*) set -- fq_codel limit 1000 flows 1024 target 5ms interval 100ms noecn ;;
+            hostfq-on-3) set -- fq limit 10000 flow_limit 100 pacing ;;
+            fq-on-3) set -- fq limit 1000 flow_limit 1000 pacing ;;
+            downflow-on-3|flow-on-2|fair-*) set -- fq_codel limit 1000 flows 1024 target 5ms interval 10s noecn ;;
+            downaqm-on-3|aqm-on-2|dual-on-*|down-3|both-*) set -- fq_codel limit 1000 flows 1024 target 5ms interval 100ms noecn ;;
             *) set -- pfifo limit 1000 ;;
         esac
         /sbin/tc qdisc add dev lo parent "${lane}1:1" handle "${lane}2:" "$@"

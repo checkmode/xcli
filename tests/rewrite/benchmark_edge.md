@@ -4403,3 +4403,33 @@ are not a substitute for configuring a remote server's egress. Match
 each comparison against FIFO in the same guest. Rates use aggregate
 active time. Report duplex windows separately, selecting heartbeats by
 scheduled second. The guest clock continues through slow operations.
+
+### Server-to-client queue isolation
+
+Start with the [stock Xray setup](#upload-queue-isolation-on-stock-xray).
+Also place sch_fq.ko from the matching Debian 6.1.0-58 arm64 kernel
+in the guest root. Leave the guest's upload leaf as FIFO. Run two
+independent series with experiment=downstream and experiment=limits
+respectively. Each series uses four fresh guests per sender, rep=0..3,
+sender=cubic or sender=bbr. The disposable init sources the guest script
+as PID 1. Preserve serial logs, including guest MTU and termination.
+
+```sh
+python3.13 -B -m unittest discover -p 'test_ws_*.py'
+for sender in bbr cubic; do
+    python3.13 -B check_ws_upstream.py --experiment downstream "$sender" down"${sender}"[0123].log
+    python3.13 -B check_ws_upstream.py --experiment limits "$sender" lim"${sender}"[0123].log
+done
+```
+
+The four-way series rotates paced fq (limit 1000, flow_limit 1000),
+FIFO and two FQ-CoDel intervals (10 seconds and 100 ms), with 1000
+packet leaf limits. The two-way series alternates AB/BA with fq set
+to the observed production limits (10000 aggregate, 100 per flow)
+as A and the four-way fq parameters as B. Both limits change together.
+Neither series reproduces the production NIC or qdisc hierarchy. Linux
+6.1 fq here lacks the newer band configuration seen on the live host.
+Report changes relative to the first policy in each series, not
+between groups of independent VMs. A snapshot of fq flows is not a
+cumulative activation count. Keep queue and random-loss counters
+separate, and include every window in the full workload results.

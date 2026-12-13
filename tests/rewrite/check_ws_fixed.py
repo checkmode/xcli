@@ -34,9 +34,10 @@ def read(text, rep, support, trace_check=None, *, policies=POLICIES, verify=veri
     require(lines.count("mtu 1500") == lines.count("FINISHED") == 1
             and "Traceback" not in text and "exception was never retrieved" not in text, "guest failure")
     rows = [json.loads(s) for s in lines[:lines.index("FINISHED")] if s.startswith("{")]
-    require(len(rows) == 4 * 152, "incomplete run")
+    require(len(rows) == len(policies) * 152, "incomplete run")
+    sequence = order(rep, policies) if len(policies) == 4 else policies[::(-1 if rep % 2 else 1)]
     result = {}
-    for index, policy in enumerate(order(rep, policies)):
+    for index, policy in enumerate(sequence):
         group = rows[152*index:152*(index+1)]
         exit_row = group.pop()
         evidence = verify(exit_row, policy, support)

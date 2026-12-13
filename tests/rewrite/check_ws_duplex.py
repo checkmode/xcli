@@ -35,12 +35,18 @@ def links(stats, policy, loss=.0025):
                 shaper["options"]["rate"] == 12500000 and
                 abs(shaper["options"]["burst"] - 98304) <= 16, "wrong rate")
         opts = leaf["options"]
-        require(leaf["parent"] == prefix + "1:1" and opts["limit"] == 1000, "wrong leaf")
-        if (policy == "fifo" or (policy == "down" and prefix == "2")
+        host_limits = policy == "hostfq" and prefix == "3"
+        require(leaf["parent"] == prefix + "1:1" and opts["limit"] == (10000 if host_limits else 1000),
+                "wrong leaf")
+        if (policy == "fifo" or (policy in ("down", "down-long", "fq", "hostfq") and prefix == "2")
                 or (policy in ("up", "up-long") and prefix == "3")):
             require(leaf["kind"] == "pfifo", "wrong FIFO")
+        elif policy in ("fq", "hostfq"):
+            require(leaf["kind"] == "fq" and opts["flow_limit"] == (100 if host_limits else 1000)
+                    and opts["buckets"] == 1024 and opts["quantum"] == 3028
+                    and opts["initial_quantum"] == 15140 and "nopacing" not in opts, "wrong fq parameters")
         else:
-            interval = 10000000 if policy in ("fair", "up-long") else 100000
+            interval = 10000000 if policy in ("fair", "up-long", "down-long") else 100000
             require(leaf["kind"] == "fq_codel" and opts["flows"] == 1024 and
                     abs(opts["target"] - 5000) <= 1 and abs(opts["interval"] - interval) <= 1 and
                     opts["quantum"] == 1514, "wrong FQ settings")
