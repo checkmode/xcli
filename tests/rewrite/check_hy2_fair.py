@@ -19,23 +19,23 @@ def pct(values, percent):
     return sorted(values)[math.ceil(len(values) * percent / 100) - 1] if values else None
 
 
-def checked_probes(row):
+def checked_probes(row, count=40, strict_timing=True):
     require(sum(row["lost"]) == row["drops"][1] and row["drops"][0] == 0)
     require(len(row["down"]) == len(row["lost"]) == 2)
     require(all(0 <= x < y for x, y in zip(row["lost"], row["down"])))
     require(len(row["cpu"]) == 3 and min(row["cpu"]) > 0 and row["peak"] > 0)
-    require(0 <= row["lag99_ms"] < 5)
+    require(0 <= row["lag99_ms"] < (5 if strict_timing else math.inf))
     require(len(row["probes"]) == len(row["missing"]) == 2)
     for missing, peer in zip(row["missing"], row["probes"]):
-        require(all(0 <= n < 40 and isinstance(peer[n][1], str) for n in missing))
+        require(all(0 <= n < count and isinstance(peer[n][1], str) for n in missing))
     results = []
     for series in row["probes"]:
-        require(len(series) == 40)
+        require(len(series) == count)
         ok = []
         failures = {}
         for delay, result, size in series:
             require(size == 0 if isinstance(result, str) else 1 <= size <= 16)
-            require(0 <= delay < 50)
+            require(0 <= delay < (50 if strict_timing else math.inf))
             if isinstance(result, str):
                 require(
                     result in ("EOFError", "TimeoutError", "ConnectionResetError", "BrokenPipeError")

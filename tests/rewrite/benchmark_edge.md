@@ -3641,3 +3641,37 @@ all events precede restoration. These timestamps are taken during the
 control decision and are distinct from application delivery times.
 Look at each matched control separately. No debug or test binary is
 needed on the production host.
+
+### Repeated HY2 bandwidth recovery on one stream
+
+Follow the single-sample relief build above. Use its unmodified stock
+client, normal scoped control and relief server. In three local offline
+Linux arm64 containers run the following with rep equal to 0, 1 and 2.
+Do not mix the two server builds in one trial.
+
+```sh
+python3 -B tests/rewrite/hy2_cycles.py /lab/stock /lab/baseline /lab/candidate "$rep" cycles hold > "cycles-$rep.jsonl"
+# Collect each container's stdout in repetition order
+cat cycles-0.jsonl cycles-1.jsonl cycles-2.jsonl > cycles.jsonl
+python3 -B tests/rewrite/test_hy2_cycles.py
+python3 -B tests/rewrite/check_hy2_cycles.py cycles.jsonl
+```
+
+Each arm starts fresh, then checks 1,152 consecutive indexed 64 KiB
+blocks on a single stream. Two distinct clients each launch 160 new
+16-byte echo streams at 125 ms intervals through second 19.875. The
+server selector and synthetic exit match the shorter experiments.
+The simulator charges each downstream datagram at arrival using 16 Mbps
+in [1,3), [5,8), [10,11.5) and [13,16.5), otherwise 40 Mbps. Hold
+keeps 16 Mbps from second 1. Upstream stays at 40 Mbps. A changed client
+UDP address aborts the run. All clocks use the container's monotonic
+time. Probes cover the common first 20 seconds only.
+
+Report full-payload aggregate Mbps and paired changes. Count fully
+checked blocks in (start,end] without interpolation. Compare each
+low interval and each first second after restoration. Hold uses those
+same clock intervals without recovery. Growth times are ms within
+each one-second window. A trial with shaper P99 at least 5 ms or probe
+dispatch at least 50 ms requires a fresh matched pair. Rerun the same
+rep with just the affected profiles, concatenate in original order,
+and append the replacement file to the checker. Preserve every attempt.

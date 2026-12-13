@@ -39,7 +39,7 @@ class Exit(socketserver.BaseRequestHandler):
             self.request.sendall(bytes([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]))
             op = r.read(1)
             if op == b"D":
-                for block in PAYLOAD:
+                for block in getattr(self.server, "payload", PAYLOAD):
                     self.request.sendall(block)
             elif op == b"U":
                 trace = getattr(self.server, "upload_trace", None)
@@ -70,6 +70,7 @@ class Link:
 
     def __init__(self, stack, ports, scheduler=None, restore=4):
         self.restore = restore
+        self.capacity = restore if callable(restore) else None
         self.scheduler = scheduler
         self.routes = {}
         self.origin = None
@@ -127,7 +128,12 @@ class Link:
                     dest = self.front[i], self.peer[i]
                     self.down[i] += 1
                 elapsed = t - self.origin if self.origin else 0
-                mbps = 16 if direction and 1 <= elapsed < self.restore else 40
+                mbps = 40
+                if direction:
+                    if self.capacity:
+                        mbps = self.capacity(elapsed)
+                    elif 1 <= elapsed < self.restore:
+                        mbps = 16
                 cost = (len(data) + 28) * 8 / (mbps * 1e6)
                 if direction and self.scheduler:
                     for victim in self.scheduler.offer(t, i, cost, (*dest, data), self.queues[1]):
@@ -167,18 +173,18 @@ def ping(port, token):
         return read_echo(s, token, start)
 
 
-def download(port, start):
+def download(port, start, payload=PAYLOAD):
     marks = []
     with socket.create_connection((HOST, port), timeout=30) as s, s.makefile("rb") as reader:
         s.sendall(b"D")
-        for block in PAYLOAD:
+        for block in payload:
             if reader.read(len(block)) != block:
                 raise RuntimeError("short or corrupt payload")
             marks.append(round(now() - start, 6))
     return marks
 
 
-def probes(port, start, i):
+def probes(port, start, i, count=40):
     def once(n):
         due = start + 0.125 * n
         time.sleep(max(0, due - now()))
@@ -191,7 +197,7 @@ def probes(port, start, i):
         return [round(delay * 1000, 3), result, size]
 
     with ThreadPoolExecutor(max_workers=40) as pool:
-        return list(pool.map(once, range(40)))
+        return list(pool.map(once, range(count)))
 
 
 def resources(processes):
@@ -207,11 +213,13 @@ def resources(processes):
     return stats
 
 
-def trial(stock, candidate, mode, wait, *, bulk=None, scheduler=None, restore=4, trace=None):
+def trial(stock, candidate, mode, wait, *, bulk=None, scheduler=None, restore=4, trace=None,
+          payload=PAYLOAD, probe_count=40):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         target = stack.enter_context(socketserver.ThreadingTCPServer((HOST, 0), Exit))
         target.wait = wait
+        target.payload = payload
         target.lock = threading.Lock()
         target.replied = set()
         threading.Thread(target=target.serve_forever, daemon=True).start()
@@ -246,8 +254,8 @@ def trial(stock, candidate, mode, wait, *, bulk=None, scheduler=None, restore=4,
         with ThreadPoolExecutor(max_workers=4) as pool:
             link.origin = now()
             active = [0, 1] if bulk is None else [bulk]
-            results = [pool.submit(download, tcp[i], link.origin) for i in active]
-            results += [pool.submit(probes, p, link.origin, i) for i, p in enumerate(tcp)]
+            results = [pool.submit(download, tcp[i], link.origin, payload) for i in active]
+            results += [pool.submit(probes, p, link.origin, i, probe_count) for i, p in enumerate(tcp)]
             while not all(r.done() for r in results):
                 current = resources(group)
                 peak = max(peak, sum(r for _, r in current))
@@ -270,7 +278,7 @@ def trial(stock, candidate, mode, wait, *, bulk=None, scheduler=None, restore=4,
             trace(log.read_text(), link.origin)
         link.close()
         missing = [
-            [n for n in range(40) if bytes([i, n]) + bytes(14) not in target.replied] for i in range(2)
+            [n for n in range(probe_count) if bytes([i, n]) + bytes(14) not in target.replied] for i in range(2)
         ]
         return dict(
             mode=mode,
