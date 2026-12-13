@@ -247,7 +247,7 @@ if UPLOAD_MIB and not (UPLOAD_MIB in (2, 8) and FACTOR == 6 and CONTROL == "boun
     raise ValueError("invalid upload timing profile")
 ARRIVAL = FACTOR == 6 and CONTROL == "bounded" and GROUP in ("recovery", "join")
 TRACE_OPEN = os.getenv("BENCH_TRACE_OPEN") == "1"
-IDLE_TEST = TRACE_OPEN and WINDOWS == 45 and DUAL_HISTORY and GROUP in ("cadence", "forecast") and PROBE_US == 30000
+IDLE_TEST = TRACE_OPEN and WINDOWS == 45 and DUAL_HISTORY and GROUP in ("cadence", "forecast", "center") and PROBE_US == 30000
 ENDURANCE = IDLE_TEST or (WINDOWS == 45 and DUAL_HISTORY and GROUP == "cadence" and PROBE_US == 30000
              and os.getenv("BENCH_RX_DETAIL") == "1" and os.getenv("BENCH_RX_MODE") in ("base", "glide")
              and os.getenv("BENCH_STREAM_KIB") == "8192")
@@ -301,8 +301,9 @@ if (RX_DETAIL and RX_MODE not in ("base", "adaptive", "early", "glide", "restore
 if RX_MODE != "off" and (RX_MODE, STREAM_KIB) not in (("base", 8192), ("fixed", 704), ("adaptive", 704), ("early", 704), ("glide", 8192), ("restore", 8192)):
     raise ValueError("invalid receive mode")
 SHIFT = int(os.getenv("BENCH_IDLE_SHIFT", "0"))
-if (GROUP == "center" or SHIFT) and not (TRACE_OPEN and WINDOWS == 4 and SHIFT in (1, 2, 3)
-        and GROUP in ("forecast", "center")):
+if SHIFT and not (TRACE_OPEN and WINDOWS == 4 and SHIFT in (1, 2, 3) and GROUP in ("forecast", "center")):
+    raise ValueError("invalid idle shift")
+if GROUP == "center" and not (SHIFT or (IDLE_TEST and os.getenv("BENCH_LOSS") == "0.25%")):
     raise ValueError("invalid shifted comparison")
 if (TRACE_OPEN or GROUP == "forecast") and not (TRACE_OPEN and DUAL_REPEAT and DUAL_RUN
         and GROUP in ("forecast", "cadence", "center") and PROBE_US == 30000 and not STREAM_KIB):

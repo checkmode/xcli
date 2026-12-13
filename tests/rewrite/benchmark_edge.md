@@ -2816,3 +2816,13 @@ the spread is at most 800 ms. An outlier remains in the range
 until displaced. The 500 ms lead plus measured setup time,
 one-second expiry, one-shot timer, separate exit ownership,
 authentication and ordinary checkout remain the same.
+
+### Center under sustained weak access
+
+Run `dial-hy2-idle-weak-forecast` and `dial-hy2-idle-weak-center`
+with the same Center-enabled trial binary in two fresh isolated
+units. Use the 45-window timing and the 1.5 s final drain above.
+Run `python3 check_forecastsoak.py weak weak-forecast.jsonl weak-center.jsonl SHA256 --center`.
+Do not substitute a Forecast arm from a different binary or pair
+a short-session file with a sustained run. The two comparison modes
+share the same traffic, timestamp and accounting checks.

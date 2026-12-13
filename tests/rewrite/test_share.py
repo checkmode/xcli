@@ -249,6 +249,18 @@ class Shared(unittest.TestCase):
                 idle(cadence, forecast_rows, "clean", "a"*64)
             forecast_rows[i][field] = saved
 
+        for name, group in (("forecast", cadence), ("center", forecast_rows)):
+            for row in group:
+                row["outbound"]["group"] = name
+                for peer in row["peers"]:
+                    peer["loss"] = "0.25%"
+        r = idle(cadence, forecast_rows, "weak", "a"*64, center=True)
+        self.assertEqual(r["runs"]["center"]["blocks"][2]["download"]["prepared"], 1)
+        with self.assertRaises(ValueError):
+            idle(cadence, forecast_rows, "weak", "a"*64)
+        with self.assertRaises(ValueError):
+            idle(cadence, forecast_rows, "clean", "a"*64, center=True)
+
         glide[0]["peers"][1]["fresh"] = base[0]["peers"][1]["fresh"]
         with self.assertRaises(ValueError):
             endurance(base, glide, "clean", "a"*64)

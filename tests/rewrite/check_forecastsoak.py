@@ -35,21 +35,23 @@ def session(rows, arm, profile, digest, partial, seen):
     return run
 
 
-def compare(cadence, forecast, profile, digest, *, partial=False):
-    check(profile in ("clean", "weak") and len(cadence) == len(forecast), "unmatched sessions")
+def compare(reference, candidate, profile, digest, *, partial=False, center=False):
+    check(not center or profile == "weak", "unexpected center profile")
+    arms = ("forecast", "center") if center else ("cadence", "forecast")
+    check(profile in ("clean", "weak") and len(reference) == len(candidate), "unmatched sessions")
     seen = set()
     runs = {arm: session(rows, arm, profile, digest, partial, seen)
-            for arm, rows in (("cadence", cadence), ("forecast", forecast))}
-    n = len(cadence)
+            for arm, rows in zip(arms, (reference, candidate))}
+    n = len(reference)
     check(len(seen) == 6*n, "missing request series")
 
     def pair(start, stop):
         cells = [samples([dict(row, window=i) for i, row in enumerate(rows[start:stop])])
-                 for rows in (cadence, forecast)]
+                 for rows in (reference, candidate)]
         return matched(*cells, windows=stop-start)
 
     result = pair(0, n)
-    for arm, key in (("cadence", "reference"), ("forecast", "candidate")):
+    for arm, key in zip(arms, ("reference", "candidate")):
         original = runs[arm]["summary"]["latency"]["upload_active"]
         check(all(original[q] == result["active"][key][q] for q in ("n", "p50", "p95", "p99")),
               "unmatched upload summary")
@@ -60,10 +62,11 @@ def compare(cadence, forecast, profile, digest, *, partial=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", choices=("clean", "weak"))
-    parser.add_argument("cadence", type=Path)
-    parser.add_argument("forecast", type=Path)
+    parser.add_argument("reference", type=Path)
+    parser.add_argument("candidate", type=Path)
+    parser.add_argument("--center", action="store_true", help="Forecast versus Center on the weak profile")
     parser.add_argument("digest")
     parser.add_argument("--partial", action="store_true")
     args = parser.parse_args()
-    data = [[json.loads(line) for line in path.read_text().splitlines()] for path in (args.cadence, args.forecast)]
-    print(json.dumps(compare(*data, args.profile, args.digest, partial=args.partial), indent=2))
+    data = [[json.loads(line) for line in path.read_text().splitlines()] for path in (args.reference, args.candidate)]
+    print(json.dumps(compare(*data, args.profile, args.digest, partial=args.partial, center=args.center), indent=2))

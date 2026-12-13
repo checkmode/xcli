@@ -309,6 +309,7 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-forecast-clean", "dial-hy2-forecast-weak",
                 "dial-hy2-follow-clean", "dial-hy2-follow-weak",
                 "dial-hy2-recur-clean", "dial-hy2-recur-weak",
+                "dial-hy2-idle-weak-center",
                 *(f"dial-hy2-idle-{profile}-{arm}" for profile in ("clean", "weak") for arm in ("cadence", "forecast")),
                 *(f"dial-hy2-endure-{profile}-{arm}" for profile in ("clean", "weak") for arm in ("base", "glide")),
                 *(f"dial-hy2-dualrun-{suffix}" for suffix in ("base", "elastic", "lease", "join", "cadence")),

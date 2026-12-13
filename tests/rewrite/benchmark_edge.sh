@@ -317,7 +317,7 @@ case "${1:-baseline}" in
             done
         done ;;
     dial-hy2-idle-clean-cadence|dial-hy2-idle-clean-forecast|\
-    dial-hy2-idle-weak-cadence|dial-hy2-idle-weak-forecast)
+    dial-hy2-idle-weak-cadence|dial-hy2-idle-weak-forecast|dial-hy2-idle-weak-center)
         test -n "${BENCH_TRIAL_SERVER:-}"
         flow=3 flow_cap=100 exit_edge=1 exit_delay=20 step=1 wave=1 share=1 windows=45
         plain_path=1 rollover=4 split_exit=1 control=bounded light_peer=1 meter=mapped reserve=warm group=${1##*-}
