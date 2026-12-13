@@ -273,3 +273,26 @@ class RestoreShift(unittest.TestCase):
             self.assertEqual(len(phases["restore2"]["first"]),8-delta//125)
             with self.assertRaises(ValueError):
                 opens(row,False,restore_ms=250 if delta!=250 else -250)
+
+
+class Timeline(unittest.TestCase):
+    def test_causal_marks(self):
+        from check_timeline import align, sustained, MS, RATE, STAGES
+        ts = [(100+i*9)*MS for i in range(1024)]
+        stages = {key:[t+i*MS for t in ts] for i,key in enumerate(STAGES)}
+        stages["source"] = stages["source"][3::4]
+        stream = [0,1]+[t+5*MS for t in ts[3::4]]+[11*10**9]
+        row = dict(stages=stages,events=[dict(streams=[stream])],
+                   changes=[[35,0,1],[100,3999*MS,4000*MS]],
+                   decisions=[[4200*MS,0,0,0,0,RATE]])
+        report = align(row)
+        self.assertEqual(report["delays"]["gap"]["p95"],1)
+        self.assertEqual(report["restores"][0]["nominal"],200)
+        self.assertIsNone(sustained(ts,4000*MS))
+        self.assertEqual(sustained([t*8*MS for t in range(25)],0),192)
+        for key in STAGES:
+            with self.assertRaises(ValueError):
+                align(dict(row,stages={**stages,key:stages[key][:-1]}))
+        stages["arrived"][3] = stages["ready"][3]+1
+        with self.assertRaises(ValueError):
+            align(row)

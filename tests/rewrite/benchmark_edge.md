@@ -3029,3 +3029,45 @@ within one second, including probes started just before restoration.
 A crossing is any observation touching the actual change command.
 Phase P95 uses the shifted scheduled boundaries. Compare arms within
 a profile because the duration of reduced capacity changes by design.
+
+### Align stream delivery to restoration decisions
+
+Use the same pinned Xray module and isolated host as the delivery
+threshold experiment. Run with Go 1.27.5, Python 3.10+ and native race
+support. The build makes temporary copies of Xray and its pinned
+apernet/quic-go module and checks the two QUIC source files it edits.
+The targeted race run covers the added milestone test and the sender
+tests. It does not run the upstream QUIC test suite.
+
+```sh
+set -eu
+python3 -B tests/rewrite/build_timeline.py "$src"
+python3 -B tests/rewrite/build_timeline.py "$src" ./timeline-trial
+digest=$(sha256sum ./timeline-trial | cut -d' ' -f1)
+for profile in step early-weak late-weak; do
+    python3 -B tests/rewrite/run_edge_remote.py "$lab" "dial-hy2-timeline-$profile" \
+        --trial-server ./timeline-trial > "$profile.jsonl"
+    python3 -B tests/rewrite/check_timeline.py "$profile" "$profile.jsonl" "$digest"
+done
+```
+
+The client and server both use the measured binary. The client keeps
+the original congestion control. The sender marks each 64 KiB offset
+when first selecting new stream bytes for framing. The receiver marks
+the first frame covering the offset, the first missing range moving
+past it, and the stream read cursor reaching it. Per-stream buffers
+deduplicate retransmissions. Only a stream reaching 64 MiB writes
+its offset arrays to the temporary directory. No payload is logged.
+Go wall timestamps are converted to relative offsets with a Python
+wall-to-monotonic sample. The runner checks drift over the window.
+
+The synthetic origin and reader also mark 256 KiB payload completions.
+These boundaries differ slightly from the QUIC offsets because the
+stream includes a response header. Source lead includes buffering
+and backpressure. The final read interval includes header skew and
+payload verification. Neither is a pure socket latency measurement.
+
+A sustained interval completes when two adjacent 768 KiB ranges,
+both wholly in the first second after restoration, each cover at
+least 95% of the nominal 62.91456 Mbps. Missing measurements stay
+missing. Compare counts and matched byte totals alongside these times.

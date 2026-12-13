@@ -275,6 +275,9 @@ if CONTROL == "slope" and not SHARE:
 CORE_BUILD = os.getenv("BENCH_CORE_BUILD") == "1"
 RECOVERY_MODES = ("fbbase", "fbfast", "fback")
 PROBE_MODES = ("rttbase", "rttprobe")
+TIMELINE = os.getenv("BENCH_TIMELINE") == "1"
+if TIMELINE and not (CORE_BUILD and CONTROL in (*PROBE_MODES,"rttloose") and WINDOWS==1):
+    raise ValueError("invalid timeline trial")
 DECISION_MODES = RECOVERY_MODES + PROBE_MODES + ('rttloose',)
 GRID = (*DECISION_MODES, "grid00", "grid01", "grid10", "grid11")
 if CONTROL in ("ceiling", *GRID) and (not CORE_BUILD or WINDOWS != 1):
@@ -626,7 +629,7 @@ class Target(socketserver.BaseRequestHandler):
             if stream >= PARALLEL:
                 raise ValueError("wrong flow index")
             if op == b"d":
-                send_flow(s, target.blocks[stream])
+                send_flow(s, target.blocks[stream], target.source_stamps if TIMELINE else None)
             else:
                 times = read_flow(s, target.blocks[stream])
                 target.phases.append((stream, times))
@@ -1197,6 +1200,8 @@ def shared_flow(ports, target, processes):
 
 def flow_window(connect, target, processes, persistent=None, index_window=0, previous=None, shared=None):
     check_fixture_child(processes["core"])
+    if TIMELINE:
+        target.source_stamps = []
     target.blocks = [bytes([shared[2] if shared else i])+BLOCKS[1:] for i in range(PARALLEL)]
     before = throttles()
     records = [counters(processes)]
@@ -1298,6 +1303,12 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
                     for point in decisions:
                         point[0] -= clock_offset+origin
                     extra.update(decisions=decisions, drift_ns=drift)
+                    if TIMELINE:
+                        stages = {"source":[v-origin for v in target.source_stamps]}
+                        for key in ("selected","arrived","ready","consumed"):
+                            stamps = json.loads(Path(key+".marks").read_text())
+                            stages[key] = [v-clock_offset-origin for v in stamps]
+                        extra.update(stages=stages)
         extra.update(control=CONTROL, digest=os.environ["BENCH_NATIVE_DIGEST"])
     if FLOW_CAP:
         queues = json.loads(subprocess.check_output(["tc", "-s", "-j", "qdisc", "show", "dev", "lo"]))
@@ -2749,6 +2760,8 @@ def run():
         if CORE_BUILD:
             server_env = env.copy()
             server_env.pop("XCLI_HY2_PACING", None)
+            if TIMELINE:
+                server_env.update(XCLI_LAB_MARKS="server")
             if CONTROL in ("bounded", "ceiling", *GRID):
                 server_env["XCLI_HY2_PACING"] = CONTROL
         if RX_MODE != "off":
@@ -2775,6 +2788,10 @@ def run():
                           "run", "-c", "client.json"]
                 )
                 client_env = env
+                if TIMELINE:
+                    check_fixture_child(server_proc)
+                    command[0] = TRIAL_SERVER
+                    client_env = dict(env, XCLI_LAB_MARKS="client")
                 if PROBE_EVENTS:
                     check_fixture_child(server_proc)
                     command[0] = TRIAL_SERVER

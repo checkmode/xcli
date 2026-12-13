@@ -322,6 +322,7 @@ class EdgeModes(unittest.TestCase):
                 *(f"dial-hy2-split-{suffix}" for suffix in ("steady", "step", "weak", "cut", "bulk")),
                 *(f"dial-hy2-{kind}{suffix}" for kind in ("slope", "light") for suffix in ("", "-weak", "-step")),
                 "dial-hy2-share", "dial-hy2-share-step", "dial-hy2-share-weak", "dial-hy2-share-fixed",
+                *(f"dial-hy2-timeline-{kind}" for kind in ("step","early-weak","late-weak")),
                 *(f"dial-hy2-threshold-{kind}" for kind in ("step","early","late","early-weak","late-weak")),
                 *(f"dial-hy2-rttprobe-{kind}" for kind in ("step", "weak", "steady")),
                 *(f"dial-hy2-feedback-{kind}" for kind in ("step", "weak", "steady")),
@@ -584,7 +585,7 @@ class EdgeModes(unittest.TestCase):
                             self.assertEqual(r["LOSS"], "0.25%" if mode.endswith("weak") else "0%")
                         continue
                     self.assertTrue(all(r["SHARE"] == "0" for r in rows))
-                    if mode.startswith(("dial-hy2-core-", "dial-hy2-ceiling-", "dial-hy2-grid-", "dial-hy2-feedback-", "dial-hy2-rttprobe-", "dial-hy2-threshold-")):
+                    if mode.startswith(("dial-hy2-core-", "dial-hy2-ceiling-", "dial-hy2-grid-", "dial-hy2-feedback-", "dial-hy2-rttprobe-", "dial-hy2-threshold-", "dial-hy2-timeline-")):
                         from check_threshold import ORDER as threshold_order
                         from check_rttprobe import ORDER as pulse_order
                         from check_feedback import ORDER as feedback_order
@@ -592,7 +593,7 @@ class EdgeModes(unittest.TestCase):
                         kind = mode.split("-")[-1]
                         soak = kind in ("stock", "bounded")
                         self.assertEqual([r["CONTROL"] for r in rows],
-                                         list(threshold_order) if "threshold" in mode else
+                                         list(threshold_order) if "threshold" in mode or "timeline" in mode else
                                          list(pulse_order) if "rttprobe" in mode else
                                          list(feedback_order) if "feedback" in mode else
                                          list(grid_order) if "grid" in mode else
@@ -600,6 +601,7 @@ class EdgeModes(unittest.TestCase):
                                          if "ceiling" in mode else
                                          [kind] if soak else "stock bounded bounded stock stock bounded".split())
                         for r in rows:
+                            self.assertEqual(r["TIMELINE"], "1" if "timeline" in mode else "0")
                             self.assertEqual(r["RESTORE_MS"], "-250" if "-early" in mode else
                                              "250" if "-late" in mode else "0")
                             self.assertEqual((r["CORE_BUILD"], r["COMPENSATION"], r["RESERVE"]), ("1", "1", "off"))
