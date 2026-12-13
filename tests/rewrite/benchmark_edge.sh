@@ -48,7 +48,7 @@ run_case() {
         streams=$1 layer=$2 mux=$3 loss=$4 soak=$5
         systemd-run --expand-environment=no --quiet --wait --collect --pipe \
             --setenv="XRAY=${XRAY:-/usr/local/lib/xcli/xray}" \
-            --setenv="BENCH_LEASE=${lease:-0}" --setenv="BENCH_FLIGHT_LIMIT=${margin:-off}" --setenv="BENCH_FLIGHT_TRACE=${flight_trace:-0}" --setenv="BENCH_DROP_TEST=${drop_test:-off}" --setenv="BENCH_ALL_CUT=${all_cut:-0}" --setenv="BENCH_PROBE_EVENTS=${probe_events:-0}" --setenv="BENCH_UPLOAD_MIB=${upload_mib:-0}" \
+            --setenv="BENCH_STREAM_KIB=${stream_kib:-0}" --setenv="BENCH_LEASE=${lease:-0}" --setenv="BENCH_FLIGHT_LIMIT=${margin:-off}" --setenv="BENCH_FLIGHT_TRACE=${flight_trace:-0}" --setenv="BENCH_DROP_TEST=${drop_test:-off}" --setenv="BENCH_ALL_CUT=${all_cut:-0}" --setenv="BENCH_PROBE_EVENTS=${probe_events:-0}" --setenv="BENCH_UPLOAD_MIB=${upload_mib:-0}" \
             --setenv="BENCH_PROBE_US=${probe_us:-62500}" --setenv="BENCH_PATH_PAIR=${path_pair:-0}" --setenv="BENCH_FACTOR=${factor:-0}" --setenv="BENCH_STAGGER=${stagger:-0}" --setenv="BENCH_SPLIT_EXIT=${split_exit:-0}" --setenv="BENCH_LIGHT_PEER=${light_peer:-0}" --setenv="BENCH_SHARE=${share:-0}" --setenv="BENCH_RESTORE=${restore:-100}" --setenv="BENCH_WINDOWS=${windows:-1}" --setenv="BENCH_WAVE=${wave:-0}" \
             --setenv="BENCH_COMPENSATION=${compensation:-1}" --setenv="BENCH_CONTROL=${control:-off}" --setenv="BENCH_STEP=${step:-0}" \
             --setenv="BENCH_FLOW_CAP=${flow_cap:-0}" --setenv="BENCH_BRUTAL_MBPS=${flow_rate:-60}" \
@@ -236,12 +236,20 @@ case "${1:-baseline}" in
             if [ "$reserve" = warm ]; then group=recovery meter=mapped; fi
             run_case 1 hysteria 0 "$loss" 0
         done ;;
+    dial-hy2-creditpair-clean|dial-hy2-creditpair-weak|\
     dial-hy2-follow-clean|dial-hy2-follow-weak|dial-hy2-recur-clean|dial-hy2-recur-weak)
         test -n "${BENCH_TRIAL_SERVER:-}"
         flow=3 flow_cap=100 exit_edge=1 exit_delay=20 step=1 wave=1 share=1 windows=4
         plain_path=1 rollover=4 split_exit=1 control=bounded light_peer=1 meter=mapped reserve=warm
         drop_test=normal lease=2 margin=lease loss=0%
         case "$1" in *-weak) loss=0.25% ;; esac
+        case "$1" in dial-hy2-creditpair-*)
+            probe_us=30000 group=cadence
+            for stream_kib in 8192 704 704 8192 8192 704; do
+                run_case 1 hysteria 0 "$loss" 0
+            done
+            exit 0 ;;
+        esac
         case "$1" in dial-hy2-follow-*)
             probe_us=30000
             for group in cadence follow follow cadence cadence follow; do

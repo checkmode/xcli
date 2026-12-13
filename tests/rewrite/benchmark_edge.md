@@ -2512,3 +2512,41 @@ setup started by the bulk transfer when the first fresh open
 arrives too early. Report misses, unused connections, CPU,
 memory, bulk goodput, interactive tail and upload gaps alongside
 that targeted diagnostic. Keep the two builds' datasets separate.
+
+## Matched upload requests and stream credit
+
+Use the original recurring and Follow JSONL files with the same
+arguments and digest as check_recur.py. Replace the checker with
+check_matched_upload.py to reproduce paired upload diagnostics.
+It checks the original active percentiles before reporting the
+same window and index intersection, first 40 positions and all
+72 positions. The first 40 must all start during upload on both
+arms. Heartbeat comparisons use even zero-based positions 2–38
+with actual send times within 150 ms after the scheduled peer's
+heartbeat. Settled starts at position 16. The two samples share
+a path and differ in dispatch time and work.
+
+For the receive-credit comparison use the sustained split-exit
+build with the Follow support and a new output directory.
+The sender is Lease and both exits use Cadence. The user clients
+retain the original configuration. From tests/rewrite run
+
+```sh
+set -eu
+for profile in clean weak; do
+    python3 run_edge_remote.py "$LAB_HOST" "dial-hy2-creditpair-$profile" --trial-server "$OUT/trial" > "$OUT/$profile.jsonl"
+    python3 check_creditpair.py "$profile" "$OUT/$profile.jsonl" "$sha" > "$OUT/$profile.json"
+done
+```
+
+This varies only the initial and maximum stream receive credit
+on the test server. Each series uses three independent pairs
+in AB BA AB order, A at 8192 KiB and B at 704 KiB. Each session
+has four consecutive 40 s windows at a 30 ms first offset. Weak
+adds 0.25% access loss per direction. Use the fixed 40-position
+P95 as the primary upload interaction result. Also inspect common
+positions, all requests, persistent echo latency, aggregate rates
+and download-phase tails. A negative delta_ms denotes less delay
+with B. Require full runner success plus complete=true. Never
+count --partial results toward acceptance. These lab values only
+apply to this fixture's 100 Mbps and 40 ms access RTT.

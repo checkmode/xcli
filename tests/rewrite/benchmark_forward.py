@@ -285,6 +285,10 @@ DUAL_REPEAT = WINDOWS == 4 and DUAL_HISTORY and os.getenv("BENCH_LOSS") in ("0%"
 DUAL_RUN = ((DUAL_REPEAT or (WINDOWS == 45 and os.getenv("BENCH_LOSS") == "0%")) and SHARE and CROSS_WINDOW and SPLIT_EXIT and not FACTOR
             and not FLIGHT_TRACE and MARGIN in ("base", "elastic", "lease") and LIGHT_PEER
             and os.getenv("BENCH_DROP_TEST") == "normal")
+STREAM_KIB = int(os.getenv("BENCH_STREAM_KIB", "0"))
+if STREAM_KIB and not (DUAL_REPEAT and DUAL_RUN and GROUP == "cadence" and PROBE_US == 30000
+                       and STREAM_KIB in (8192, 704) and not UPLOAD_MIB):
+    raise ValueError("invalid shared receive window")
 if SHARE and not (WAVE and (WINDOWS == 1 or DUAL_RUN) and CONTROL in ("stock", "rapid", "balance", "catchup", "pulse", "bounded", "slope")):
     raise ValueError("invalid shared profile")
 if FACTOR == 7 or DUAL_RUN:
@@ -1027,6 +1031,7 @@ def sustained_peers(ports, target, processes, gate, start_cpu):
             print(json.dumps(dict(peers=peers, listeners=counts, unused=unused, outbound=out,
                                   margin=MARGIN, lease_trial=True, cross_window=True,
                                   continuity=[index, WINDOWS+index], cumulative=totals,
+                                  **(dict(stream_kib=STREAM_KIB) if STREAM_KIB else {}),
                                   **(dict(first_us=PROBE_US) if DUAL_REPEAT else {}))), flush=True)
             for listener, peer in zip(listeners, target.peers):
                 listener.accepts.clear()
@@ -2516,6 +2521,8 @@ def run():
                 params["brutalDisableLossCompensation"] = True
             if UPLOAD_MIB:
                 params.update(initStreamReceiveWindow=UPLOAD_MIB << 20, maxStreamReceiveWindow=UPLOAD_MIB << 20)
+            if STREAM_KIB:
+                params.update(initStreamReceiveWindow=STREAM_KIB << 10, maxStreamReceiveWindow=STREAM_KIB << 10)
             hy_in = dict(
                 listen=HOST, port=hy_port, protocol="hysteria",
                 settings=dict(

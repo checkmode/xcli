@@ -227,6 +227,45 @@ class Shared(unittest.TestCase):
         with self.assertRaises(ValueError):
             recur(series, "clean", "a"*64)
 
+        from check_creditpair import compare as credit, ORDER as sizes
+        for i, row in enumerate(follow):
+            row["stream_kib"] = sizes[i//4]
+            row["outbound"]["group"] = "cadence"
+            peer = row["peers"][1]
+            peer["upload_fresh"][0][1] += 100
+            stream = row["peers"][0]["events"][1]["streams"][0]
+            stream[:] = [0, 1]+[j*22_000_000 for j in range(1,257)]+[5_700_000_000]
+        result = credit(follow, "clean", "a"*64)
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["pairs"][1]["first40"]["reference"]["n"], 160)
+        self.assertEqual(result["pairs"][0]["echo"]["n"], 76)
+        self.assertEqual(result["pairs"][2]["rate_change_pct"]["u"], 0)
+        with self.assertRaises(ValueError):
+            credit(follow[:-1], "clean", "a"*64)
+        with self.assertRaises(ValueError):
+            credit(follow[:16]+follow[:8], "clean", "a"*64)
+        follow[0]["stream_kib"] = 704
+        with self.assertRaises(ValueError):
+            credit(follow, "clean", "a"*64)
+
+    def test_matched_upload_keeps_window_identity(self):
+        from check_matched_upload import matched
+        a = {(i,j): (100, j < 45+(i%2), False, 80) for i in range(4) for j in range(72)}
+        b = {(i,j): (106, j < 46-(i%2), j == 4, 83) for i in range(4) for j in range(72)}
+        r = matched(a,b)
+        self.assertEqual(r["active"]["reference"]["n"], 182)
+        self.assertEqual(r["common"]["candidate"]["n"], 180)
+        self.assertEqual(r["gap_counts"]["candidate"], 4)
+        self.assertEqual(r["echo"]["difference_ms"], 3)
+        self.assertEqual(r["settled"]["n"], 48)
+        self.assertEqual(r["first40"]["delta_ms"], 6)
+        b[0,39] = (106, False, False, 83)
+        with self.assertRaises(ValueError):
+            matched(a,b)
+        del b[0,39]
+        with self.assertRaises(ValueError):
+            matched(a,b)
+
     def test_margin_trace(self):
         rows = self.light_rows(["bounded"]*6)
         for row, arm in zip(rows, "base trim trim base base trim".split()):
