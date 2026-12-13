@@ -94,6 +94,12 @@ def stats(ws):
         failures=sum(not n for w in ws for _, _, n in w["probes"]),
         partial=sum(0 < n < 16 for w in ws for _, _, n in w["probes"]),
         mbps=[median_rate(i) for i in (0, 1)],
+        payload_mbps=[
+            round(len(ws) * BITS / sum(w["marks"][-1] for w in ws), 4),
+            round(len(ws) * BITS / sum(w["up"] for w in ws), 4),
+        ],
+        # Exploratory split observed after the run, never used to discard data.
+        uploads_over_2800ms=[w["index"] for w in ws if w["up"] > 2.8],
         max_gap=round(max(b - a for w in ws for a, b in zip([0] + w["marks"], w["marks"])), 4),
         cpu=[round(sum(w["cpu"][i] for w in ws), 2) for i in (0, 1)],
         rss_peak=[round(max(w["peak"][i] for w in ws) / 2**20, 2) for i in (0, 1)],

@@ -65,6 +65,11 @@ class Continuous(unittest.TestCase):
         totals = stats(check(rows, "stock"))
         self.assertEqual(totals["download"]["worst"], 220)
         self.assertEqual(totals["partial"], 1)
+        self.assertEqual(totals["uploads_over_2800ms"], list(range(60)))
+        w["up"] = 2
+        pair = stats(rows[1:3])
+        self.assertEqual(pair["uploads_over_2800ms"], [1])
+        self.assertEqual(pair["payload_mbps"][1], round(2 * 12 * 2**20 * 8 / 1e6 / 5, 4))
         self.assertEqual(totals["upload"]["ok"], 1199)
         self.assertEqual(totals["failures"], 1)
         self.assertEqual(totals["heartbeat"]["worst"], 290)
