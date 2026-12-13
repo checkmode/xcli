@@ -433,7 +433,8 @@ if CHAIN and (not PLAIN_PATH or PARALLEL != 1 or PATTERN or DEMAND != "off"
 if FLOW and (not EXIT_EDGE or LAYER != "hysteria" or HTTP_EXIT
              or (RATE != 60 and not (LONG_FLOW and PARALLEL == 1
                                      and (RATE == 0 or (RATE == 85 and FLOW_CAP))))
-             or (not CHAIN and CONTROL == "off" and (TRIAL_SERVER or ROLLOVER)) or MIHOMO or SOAK or DUAL != "off"
+             or (not CHAIN and CONTROL == "off" and (TRIAL_SERVER or ROLLOVER))
+             or (MIHOMO and not (CORE_BUILD and CONTROL in ("stock", "bounded"))) or SOAK or DUAL != "off"
              or os.getenv("BENCH_EXIT_DELAY") not in ("10", "20")
              or ((CHAIN or LONG_FLOW) and not ARRIVAL and os.getenv("BENCH_EXIT_DELAY") != "20")
              or os.getenv("BENCH_FIRST_WAVE") == "1"):
@@ -1289,6 +1290,9 @@ def flow_window(connect, target, processes, persistent=None, index_window=0, pre
             extra.update(compensation=True)
         if CORE_BUILD:
             extra.update(core_build=True)
+            if MIHOMO:
+                import hashlib
+                extra.update(client="mihomo", client_sha256=hashlib.sha256(Path(MIHOMO).read_bytes()).hexdigest())
             if CONTROL in GRID:
                 meter = []
                 for line in Path("grid.trace").read_text().splitlines():

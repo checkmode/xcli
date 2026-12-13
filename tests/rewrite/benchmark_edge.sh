@@ -453,8 +453,12 @@ case "${1:-baseline}" in
     dial-hy2-feedback-step|dial-hy2-feedback-weak|dial-hy2-feedback-steady|\
     dial-hy2-grid-step|dial-hy2-grid-weak|dial-hy2-grid-steady|\
     dial-hy2-ceiling-step|dial-hy2-ceiling-weak|dial-hy2-ceiling-steady|\
+    dial-hy2-mihomo-step|dial-hy2-mihomo-weak|dial-hy2-mihomo-steady|dial-hy2-mihomo-stock|dial-hy2-mihomo-bounded|\
     dial-hy2-core-step|dial-hy2-core-weak|dial-hy2-core-steady|dial-hy2-core-stock|dial-hy2-core-bounded)
         test -n "${BENCH_TRIAL_SERVER:-}"
+        case "$1" in
+            dial-hy2-mihomo-*) mihomo=${BENCH_MIHOMO:?expected temporary Mihomo client} ;;
+        esac
         core_build=1 flow=3 flow_cap=100 exit_edge=1 exit_delay=20 loss=0% step=1 wave=1 compensation=1
         order="stock bounded bounded stock stock bounded"
         case "$1" in

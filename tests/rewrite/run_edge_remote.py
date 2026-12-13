@@ -45,6 +45,14 @@ with tempfile.TemporaryDirectory(prefix="xcli-edge-", dir=base) as name:
         executable.chmod(0o555)
         env["BENCH_TRIAL_SERVER" if job["mode"].startswith("dial-") else "BENCH_NATIVE_CLIENT"] = str(executable)
         env["BENCH_NATIVE_DIGEST"] = job["digest"]
+    if "mihomo" in job:
+        client = root / "mihomo"
+        data = gzip.decompress(base64.b64decode(job["mihomo"]))
+        if hashlib.sha256(data).hexdigest() != job["client_digest"]:
+            raise SystemExit("client checksum mismatch")
+        client.write_bytes(data)
+        client.chmod(0o555)
+        env["BENCH_MIHOMO"] = str(client)
     result = subprocess.run(
         ["sh", "tests/rewrite/benchmark_edge.sh", job["mode"]],
         cwd=root, env=env, stdin=subprocess.DEVNULL,
@@ -62,7 +70,10 @@ def main():
     parser.add_argument("--backlog", choices=(5, 128), type=int, default=128)
     parser.add_argument("--trial-client", type=Path, help="temporary Linux client for native-* trials only")
     parser.add_argument("--trial-server", type=Path, help="temporary Linux core for dial-* trials only")
+    parser.add_argument("--mihomo", type=Path, help="temporary Linux Mihomo client for dial-hy2-mihomo-*")
     args = parser.parse_args()
+    if args.mode.startswith("dial-hy2-mihomo-") != bool(args.mihomo):
+        parser.error("provide --mihomo only and always for dial-hy2-mihomo-*")
     if args.mode.startswith("dial-") != bool(args.trial_server):
         parser.error("dial modes require an explicit temporary server, other modes forbid one")
     if args.mode.startswith("native-") != bool(args.trial_client):
@@ -85,6 +96,12 @@ def main():
             parser.error("expected a Linux trial binary up to 64 MiB")
         job.update(trial=base64.b64encode(gzip.compress(data, compresslevel=2)).decode(),
                    digest=hashlib.sha256(data).hexdigest())
+    if args.mihomo:
+        data = args.mihomo.read_bytes()
+        if not data.startswith(b"\x7fELF") or len(data) > 64 * 1024**2:
+            parser.error("expected a Linux Mihomo binary up to 64 MiB")
+        job.update(mihomo=base64.b64encode(gzip.compress(data, compresslevel=2)).decode(),
+                   client_digest=hashlib.sha256(data).hexdigest())
     command = [
         "ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=25",
         "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=6",

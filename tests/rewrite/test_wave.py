@@ -32,6 +32,20 @@ class Wave(unittest.TestCase):
         with self.assertRaises(ValueError):
             standalone(rows, "weak", "a"*64)
 
+    def test_standalone_mihomo(self):
+        from check_wave import standalone
+        rows = [dict(sample(c), core_build=True, compensation=True, client="mihomo",
+                     client_sha256="b"*64) for c in "stock bounded bounded stock stock bounded".split()]
+        for i, r in enumerate(rows):
+            r["fresh"][0][1] += i
+        standalone(rows, "step", "a"*64, mihomo_digest="b"*64)
+        for digest in (None, "", "c"*64):
+            with self.assertRaises(ValueError):
+                standalone(rows, "step", "a"*64, mihomo_digest=digest)
+        rows[-1]["client"] = "xray"
+        with self.assertRaises(ValueError):
+            standalone(rows, "step", "a"*64, mihomo_digest="b"*64)
+
     def test_independent_opens(self):
         rows = [sample(c) for c in "stock rapid rapid stock stock rapid".split()]
         for r in rows:

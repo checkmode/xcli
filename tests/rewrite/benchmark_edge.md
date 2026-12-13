@@ -3097,3 +3097,32 @@ The last arriving fragment defines closure. Selection precedes actual
 transmission and a loss callback need not mean a physical packet drop.
 Use only on the single lab host with a common clock. Discard the test
 executables to remove recording.
+
+### Standalone HY2 with an unmodified Mihomo client
+
+Use the standalone candidate from rewrite/core. Both executable paths
+below are local Linux amd64 files. For this study the official
+mihomo-linux-amd64-v1.19.33.gz has SHA-256
+132f6f3edf9a65e62f04853aed3358472e0b2b7666daa8419edfa2ddf5bb6323.
+Verify before decompressing. Run against an isolated lab host only.
+
+```sh
+set -eu
+server=$(sha256sum ./xray | cut -d' ' -f1)
+client=$(sha256sum ./mihomo | cut -d' ' -f1)
+for p in step weak steady stock bounded; do
+    python3 -B tests/rewrite/run_edge_remote.py "$lab" "dial-hy2-mihomo-$p" \
+        --trial-server ./xray --mihomo ./mihomo --xray "$remote_xray" > "$p.jsonl"
+    python3 -B tests/rewrite/check_wave.py "core-$p" "$p.jsonl" "$server" \
+        --mihomo-digest "$client" > "$p.json"
+done
+```
+
+The first three profiles create six new processes per side in AB BA AB
+order. The last two each keep one session for 45 windows. A leaves
+XCLI_HY2_PACING unset. B enables bounded on the server only. Time
+includes the local SOCKS handshake on each fresh request. The client
+uses a synthetic localhost identity, certificate verification, and one
+MATCH rule sending every request to the Hysteria2 fixture. No live
+profile is imported. The checker rejects missing or mixed client hashes.
+Discard temporary binaries to remove the experiment.

@@ -104,7 +104,14 @@ def stability(rows, mode, digest, partial=False, *, compensated=False):
                             for r in results])
 
 
-def standalone(rows, profile, digest, partial=False):
+def standalone(rows, profile, digest, partial=False, *, mihomo_digest=None):
+    if mihomo_digest is None:
+        check(all("client" not in r and "client_sha256" not in r for r in rows),
+              "unexpected client override")
+    else:
+        check(len(mihomo_digest)==64 and all(c in "0123456789abcdef" for c in mihomo_digest)
+              and all(r.get("client")=="mihomo" and r.get("client_sha256")==mihomo_digest for r in rows),
+              "wrong Mihomo client or digest")
     check(profile in ("step", "steady", "weak", "stock", "bounded"), "invalid standalone profile")
     check(rows and all(row.get("core_build") is True and row.get("compensation") is True
                        and "outbound" not in row for row in rows), "expected standalone core")
@@ -158,10 +165,15 @@ if __name__ == "__main__":
                                               "core-step", "core-weak", "core-steady"))
     parser.add_argument("path", type=Path)
     parser.add_argument("digest")
+    parser.add_argument("--mihomo-digest", help="expected SHA-256 of uncompressed Mihomo executable")
     args = parser.parse_args()
+    if args.mihomo_digest is not None and not args.mode.startswith("core-"):
+        parser.error("Mihomo requires a standalone core comparison")
     rows = [json.loads(line) for line in args.path.read_text().splitlines()]
     if args.mode.startswith("core-"):
-        report = standalone(rows, args.mode[5:], args.digest)
+        report = standalone(rows, args.mode[5:], args.digest, mihomo_digest=args.mihomo_digest)
+        if args.mihomo_digest:
+            report.update(client="mihomo", client_sha256=args.mihomo_digest)
     else:
         report = audit(rows, args.mode, args.digest)
     print(json.dumps(report, indent=2))
