@@ -24,6 +24,8 @@ def check(rows):
         require(
             isinstance(r["steps"], int) and 0 <= r["steps"] <= 60 and (r["variant"] or not r["steps"])
         )
+        commits = r.get("commits", 0)
+        require(type(commits) is int and 0 <= commits <= r["steps"])
         i = r["bulk"]
         require(len(r["marks"]) == 2 and r["marks"][1 - i] == [])
         m = r["marks"][i]
@@ -55,6 +57,8 @@ def summary(group):
         cpu=mid(lambda r: sum(r["cpu"])),
         rss=mid(lambda r: r["peak"] / 2**20),
     )
+    if any("commits" in r for r in group):
+        result["commits"] = [r["commits"] for r in group]
     profile = group[0]["profile"]
     if profile in ("early", "late"):
         restore = RESTORE[profile]

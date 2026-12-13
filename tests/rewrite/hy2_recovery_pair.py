@@ -18,6 +18,11 @@ def plan():
                 yield profile, bulk, variant
 
 
+def counts(log):
+    steps = log.count("XCLI trial recall step") + log.count("XCLI trial headroom step")
+    return steps, log.count("XCLI trial headroom commit")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for binary in ("stock", "baseline", "candidate"):
@@ -38,11 +43,8 @@ if __name__ == "__main__":
             False,
             bulk=bulk,
             restore=RESTORE[profile],
-            trace=lambda log: trace.append(log.count("XCLI trial recall step")),
+            trace=lambda log: trace.append(counts(log)),
         )
-        print(
-            json.dumps(
-                dict(hashes=hashes, profile=profile, bulk=bulk, variant=variant, steps=trace[0], **row)
-            ),
-            flush=True,
-        )
+        steps, commits = trace[0]
+        print(json.dumps(dict(hashes=hashes, profile=profile, bulk=bulk, variant=variant,
+                              steps=steps, commits=commits, **row)), flush=True)

@@ -1,6 +1,7 @@
 import unittest
 from check_hy2_recovery_pair import check, summary, plan
 from test_hy2_fair import fixture
+from hy2_recovery_pair import counts
 
 
 def data():
@@ -23,11 +24,25 @@ def data():
 
 
 class Recovery(unittest.TestCase):
+    def test_headroom_counts(self):
+        self.assertEqual(counts("XCLI trial recall step"), (1, 0))
+        log = "XCLI trial headroom step\n" * 2 + "XCLI trial headroom commit"
+        self.assertEqual(counts(log), (2, 1))
+        rows = data()
+        for row in rows:
+            row["commits"] = row["steps"]
+        check(rows)
+        self.assertEqual(summary(rows[:2])["commits"], [0, 1])
+        rows[1]["commits"] = 2
+        with self.assertRaises(ValueError):
+            check(rows)
+
     def test_series(self):
         rows = data()
         check(rows)
         for k, v in (
             ("steps", 1),
+            ("commits", 1),
             ("mode", "off"),
             ("bulk", 1),
             ("variant", 1),

@@ -3577,3 +3577,36 @@ minimum-volume check. Threshold times are ms since simulated recovery
 at second 4, restricted to observations before the last download read.
 Null means no such observation. Delivery counts QUIC-acknowledged bytes
 and differs from application payload. Diagnostic logging adds overhead.
+
+### Probing with spare HY2 flight capacity
+
+Use the verified source and toolchain for the earlier recovery pairs.
+Build a normal scoped control and two separate lab overlays. Verify
+TestHeadroom ran in each build and TestTailSample ran for the latter.
+
+```sh
+python3 -B tests/rewrite/build_hy2_fair.py "$src" ./control --arch arm64
+python3 -B tests/rewrite/build_hy2_fair.py "$src" ./headroom --arch arm64 --headroom
+python3 -B tests/rewrite/build_hy2_fair.py "$src" ./tail --arch arm64 --tail
+```
+
+For each experiment mount the original client at /lab/stock, the
+control candidate at /lab/baseline and the experiment at /lab/candidate.
+Keep experiments separate. Run each group in an offline arm64 Linux
+container. Groups 0, 1, 2 respectively use pair numbers 1–4, 5–8 and
+9–12. Run the three groups concurrently, retaining stdout separately.
+
+```sh
+python3 -B tests/rewrite/hy2_recovery_pair.py /lab/stock /lab/baseline /lab/candidate \
+    --pair 1 --pair 2 --pair 3 --pair 4 > group-0.jsonl
+# After collecting the other two groups in the same way
+cat group-0.jsonl group-1.jsonl group-2.jsonl > runs.jsonl
+python3 -B tests/rewrite/check_hy2_recovery_pair.py runs.jsonl
+```
+
+If the shaper or dispatch timing check fails, rerun every affected
+pair in the original order and append the retry file as an argument
+to the checker. Keep the originals. Steps count probe launches and
+commits count additional growth decisions across both listeners.
+The diagnostic prints are local to the experimental overlay. Neither
+build changes the shipped sender or any existing deployment.
