@@ -29,6 +29,25 @@ class Wave(unittest.TestCase):
         with self.assertRaises(ValueError):
             delivery(r)
 
+    def test_flight_caps(self):
+        from check_flightcap import ORDER, audit
+        rows = [dict(sample(c), core_build=True, compensation=True, client="mihomo",
+                     client_sha256="b"*64) for c in ORDER]
+        for i,r in enumerate(rows):
+            r["fresh"][0][1] += i
+            if r["control"] != "bounded":
+                r["flight_cap"] = 140 if r["control"]=="lift" else 125
+        def verify(data):
+            return audit(data,"cap-step","a"*64,"b"*64)
+        self.assertEqual(verify(rows)["arms"]["lift125"]["marked"],3)
+        for bad in (None,140,True):
+            with self.assertRaises(ValueError):
+                verify(rows[:2]+[dict(rows[2],flight_cap=bad)]+rows[3:])
+        with self.assertRaises(ValueError):
+            verify(rows[::-1])
+        with self.assertRaises(ValueError):
+            verify(rows[0:3]*3)
+
     def test_lift(self):
         from check_wave import standalone
         rows = [dict(sample(c), core_build=True, compensation=True, client="mihomo",

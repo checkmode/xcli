@@ -3187,3 +3187,30 @@ check_delivery.delivery(row) measures first completion of each successive
 times start at the phase origin and include setup. Maximum gaps exclude
 setup and the first chunk. Compare entire transfers alongside byte ranges.
 Discard the trial executable to remove the experiment.
+
+### Fixed pacing with two recovery flight limits
+
+From the same environment and pinned inputs as the Lift trial, run
+
+```sh
+set -eu
+python3 -B tests/rewrite/build_lift.py --caps "$src"
+python3 -B tests/rewrite/build_lift.py --caps "$src" ./cap-trial
+server=$(sha256sum ./cap-trial | cut -d' ' -f1)
+client=$(sha256sum ./mihomo | cut -d' ' -f1)
+for p in cap-step cap-weak cap-steady; do
+    python3 -B tests/rewrite/run_edge_remote.py "$lab" "dial-hy2-mihomo-$p" \
+        --trial-server ./cap-trial --mihomo ./mihomo --xray "$remote_xray" > "$p.jsonl"
+    python3 -B tests/rewrite/check_flightcap.py "$p" "$p.jsonl" "$server" "$client" > "$p.json"
+done
+```
+
+Each group rotates Bounded, Lift and Lift125 through all three
+positions. Both Lift policies can target 140% of nominal pacing.
+Lift125 keeps the 125% nominal flight limit at minimum RTT during
+that phase. Lift allows 140%. The trial writes one small local file
+on the first elevated window calculation per connection. The marker
+confirms entry into that branch, without measuring duration or bytes
+in flight. The checker requires a marker for both Lift policies on
+variable bandwidth. The original build without --caps is unchanged.
+Discard all temporary executables after testing.

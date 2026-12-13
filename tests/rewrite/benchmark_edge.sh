@@ -453,6 +453,7 @@ case "${1:-baseline}" in
     dial-hy2-feedback-step|dial-hy2-feedback-weak|dial-hy2-feedback-steady|\
     dial-hy2-grid-step|dial-hy2-grid-weak|dial-hy2-grid-steady|\
     dial-hy2-ceiling-step|dial-hy2-ceiling-weak|dial-hy2-ceiling-steady|\
+    dial-hy2-mihomo-cap-step|dial-hy2-mihomo-cap-weak|dial-hy2-mihomo-cap-steady|\
     dial-hy2-mihomo-lift-step|dial-hy2-mihomo-lift-weak|dial-hy2-mihomo-lift-steady|\
     dial-hy2-mihomo-cycle-stock|dial-hy2-mihomo-cycle-bounded|\
     dial-hy2-mihomo-now-weak|dial-hy2-mihomo-plus3-weak|dial-hy2-mihomo-plus7-weak|\
@@ -496,6 +497,9 @@ case "${1:-baseline}" in
                                     grid01 grid10 grid00 grid11
                                     grid10 grid11 grid01 grid00
                                     grid11 grid00 grid10 grid01" ;;
+            dial-hy2-mihomo-cap-*) order="bounded lift lift125
+                                          lift lift125 bounded
+                                          lift125 bounded lift" ;;
             dial-hy2-mihomo-lift-*) order="bounded lift lift bounded bounded lift" ;;
             dial-hy2-ceiling-*) order="bounded ceiling ceiling bounded bounded ceiling" ;;
         esac

@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]/"rewrite/core"))
 import build
 
 
-def experiment(source, output):
+def experiment(source, output, *, caps=False):
     root = build.ROOT
     s = (root/"bounded.go.inc").read_text()
     change = build.replace
@@ -51,6 +51,38 @@ func TestLift(t *testing.T) {
     if !d.lift || d.fast || d.bank!=0 {t.Fatal("idle")}
 }
 """
+    if caps:
+        s = change(s, "lift, fast bool", "lift, fast, narrow, marked bool")
+        s = change(s, '|| mode == "lift"', '|| mode == "lift" || mode == "lift125"')
+        s = change(s, 'lift:mode=="lift"', 'lift:mode!="bounded", narrow:mode=="lift125"')
+        s = change(s, "lift:d.lift,", "lift:d.lift, narrow:d.narrow, marked:d.marked,")
+        s += """
+func (d *boundedControl) flightRate(limit congestion.ByteCount) congestion.ByteCount {
+    if d.narrow {return limit+limit/4}
+    return d.target(limit)
+}
+func (d *boundedControl) mark() {
+    if d.marked {return}
+    d.marked=true
+    value:="140"
+    if d.narrow {value="125"}
+    if err:=os.WriteFile("flight-cap.trace",[]byte(value),0600); err!=nil {panic(err)}
+}
+"""
+        tests += """
+func TestFixedPacing(t *testing.T) {
+    for _,mode:= range []string{"lift","lift125"} {
+        t.Setenv("XCLI_HY2_PACING",mode)
+        d:=NewInboundSender(1000000,false).bounded
+        if d==nil || !d.lift || d.narrow!=(mode=="lift125") {t.Fatal(mode)}
+        d.observe(time.Second,40*time.Millisecond,40*time.Millisecond,1000000,[]congestion.AckedPacketInfo{{BytesAcked:1000}})
+        d.boost,d.fast=true,true
+        expected:=congestion.ByteCount(1400000)
+        if mode=="lift125" {expected=1250000}
+        if d.target(1000000)!=1400000 || d.flightRate(1000000)!=expected {t.Fatal(mode,d)}
+    }
+}
+"""
     original = build.overlay
     def overlay(src, tmp):
         spec = original(src, tmp)
@@ -60,6 +92,9 @@ func TestLift(t *testing.T) {
             cwnd = congestion.ByteCount(float64(d.target(b.bps))*b.rttStats.MinRTT().Seconds())
         }
         """+anchor))
+        if caps:
+            path.write_text(change(path.read_text(), "cwnd = congestion.ByteCount(float64(d.target(b.bps))",
+                                   "d.mark()\n cwnd = congestion.ByteCount(float64(d.flightRate(b.bps))"))
         subprocess.run(["gofmt", "-w", str(path)],check=True)
         return spec
 
@@ -80,5 +115,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("output", nargs="?", type=Path)
+    parser.add_argument("--caps", action="store_true")
     args = parser.parse_args()
-    experiment(args.source, args.output)
+    experiment(args.source, args.output, caps=args.caps)
