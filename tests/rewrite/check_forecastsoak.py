@@ -3,36 +3,26 @@ import argparse
 import json
 from pathlib import Path
 
-from check_dualrun import COUNT, NAMES, audit
-from check_forecast import openings
+from check_dualrun import COUNT, audit
+from check_forecast import idle_schedule, openings
 from check_matched_upload import matched, samples
-from check_share import check, latency, resources
+from check_share import check, latency
 
 
 def session(rows, arm, profile, digest, partial, seen):
     run = audit(rows, arm, digest, partial, repeat_us=30000, weak=profile == "weak", endurance=True)
     heads = openings(rows, arm, count=COUNT)
-    end = 0
-    for i, row in enumerate(rows):
-        delay = (100, 300, 480)[i % 3] if 15 <= i < 30 else 0
-        actual = row["idle_ns"]
-        check(row["idle_ms"] == delay and type(actual) is int and delay*10**6 <= actual < (delay+20)*10**6,
-              "incorrect idle duration")
-        check(not i or row["offset_ns"]-end >= actual, "idle exceeds gap")
-        end = row["offset_ns"]+max(p["elapsed_ns"] for p in row["peers"])
-        check(not {"credit", "rx_mode", "stream_kib"}.intersection(row) and ("drained" in row) == (i == COUNT-1),
-              "unexpected overlay or missing final drain")
+    delays = [0]*15+[100, 300, 480]*5+[0]*15
+    drained = idle_schedule(rows, delays)
+    if drained is not None:
+        run["drained_fds"] = drained
+    for row in rows:
         for peer in row["peers"]:
             for field in ("fresh", "upload_fresh"):
                 if peer.get(field):
                     key = tuple(map(tuple, peer[field]))
                     check(key not in seen, "duplicate request series")
                     seen.add(key)
-    if run["complete"]:
-        last = rows[-1]
-        for peer in last["peers"]:
-            drained = resources([peer["resources"][-1], last["drained"]], 1, interval=1, names=NAMES)
-        run["drained_fds"] = drained["final_fds"]
     run["goodput"] = {op: round(len(rows)*64*(1<<20)*8000/sum(
         r["peers"][0]["events"][j]["streams"][0][-1] for r in rows), 4) for j, op in enumerate("du")}
     run.update(heads=heads, dials=sum(sum(r["raw_listeners"]) for r in rows))

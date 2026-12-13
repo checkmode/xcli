@@ -79,7 +79,7 @@ func ClientHandshake(request *protocol.RequestHeader, reader io.Reader, writer i
             raise ValueError("group comparison needs metering and the default one-second expiry")
         text = text.replace("reserve singleReserve", "reserve groupReserve")
         text = text.replace("conn = c.reserve.take(dialer, dest, mode)", """
-        if groupMode == "join" || groupMode == "cadence" || groupMode == "forecast" || groupMode == "follow" {
+        if groupMode == "join" || groupMode == "cadence" || groupMode == "forecast" || groupMode == "center" || groupMode == "follow" {
             c.reserve.waitPending(ctx)
             if ctx.Err() != nil { return ctx.Err() }
         }

@@ -182,7 +182,7 @@ func (g *groupReserve) take(dialer internet.Dialer, dest net.Destination, mode s
         limit = g.budget.observe(time.Now(), conn != nil)
     } else if groupMode == "rebound" {
         limit = g.second.admit(&g.recovery, time.Now(), conn != nil, closed)
-    } else if groupMode == "cadence" || groupMode == "forecast" || groupMode == "follow" {
+    } else if groupMode == "cadence" || groupMode == "forecast" || groupMode == "center" || groupMode == "follow" {
         limit = g.cadence.admit(&g.recovery, time.Now(), g.lastSetup, conn != nil, closed)
     } else if groupMode == "recovery" || groupMode == "join" || groupMode == "guard" {
         limit = g.recovery.admit(time.Now(), conn != nil, closed)
@@ -198,13 +198,13 @@ func (g *groupReserve) take(dialer internet.Dialer, dest net.Destination, mode s
             }
         }
     }
-    if groupMode == "forecast" {
+    if groupMode == "forecast" || groupMode == "center" {
         g.scheduleForecast(dialer, dest, mode, conn != nil, closed)
     }
     if conn == nil { markReserve('M') } else { markReserve('H') }
     if free != nil && active < limit {
         free.filling = true
-        if (groupMode == "join" || groupMode == "cadence" || groupMode == "forecast" || groupMode == "follow") && g.pending == nil {
+        if (groupMode == "join" || groupMode == "cadence" || groupMode == "forecast" || groupMode == "center" || groupMode == "follow") && g.pending == nil {
             pending := &pendingFill{started: time.Now(), done: make(chan struct{})}
             g.pending = pending
             go func() {
@@ -341,9 +341,31 @@ func (h *burstHistory) admit(b *recoveryBudget, now time.Time, setup time.Durati
 type burstForecast struct {
     last time.Time
     gap time.Duration
+    history [4]time.Duration
     hits int
     stable bool
     timer *time.Timer
+}
+
+// Cover the last four qualified idle intervals with a single lease.
+// Centering minimizes the largest observed arrival error. Leave at
+// least 100 ms at either edge for setup and scheduling variance.
+func (f *burstForecast) center(elapsed time.Duration) {
+    f.stable = false
+    if elapsed < 3*time.Second || f.hits < 8 {
+        f.history = [4]time.Duration{}
+        return
+    }
+    copy(f.history[1:], f.history[:3])
+    f.history[0] = elapsed
+    if f.history[1] == 0 { return }
+    low, high := elapsed, elapsed
+    for _, gap := range f.history[1:] {
+        if gap == 0 { break }
+        low, high = min(low, gap), max(high, gap)
+    }
+    if high-low > 800*time.Millisecond { return }
+    f.gap, f.stable = low+(high-low)/2, true
 }
 
 func (f *burstForecast) observe(now time.Time, setup time.Duration, hit, failed bool) time.Duration {
@@ -358,9 +380,13 @@ func (f *burstForecast) observe(now time.Time, setup time.Duration, hit, failed 
     }
     f.last = now
     if elapsed >= time.Second {
-        f.stable = elapsed >= 3*time.Second && f.hits >= 8 &&
-            elapsed >= f.gap-400*time.Millisecond && elapsed <= f.gap+400*time.Millisecond
-        f.gap = elapsed
+        if groupMode == "center" {
+            f.center(elapsed)
+        } else {
+            f.stable = elapsed >= 3*time.Second && f.hits >= 8 &&
+                elapsed >= f.gap-400*time.Millisecond && elapsed <= f.gap+400*time.Millisecond
+            f.gap = elapsed
+        }
         f.hits = 0
     }
     if hit && f.hits < 8 { f.hits++ }

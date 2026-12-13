@@ -393,3 +393,48 @@ func TestForecastOneShotAndBusySlot(t *testing.T) {
 		})
 	}
 }
+
+func TestForecastCenter(t *testing.T) {
+	prior := groupMode
+	groupMode = "center"
+	defer func() { groupMode = prior }()
+	f := burstForecast{last: time.Unix(1, 0)}
+	interval := func(ms int, hits int) {
+		f.hits = hits
+		if f.observe(f.last.Add(time.Duration(ms)*time.Millisecond), 80*time.Millisecond, false, false) != 0 {
+			t.Fatal("armed on miss")
+		}
+	}
+	interval(4000, 8)
+	if f.stable {
+		t.Fatal("single interval")
+	}
+	interval(4800, 8)
+	if !f.stable || f.gap != 4400*time.Millisecond {
+		t.Fatal("midpoint")
+	}
+	f.hits = 7
+	if f.observe(f.last.Add(125*time.Millisecond), 80*time.Millisecond, true, false) != 3820*time.Millisecond {
+		t.Fatal("wrong lead")
+	}
+	interval(4801, 8)
+	if f.stable {
+		t.Fatal("accepted wide range")
+	}
+	interval(4400, 8)
+	if f.stable {
+		t.Fatal("forgot oldest interval")
+	}
+	interval(4400, 8)
+	if !f.stable || f.gap != 4600500*time.Microsecond {
+		t.Fatal("failed to recover")
+	}
+	interval(4500, 7)
+	if f.stable || f.history[0] != 0 {
+		t.Fatal("sparse burst")
+	}
+	interval(2800, 8)
+	if f.stable || f.history[0] != 0 {
+		t.Fatal("short interval")
+	}
+}

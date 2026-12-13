@@ -304,6 +304,7 @@ class Shared(unittest.TestCase):
         from check_forecast import compare as forecast, ORDER as policies
         prediction = deepcopy(follow)
         for i, row in enumerate(prediction):
+            del row["stream_kib"]
             row["outbound"]["group"] = policies[i//4]
             row.update(raw_prepared=row["cumulative"]["prepared"], carried=[0,0],
                        raw_listeners=row["listeners"][:],
@@ -325,6 +326,26 @@ class Shared(unittest.TestCase):
             with self.assertRaises(ValueError):
                 forecast(prediction, "clean", "a"*64)
             prediction[i][field] = old
+        shifted = deepcopy(prediction)
+        for i, row in enumerate(shifted):
+            row["outbound"]["group"] = "center" if policies[i//4] == "forecast" else "forecast"
+            if not i % 4:
+                extra = 0
+            delay = (100, 300, 480)[(i//8+i%4-1) % 3] if i % 4 else 0
+            extra += delay*10**6
+            row.update(idle_ms=delay, idle_ns=delay*10**6)
+            row["offset_ns"] += extra
+            if i % 4 == 3:
+                row["drained"] = row["peers"][0]["resources"][-1]
+        result = forecast(shifted, "clean", "a"*64, center=True)
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["pairs"][1]["extra_dials"], 0)
+        self.assertEqual(result["runs"][2]["arm"], "center")
+        with self.assertRaises(ValueError):
+            forecast(shifted, "clean", "a"*64)
+        shifted[10]["idle_ms"] = 100
+        with self.assertRaises(ValueError):
+            forecast(shifted, "clean", "a"*64, center=True)
         result = credit(follow, "clean", "a"*64)
         self.assertTrue(result["complete"])
         self.assertEqual(result["pairs"][1]["first40"]["reference"]["n"], 160)

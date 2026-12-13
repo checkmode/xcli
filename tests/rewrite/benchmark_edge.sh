@@ -48,7 +48,7 @@ run_case() {
         streams=$1 layer=$2 mux=$3 loss=$4 soak=$5
         systemd-run --expand-environment=no --quiet --wait --collect --pipe \
             --setenv="XRAY=${XRAY:-/usr/local/lib/xcli/xray}" \
-            --setenv="BENCH_TRACE_OPEN=${trace_open:-0}" --setenv="BENCH_RX_DETAIL=${rx_detail:-0}" --setenv="BENCH_RX_MODE=${rx_mode:-off}" --setenv="BENCH_STREAM_KIB=${stream_kib:-0}" --setenv="BENCH_LEASE=${lease:-0}" --setenv="BENCH_FLIGHT_LIMIT=${margin:-off}" --setenv="BENCH_FLIGHT_TRACE=${flight_trace:-0}" --setenv="BENCH_DROP_TEST=${drop_test:-off}" --setenv="BENCH_ALL_CUT=${all_cut:-0}" --setenv="BENCH_PROBE_EVENTS=${probe_events:-0}" --setenv="BENCH_UPLOAD_MIB=${upload_mib:-0}" \
+            --setenv="BENCH_IDLE_SHIFT=${idle_shift:-0}" --setenv="BENCH_TRACE_OPEN=${trace_open:-0}" --setenv="BENCH_RX_DETAIL=${rx_detail:-0}" --setenv="BENCH_RX_MODE=${rx_mode:-off}" --setenv="BENCH_STREAM_KIB=${stream_kib:-0}" --setenv="BENCH_LEASE=${lease:-0}" --setenv="BENCH_FLIGHT_LIMIT=${margin:-off}" --setenv="BENCH_FLIGHT_TRACE=${flight_trace:-0}" --setenv="BENCH_DROP_TEST=${drop_test:-off}" --setenv="BENCH_ALL_CUT=${all_cut:-0}" --setenv="BENCH_PROBE_EVENTS=${probe_events:-0}" --setenv="BENCH_UPLOAD_MIB=${upload_mib:-0}" \
             --setenv="BENCH_PROBE_US=${probe_us:-62500}" --setenv="BENCH_PATH_PAIR=${path_pair:-0}" --setenv="BENCH_FACTOR=${factor:-0}" --setenv="BENCH_STAGGER=${stagger:-0}" --setenv="BENCH_SPLIT_EXIT=${split_exit:-0}" --setenv="BENCH_LIGHT_PEER=${light_peer:-0}" --setenv="BENCH_SHARE=${share:-0}" --setenv="BENCH_RESTORE=${restore:-100}" --setenv="BENCH_WINDOWS=${windows:-1}" --setenv="BENCH_WAVE=${wave:-0}" \
             --setenv="BENCH_COMPENSATION=${compensation:-1}" --setenv="BENCH_CONTROL=${control:-off}" --setenv="BENCH_STEP=${step:-0}" \
             --setenv="BENCH_FLOW_CAP=${flow_cap:-0}" --setenv="BENCH_BRUTAL_MBPS=${flow_rate:-60}" \
@@ -243,6 +243,7 @@ case "${1:-baseline}" in
     dial-hy2-rx-clean|dial-hy2-rx-weak|\
     dial-hy2-creditwide-clean|dial-hy2-creditwide-weak|\
     dial-hy2-creditpair-clean|dial-hy2-creditpair-weak|\
+    dial-hy2-center-clean|dial-hy2-center-weak|\
     dial-hy2-forecast-clean|dial-hy2-forecast-weak|\
     dial-hy2-follow-clean|dial-hy2-follow-weak|dial-hy2-recur-clean|dial-hy2-recur-weak)
         test -n "${BENCH_TRIAL_SERVER:-}"
@@ -279,6 +280,17 @@ case "${1:-baseline}" in
             case "$1" in dial-hy2-creditwide-*) candidate=1152 ;; esac
             for stream_kib in 8192 "$candidate" "$candidate" 8192 8192 "$candidate"; do
                 run_case 1 hysteria 0 "$loss" 0
+            done
+            exit 0 ;;
+        esac
+        case "$1" in dial-hy2-center-*)
+            probe_us=30000 trace_open=1
+            for idle_shift in 1 2 3; do
+                groups="forecast center"
+                if [ "$idle_shift" = 2 ]; then groups="center forecast"; fi
+                for group in $groups; do
+                    run_case 1 hysteria 0 "$loss" 0
+                done
             done
             exit 0 ;;
         esac

@@ -305,6 +305,7 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-rx-clean", "dial-hy2-rx-weak",
                 "dial-hy2-creditwide-clean", "dial-hy2-creditwide-weak",
                 "dial-hy2-creditpair-clean", "dial-hy2-creditpair-weak",
+                "dial-hy2-center-clean", "dial-hy2-center-weak",
                 "dial-hy2-forecast-clean", "dial-hy2-forecast-weak",
                 "dial-hy2-follow-clean", "dial-hy2-follow-weak",
                 "dial-hy2-recur-clean", "dial-hy2-recur-weak",
@@ -464,6 +465,14 @@ class EdgeModes(unittest.TestCase):
                             self.assertEqual(r["LOSS"], "0.25%" if mode.endswith("weak") else "0%")
                         continue
                     self.assertTrue(all(r["STREAM_KIB"] == "0" for r in rows))
+                    if mode.startswith("dial-hy2-center-"):
+                        self.assertEqual([r["GROUP"] for r in rows], "forecast center center forecast forecast center".split())
+                        self.assertEqual([r["IDLE_SHIFT"] for r in rows], "1 1 2 2 3 3".split())
+                        for r in rows:
+                            self.assertEqual((r["WINDOWS"], r["PROBE_US"], r["TRACE_OPEN"]), ("4", "30000", "1"))
+                            self.assertEqual(r["LOSS"], "0.25%" if mode.endswith("weak") else "0%")
+                        continue
+                    self.assertTrue(all(r["IDLE_SHIFT"] == "0" for r in rows))
                     if mode.startswith("dial-hy2-forecast-"):
                         self.assertEqual([r["GROUP"] for r in rows], "cadence forecast forecast cadence cadence forecast".split())
                         for r in rows:

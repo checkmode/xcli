@@ -181,7 +181,7 @@ def split_trial(data, profile, digest, arm, *, reused=False, history=None, first
         policy = "warm"
     group = arm if guarded else ("recovery" if arm != "stock" else None)
     if history is not None:
-        check(history in ("join", "cadence", "follow", "forecast") and profile in CROSS and arm == "lease"
+        check(history in ("join", "cadence", "follow", "forecast", "center") and profile in CROSS and arm == "lease"
               and "continuity" in data, "invalid history workload")
         group = history
     check(out.get("all_cut", False) is (profile == "guard-down"), "wrong fault injection")

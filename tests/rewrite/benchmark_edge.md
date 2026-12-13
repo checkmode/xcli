@@ -2796,3 +2796,23 @@ open. The checker rejects missing or extra windows, misplaced
 or out-of-range idle delays, unmatched request series, a final
 outstanding spare and an unexpected receive overlay. Use --partial
 only for diagnostics with equal prefixes.
+
+### Centering a one-second lease
+
+Build with --pacing --meter --cohort --split-exit. Compare
+`dial-hy2-center-clean` and `dial-hy2-center-weak` with
+--trial-server. Audit each output with
+`python3 check_forecast.py PROFILE FILE SHA256 --center`.
+The same binary runs Forecast and Center in AB BA AB order.
+Each four-window session adds a pause before windows 2, 3 and 4.
+The three pairs rotate 100/300/480, 300/480/100 and 480/100/300 ms.
+Both arms in a pair receive the same sequence.
+
+Center remembers up to four preceding gaps of three to sixty
+seconds, each following at least eight successful checkouts.
+A short or sparse interval resets this history. With at least
+two samples it targets the midpoint of the range only when
+the spread is at most 800 ms. An outlier remains in the range
+until displaced. The 500 ms lead plus measured setup time,
+one-second expiry, one-shot timer, separate exit ownership,
+authentication and ordinary checkout remain the same.

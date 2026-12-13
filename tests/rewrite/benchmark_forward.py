@@ -166,7 +166,7 @@ DEMAND = os.getenv("BENCH_DEMAND", "off")
 PATTERN = int(os.getenv("BENCH_PATTERN", "0"))
 GROUP = os.getenv("BENCH_GROUP", "off")
 if GROUP != "off" and (
-    GROUP not in ("single", "eager", "adaptive", "observed", "recovery", "rebound", "join", "cadence", "follow", "forecast", "guard") or DEMAND != "off" or METER != "mapped"
+    GROUP not in ("single", "eager", "adaptive", "observed", "recovery", "rebound", "join", "cadence", "follow", "forecast", "center", "guard") or DEMAND != "off" or METER != "mapped"
     or PATTERN not in (0, 17, 43, 77) or (SOAK and (PATTERN or GROUP == "eager"))
 ):
     raise ValueError("requires the grouped arrival fixture")
@@ -218,7 +218,7 @@ CROSS_WINDOW = os.getenv("BENCH_LEASE") == "2"
 LEASE = os.getenv("BENCH_LEASE") in ("1", "2")
 LIMITS = ("base", "elastic", "revoke", "lease") if CROSS_WINDOW else ("base", "lease" if LEASE else "trim")
 DUAL_HISTORY = (WINDOWS in (4, 45) and CROSS_WINDOW and MARGIN == "lease" and SHARE and SPLIT_EXIT
-                and GROUP in ("join", "cadence", "follow", "forecast"))
+                and GROUP in ("join", "cadence", "follow", "forecast", "center"))
 if GROUP == "follow" and not (DUAL_HISTORY and WINDOWS == 4 and os.getenv("BENCH_PROBE_US") == "30000"):
     raise ValueError("history policy requires the early repeat comparison")
 FLIGHT_TRACE = os.getenv("BENCH_FLIGHT_TRACE") == "1"
@@ -300,8 +300,12 @@ if (RX_DETAIL and RX_MODE not in ("base", "adaptive", "early", "glide", "restore
     raise ValueError("invalid early receive comparison")
 if RX_MODE != "off" and (RX_MODE, STREAM_KIB) not in (("base", 8192), ("fixed", 704), ("adaptive", 704), ("early", 704), ("glide", 8192), ("restore", 8192)):
     raise ValueError("invalid receive mode")
+SHIFT = int(os.getenv("BENCH_IDLE_SHIFT", "0"))
+if (GROUP == "center" or SHIFT) and not (TRACE_OPEN and WINDOWS == 4 and SHIFT in (1, 2, 3)
+        and GROUP in ("forecast", "center")):
+    raise ValueError("invalid shifted comparison")
 if (TRACE_OPEN or GROUP == "forecast") and not (TRACE_OPEN and DUAL_REPEAT and DUAL_RUN
-        and GROUP in ("forecast", "cadence") and PROBE_US == 30000 and not STREAM_KIB):
+        and GROUP in ("forecast", "cadence", "center") and PROBE_US == 30000 and not STREAM_KIB):
     raise ValueError("invalid forecast comparison")
 if SHARE and not (WAVE and (WINDOWS == 1 or DUAL_RUN) and CONTROL in ("stock", "rapid", "balance", "catchup", "pulse", "bounded", "slope")):
     raise ValueError("invalid shared profile")
@@ -1033,9 +1037,11 @@ def sustained_peers(ports, target, processes, gate, start_cpu):
     with contextlib.ExitStack() as stack, ThreadPoolExecutor(max_workers=2) as pool:
         sockets = [stack.enter_context(peer_socket(port, i)) for i, port in enumerate(ports)]
         for index in range(WINDOWS):
-            if IDLE_TEST:
+            if IDLE_TEST or SHIFT:
                 # Shift the next burst without changing any active transfer clocks.
                 idle_ms = (100, 300, 480)[index % 3] if 15 <= index < 30 else 0
+                if SHIFT and index:
+                    idle_ms = (100, 300, 480)[(SHIFT+index-2) % 3]
                 before_idle = time.monotonic_ns()
                 if idle_ms:
                     time.sleep(idle_ms/1000)
@@ -1067,7 +1073,7 @@ def sustained_peers(ports, target, processes, gate, start_cpu):
                 if len(heads) != 2:
                     raise RuntimeError("missing peer head")
                 opening.update(raw_listeners=raw, carried=carried, heads=heads)
-                if IDLE_TEST:
+                if IDLE_TEST or SHIFT:
                     opening.update(idle_ms=idle_ms, idle_ns=idle_ns)
                     if index == WINDOWS-1:
                         opening["drained"] = counters(processes)

@@ -4,9 +4,9 @@ import json
 from pathlib import Path
 from statistics import median
 
-from check_dualrun import audit
+from check_dualrun import NAMES, audit
 from check_matched_upload import matched, samples
-from check_share import SECOND, check
+from check_share import SECOND, check, resources
 
 ORDER = ("cadence", "forecast", "forecast", "cadence", "cadence", "forecast")
 
@@ -18,7 +18,7 @@ def openings(rows, arm, *, count=4):
         raw, carried = row["raw_listeners"], row["carried"]
         check(len(raw) == len(carried) == 2 and all(type(n) is int and n >= 0 for n in raw+carried),
               "invalid raw exit counts")
-        check(carried == [0, 0] or (arm == "forecast" and 1 <= i < count-1 and carried == [0, 1]),
+        check(carried == [0, 0] or (arm in ("forecast", "center") and 1 <= i < count-1 and carried == [0, 1]),
               "unexpected prediction balance")
         check([n+x-y for n, x, y in zip(raw, previous, carried)] == row["listeners"] and
               row["raw_prepared"] == row["cumulative"]["prepared"]+sum(carried), "unreconciled predictions")
@@ -34,7 +34,7 @@ def openings(rows, arm, *, count=4):
                   "exit stages outside first request")
             if accept < start:
                 # Opening the initial persistent echo can prepare one spare.
-                check((not i and not phase) or (arm == "forecast" and i and (phase or previous[1] or accept >= 0)),
+                check((not i and not phase) or (arm in ("forecast", "center") and i and (phase or previous[1] or accept >= 0)),
                       "unexpected pre-open")
             result.append(dict(window=i, phase=field, prepared=greeting < start,
                                accept_ms=round((accept-start)/1e6, 3), greeting_ms=round((greeting-start)/1e6, 3),
@@ -45,15 +45,40 @@ def openings(rows, arm, *, count=4):
     return result
 
 
-def compare(rows, profile, digest, partial=False):
+def idle_schedule(rows, delays):
+    end = 0
+    for i, row in enumerate(rows):
+        delay = delays[i]
+        actual = row["idle_ns"]
+        check(row["idle_ms"] == delay and type(actual) is int and delay*10**6 <= actual < (delay+20)*10**6,
+              "incorrect idle duration")
+        check(not i or row["offset_ns"]-end >= actual, "idle exceeds gap")
+        end = row["offset_ns"]+max(p["elapsed_ns"] for p in row["peers"])
+        check(not {"credit", "rx_mode", "stream_kib"}.intersection(row) and ("drained" in row) == (i == len(delays)-1),
+              "unexpected overlay or missing final drain")
+    if len(rows) == len(delays):
+        last = rows[-1]
+        for peer in last["peers"]:
+            drained = resources([peer["resources"][-1], last["drained"]], 1, interval=1, names=NAMES)
+        return drained["final_fds"]
+
+
+def compare(rows, profile, digest, partial=False, *, center=False):
+    order = ("forecast", "center", "center", "forecast", "forecast", "center") if center else ORDER
     check(profile in ("clean", "weak") and (len(rows) == 24 or (partial and 0 < len(rows) < 24)),
           "invalid forecast trial")
     runs, pairs, seen = [], [], set()
-    for i, arm in enumerate(ORDER):
+    for i, arm in enumerate(order):
         block = rows[4*i:4*i+4]
         if not block:
             break
         run = audit(block, arm, digest, partial, repeat_us=30000, weak=profile == "weak")
+        if center:
+            pauses = (100, 300, 480)
+            schedule = (0,)+pauses[i//2:]+pauses[:i//2]
+            run["drained_fds"] = idle_schedule(block, schedule)
+        else:
+            check(all(not {"drained", "idle_ms", "idle_ns", "credit", "rx_mode", "stream_kib"}.intersection(row) for row in block), "unexpected timing change")
         for row in block:
             for peer in row["peers"]:
                 for field in ("fresh", "upload_fresh"):
@@ -69,9 +94,9 @@ def compare(rows, profile, digest, partial=False):
         run.update(heads=heads, first=first, dials=sum(sum(r["raw_listeners"]) for r in block))
         runs.append(run)
         if i % 2 and run["complete"]:
-            a, b = sorted(runs[-2:], key=lambda x: x["arm"])
+            a, b = sorted(runs[-2:], key=lambda x: x["arm"] != order[0])
             cells = {r["arm"]: samples(rows[4*j:4*j+4]) for j, r in enumerate(runs[-2:], i-1)}
-            metrics = matched(cells["cadence"], cells["forecast"])
+            metrics = matched(cells[order[0]], cells[order[1]])
             for run, key in ((a, "reference"), (b, "candidate")):
                 original = run["summary"]["latency"]["upload_active"]
                 check(all(original[q] == metrics["active"][key][q] for q in ("n", "p50", "p95", "p99")),
@@ -88,6 +113,7 @@ if __name__ == "__main__":
     parser.add_argument("path", type=Path)
     parser.add_argument("digest")
     parser.add_argument("--partial", action="store_true")
+    parser.add_argument("--center", action="store_true", help="Forecast versus centered lease with shifted intervals")
     args = parser.parse_args()
     print(json.dumps(compare([json.loads(line) for line in args.path.read_text().splitlines()],
-                             args.profile, args.digest, args.partial), indent=2))
+                             args.profile, args.digest, args.partial, center=args.center), indent=2))
