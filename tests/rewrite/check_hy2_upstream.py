@@ -10,6 +10,7 @@ LIMITS = (105, 50, 25)
 
 
 STREAMS = (8192, 768, 640)
+GROWTH = {"default": (8192,8192), "capped": (640,1024), "auto": (640,8192)}
 
 
 def order(levels=LIMITS):
@@ -24,17 +25,22 @@ def samples(windows, indices):
                 observations=[[q[0],q[1],round(d+t,3) if n else None] for (d,t,n),q in probes])
 
 
-def verify(data, *, stream_rtt=None):
+def verify(data, *, stream_rtt=None, growth=False):
     require(len(data) == 9)
     hashes = data[0][0]["hashes"]
     traces = {k:set() for k in ("marks","sent","received")}
-    levels = STREAMS if stream_rtt is not None else LIMITS
+    require(not growth or stream_rtt is not None)
+    levels = tuple(GROWTH) if growth else STREAMS if stream_rtt is not None else LIMITS
     groups = {n:[] for n in levels}
     for run, level in zip(data, order(levels), strict=True):
         limit = 105 if stream_rtt is not None else level
         head = run[0]
         require(head["hashes"] == hashes and head["rtt_ms"] == (stream_rtt or 100))
-        require(head.get("stream_kib") == (level if stream_rtt is not None else None))
+        if growth:
+            require((head.get("stream_kib"), head.get("max_kib")) == GROWTH[level])
+        else:
+            require("max_kib" not in head)
+            require(head.get("stream_kib") == (level if stream_rtt is not None else None))
         require(head["upload_offset"] == 10 and head["upstream_ms"] == limit)
         windows = check(run, "bounded", 2)
         for w in windows:
@@ -49,8 +55,8 @@ def verify(data, *, stream_rtt=None):
     return groups
 
 
-def compare(data, *, stream_rtt=None):
-    groups = verify(data, stream_rtt=stream_rtt)
+def compare(data, *, stream_rtt=None, growth=False):
+    groups = verify(data, stream_rtt=stream_rtt, growth=growth)
     result = {}
     for phase in (0,1):
         # One prefix for all nine uploads in this phase.
@@ -79,5 +85,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", nargs=9, type=Path)
     parser.add_argument("--stream-rtt", type=int, choices=(40,100,160))
+    parser.add_argument("--growth", action="store_true")
     args = parser.parse_args()
-    print(json.dumps(compare([serial(p) for p in args.logs], stream_rtt=args.stream_rtt),indent=2))
+    print(json.dumps(compare([serial(p) for p in args.logs], stream_rtt=args.stream_rtt, growth=args.growth),indent=2))

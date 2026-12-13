@@ -4849,3 +4849,36 @@ throughput and stalls as well as dispatch-time queue occupancy. Check
 the first and second phases independently and compare the same prefix
 of probe positions within each RTT. A small receive cap can harm a
 longer path even when the access rate is unchanged.
+
+### Native QUIC stream window growth during HY2 uploads
+
+Use the pinned Rebound build and isolated guest from the server stream
+credit experiment. Keep --upstream-ms 105 and repeat both RTT matrices.
+Within each matrix start three sequences concurrently. Run fresh guests
+in the following order, one at a time per sequence.
+
+- 0 runs default, capped, auto
+- 1 runs capped, auto, default
+- 2 runs auto, default, capped
+
+Set initial and maximum KiB respectively to 8192 and 8192 for default,
+640 and 1024 for capped, 640 and 8192 for auto. Run inside each guest
+with FINISHED only after success.
+
+```sh
+python3 -B /tests/rewrite/hy2_scoped_soak.py /binlab/stock /binlab/rebound bounded \
+  --rtt "$rtt" --trace-windows 2 --upstream-ms 105 \
+  --stream-kib "$initial" --max-kib "$maximum"
+```
+
+For each RTT verify the serial logs in sequence order from tests/rewrite.
+
+```sh
+python3.13 -B check_hy2_upstream.py --growth --stream-rtt "$rtt" \
+  0default.log 0capped.log 0auto.log 1capped.log 1auto.log 1default.log \
+  2auto.log 2default.log 2capped.log
+```
+
+These are receiver configuration bounds, not observations of negotiated
+credit at a particular time. Consult the pinned flow_controller_base.go
+and internal/protocol/params.go for the native update algorithm.

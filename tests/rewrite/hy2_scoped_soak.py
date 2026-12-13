@@ -125,11 +125,14 @@ def echo(port, seq, due, sample=None):
         return [delay, type(exc).__name__, 0]
 
 
-def set_stream_window(server, kib):
+def set_stream_window(server, kib, maximum=None):
     if kib not in (640, 768, 8192) or len(server["inbounds"]) != 1:
         raise ValueError("expected one lab listener and a supported stream window")
     params = server["inbounds"][0]["streamSettings"]["finalmask"]["quicParams"]
-    params.update(initStreamReceiveWindow=kib*1024, maxStreamReceiveWindow=kib*1024)
+    cap = kib if maximum is None else maximum
+    if cap < kib or (maximum is not None and cap not in (1024,8192)):
+        raise ValueError("invalid stream receive limit")
+    params.update(initStreamReceiveWindow=kib*1024, maxStreamReceiveWindow=cap*1024)
 
 
 def queue_snapshot(link):
@@ -139,7 +142,7 @@ def queue_snapshot(link):
     return [round(max(0, t-stamp)*1000, 3) for t in (up,down)]
 
 
-def run(stock, server, mode, count, offset=10, *, rtt=40, upstream_ms=None, stream_kib=None):
+def run(stock, server, mode, count, offset=10, *, rtt=40, upstream_ms=None, stream_kib=None, max_kib=None):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         target = stack.enter_context(socketserver.ThreadingTCPServer((HOST, 0), Exit))
@@ -151,7 +154,7 @@ def run(stock, server, mode, count, offset=10, *, rtt=40, upstream_ms=None, stre
         srv, clients, udp, tcp = profiles(root, target.server_address[1])
         srv["inbounds"] = srv["inbounds"][:1]
         if stream_kib is not None:
-            set_stream_window(srv, stream_kib)
+            set_stream_window(srv, stream_kib, max_kib)
         link = Link(stack, udp, rtt=rtt, upstream_ms=105 if upstream_ms is None else upstream_ms)
         client = clients[0]
         client["outbounds"][0]["settings"]["port"] = link.front[0].getsockname()[1]
@@ -180,6 +183,7 @@ def run(stock, server, mode, count, offset=10, *, rtt=40, upstream_ms=None, stre
                     windows=count,
                     upload_offset=offset,
                     rtt_ms=rtt,
+                    **({"max_kib": max_kib} if max_kib is not None else {}),
                     **({"stream_kib": stream_kib} if stream_kib is not None else {}),
                     **({"upstream_ms": upstream_ms} if upstream_ms is not None else {}),
                     cold=cold,
@@ -279,8 +283,11 @@ if __name__ == "__main__":
     parser.add_argument("--rtt", type=int, default=40, choices=(40, 100, 160))
     parser.add_argument("--upstream-ms", type=int, choices=(25, 50, 105))
     parser.add_argument("--stream-kib", type=int, choices=(640, 768, 8192))
+    parser.add_argument("--max-kib", type=int, choices=(1024,8192))
     args = parser.parse_args()
+    if args.max_kib is not None and args.stream_kib is None:
+        parser.error("--max-kib requires --stream-kib")
     if args.smoke and args.trace_windows:
         parser.error("select one duration")
     count = 1 if args.smoke else (args.trace_windows or WINDOWS)
-    run(args.stock.resolve(), args.server.resolve(), args.mode, count, args.upload_offset, rtt=args.rtt, upstream_ms=args.upstream_ms, stream_kib=args.stream_kib)
+    run(args.stock.resolve(), args.server.resolve(), args.mode, count, args.upload_offset, rtt=args.rtt, upstream_ms=args.upstream_ms, stream_kib=args.stream_kib, max_kib=args.max_kib)

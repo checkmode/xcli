@@ -45,6 +45,24 @@ class Upstream(unittest.TestCase):
                 verify(data,stream_rtt=100)
             data[0][0][key] = old
 
+    def test_growth(self):
+        from check_hy2_upstream import GROWTH
+        from hy2_scoped_soak import set_stream_window
+        params = {}
+        srv = dict(inbounds=[dict(streamSettings=dict(finalmask=dict(quicParams=params)))])
+        set_stream_window(srv, 640, 1024)
+        self.assertEqual(params, dict(initStreamReceiveWindow=655360, maxStreamReceiveWindow=1048576))
+        with self.assertRaises(ValueError):
+            set_stream_window(srv, 8192, 1024)
+        data = fixture()
+        for run, name in zip(data,order(tuple(GROWTH))):
+            initial, maximum = GROWTH[name]
+            run[0].update(stream_kib=initial, max_kib=maximum, upstream_ms=105)
+        self.assertEqual(set(verify(data,stream_rtt=100,growth=True)),set(GROWTH))
+        data[1][0]["max_kib"] = 8192
+        with self.assertRaises(ValueError):
+            verify(data,stream_rtt=100,growth=True)
+
     def test_snapshot(self):
         with patch("hy2_scoped_soak.now",return_value=7.0):
             self.assertEqual(queue_snapshot(SimpleNamespace(tails=[7.012,6.9])),[12,0])
