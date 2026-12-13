@@ -29,9 +29,10 @@ def observation(row, mode):
     return dict(zip(FIELDS, raw))
 
 
-def compare(rows, profile, digest, partial=False):
+def compare(rows, profile, digest, partial=False, *, verify_build=False):
+    expected = 12 if verify_build else 36
     check(profile in ("clean", "weak"), "unknown profile")
-    check(len(rows) == 36 or (partial and 0 < len(rows) < 36), "incomplete rotations")
+    check(len(rows) == expected or (partial and 0 < len(rows) < expected), "incomplete rotations")
     runs, rotations, seen = [], [], set()
     for i, mode in enumerate(ORDER):
         block = rows[i*4:i*4+4]
@@ -67,7 +68,8 @@ def compare(rows, profile, digest, partial=False):
                                                          by_mode[ref]["rates"][op]-1), 3) for op in "du"}
                 triplet[ref] = pair
             rotations.append(triplet)
-    return dict(profile=profile, digest=digest, complete=len(rotations) == 3, runs=runs, rotations=rotations)
+    return dict(profile=profile, digest=digest, complete=len(rotations) == 3,
+                build_verified=verify_build and len(rows) == 12, runs=runs, rotations=rotations)
 
 
 if __name__ == "__main__":
@@ -76,6 +78,7 @@ if __name__ == "__main__":
     parser.add_argument("path", type=Path)
     parser.add_argument("digest")
     parser.add_argument("--partial", action="store_true")
+    parser.add_argument("--verify-build", action="store_true", help="check one separate build rotation only")
     args = parser.parse_args()
     print(json.dumps(compare([json.loads(s) for s in args.path.read_text().splitlines()],
-                             args.profile, args.digest, args.partial), indent=2))
+                             args.profile, args.digest, args.partial, verify_build=args.verify_build), indent=2))

@@ -236,6 +236,7 @@ case "${1:-baseline}" in
             if [ "$reserve" = warm ]; then group=recovery meter=mapped; fi
             run_case 1 hysteria 0 "$loss" 0
         done ;;
+    dial-hy2-rx-verify-clean|dial-hy2-rx-verify-weak|\
     dial-hy2-rx-clean|dial-hy2-rx-weak|\
     dial-hy2-creditwide-clean|dial-hy2-creditwide-weak|\
     dial-hy2-creditpair-clean|dial-hy2-creditpair-weak|\
@@ -247,7 +248,9 @@ case "${1:-baseline}" in
         case "$1" in *-weak) loss=0.25% ;; esac
         case "$1" in dial-hy2-rx-*)
             probe_us=30000 group=cadence
-            for rx_mode in base fixed adaptive fixed adaptive base adaptive base fixed; do
+            order="base fixed adaptive fixed adaptive base adaptive base fixed"
+            case "$1" in dial-hy2-rx-verify-*) order="base fixed adaptive" ;; esac
+            for rx_mode in $order; do
                 stream_kib=704
                 if [ "$rx_mode" = base ]; then stream_kib=8192; fi
                 run_case 1 hysteria 0 "$loss" 0

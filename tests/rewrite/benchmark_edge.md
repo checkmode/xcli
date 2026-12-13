@@ -2605,3 +2605,10 @@ requires 36 windows and runner success for a full series. Use
 requests during upload and aggregate rates against A and B
 within each rotation. Do not count the four windows as four
 independent process runs.
+
+To verify a new build independently, replace dial-hy2-rx-
+with dial-hy2-rx-verify- in the runner and add --verify-build
+to check_rx.py. Use a separate directory and the new binary's
+digest. This executes exactly one ABC rotation per profile.
+The audit returns build_verified=true and complete=false on
+success. This abbreviated series cannot satisfy a full comparison.

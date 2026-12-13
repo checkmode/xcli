@@ -298,6 +298,7 @@ class EdgeModes(unittest.TestCase):
                 "dial-hy2-catchup", "dial-hy2-catchup-step", "dial-hy2-catchup-weak", "dial-hy2-catchup-late",
                 "dial-hy2-balance", "dial-hy2-balance-step", "dial-hy2-balance-weak",
                 "dial-hy2-balance-fixed", "dial-hy2-balance-late",
+                "dial-hy2-rx-verify-clean", "dial-hy2-rx-verify-weak",
                 "dial-hy2-rx-clean", "dial-hy2-rx-weak",
                 "dial-hy2-creditwide-clean", "dial-hy2-creditwide-weak",
                 "dial-hy2-creditpair-clean", "dial-hy2-creditpair-weak",
@@ -420,8 +421,8 @@ class EdgeModes(unittest.TestCase):
                         continue
                     self.assertTrue(all(r["FACTOR"] == "0" for r in rows))
                     if mode.startswith("dial-hy2-rx-"):
-                        self.assertEqual([r["RX_MODE"] for r in rows],
-                                         "base fixed adaptive fixed adaptive base adaptive base fixed".split())
+                        order = "base fixed adaptive fixed adaptive base adaptive base fixed".split()
+                        self.assertEqual([r["RX_MODE"] for r in rows], order[:3] if "verify" in mode else order)
                         for r in rows:
                             self.assertEqual((r["GROUP"], r["WINDOWS"], r["PROBE_US"]), ("cadence", "4", "30000"))
                             self.assertEqual(r["LOSS"], "0.25%" if mode.endswith("weak") else "0%")

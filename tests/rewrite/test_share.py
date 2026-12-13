@@ -267,6 +267,13 @@ class Shared(unittest.TestCase):
                         peer[field][0][1] = 280_000_000+3*i+actor+int(field == "upload_fresh")
         r = rx(trial, "clean", "a"*64)
         self.assertEqual(len(r["rotations"]), 3)
+        short = rx(trial[:12], "clean", "a"*64, verify_build=True)
+        self.assertTrue(short["build_verified"])
+        self.assertFalse(short["complete"])
+        with self.assertRaises(ValueError):
+            rx(trial[:12], "clean", "a"*64)
+        with self.assertRaises(ValueError):
+            rx(trial, "clean", "a"*64, verify_build=True)
         self.assertEqual(r["rotations"][0]["base"]["first40"]["delta_ms"], 0)
         self.assertFalse(rx(trial[:11], "clean", "a"*64, True)["complete"])
         with self.assertRaises(ValueError):
