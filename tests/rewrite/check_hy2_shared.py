@@ -1,0 +1,68 @@
+"""Validate single-listener HY2 evidence, reporting each RTT separately."""
+import argparse
+import json
+import random
+import re
+from pathlib import Path
+from check_hy2_fair import measure, pct, require
+from hy2_shared import ARMS, CEILINGS, SCENARIOS, plan
+
+
+def load(log, rep, arms=ARMS):
+    lines = log.splitlines()
+    require(lines.count("FINISHED") == 1 and "Traceback" not in log and "Exception" not in log)
+    rows = [json.loads(line) for line in lines[:lines.index("FINISHED")] if line.startswith("{")]
+    require(len(rows) == len(SCENARIOS) * len(arms))
+    for r, (scenario, arm) in zip(rows, plan(rep, arms), strict=True):
+        require((r["profile"], r["arm"], r["rep"]) == (scenario, arm, rep))
+        require((tuple(r["rtt"]), r["loss"]) == SCENARIOS[scenario])
+        require(r["listeners"] == 1 and r["wait"] is False and r["seed"] == 20261214 + rep)
+        require(r["mode"] == ("off" if arm == "stock" else "both"))
+        if r["loss"]:
+            require(len(r["admitted"]) == len(r["injected"]) == 2)
+            for d, n in enumerate(r["admitted"]):
+                require(0 < n < 1000000)
+                rng = random.Random(r["seed"]*2 + d)
+                require(r["injected"][d] == sum(rng.random() < r["loss"] for _ in range(n)))
+        else:
+            require("admitted" not in r and "injected" not in r)
+        r["metrics"] = measure(r)
+    return rows
+
+
+def report(rows, arms=ARMS):
+    hashes = rows[0]["hashes"]
+    require(set(hashes) == (set(arms) | {"stock"}) and len(set(hashes.values())) == len(hashes))
+    require(all(re.fullmatch("[0-9a-f]{64}", v) for v in hashes.values()))
+    require(all(r["hashes"] == hashes for r in rows))
+    require(len({tuple(map(tuple, r["marks"])) for r in rows}) == 36)
+    print(hashes)
+    print("max lag99", max(r["lag99_ms"] for r in rows),
+          "max dispatch", max(t[0] for r in rows for user in r["probes"] for t in user))
+    for scenario, (rtt, _) in SCENARIOS.items():
+        near = int(rtt[0] > rtt[1])
+        for arm in arms:
+            group = [r for r in rows if r["profile"] == scenario and r["arm"] == arm]
+            require([r["rep"] for r in group] == [0, 1, 2])
+            metrics = [r["metrics"] for r in group]
+            rates = [m["rate"] for m in metrics]
+            print(scenario, arm, "Mbps", round(len(rates)/sum(1/v for v in rates), 3),
+                  "near share %", [round(100*(1-m["share"] if near else m["share"]), 1) for m in metrics],
+                  "stall ms", round(1000*max(m["stall"] for m in metrics), 1),
+                  "cpu", round(sum(m["cpu"] for m in metrics), 2),
+                  "rss", round(max(m["rss"] for m in metrics), 2), "drops", sum(m["drops"] for m in metrics))
+            for i in (near, 1-near):
+                results = [m["results"][i] for m in metrics]
+                values = [x for v in results for x in v["ok"]]
+                print(rtt[i], "P50/95/99", *[pct(values, p) for p in (50, 95, 99)],
+                      "fail", 120-len(values), "above500", sum(t > 500 for t in values),
+                      "P95 by rep", [v["p95"] for v in results])
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("logs", type=Path, nargs=3)
+    parser.add_argument("--ceilings", action="store_true")
+    args = parser.parse_args()
+    arms = CEILINGS if args.ceilings else ARMS
+    report([r for i,p in enumerate(args.logs) for r in load(p.read_text(), i, arms)], arms)

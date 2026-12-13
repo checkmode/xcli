@@ -70,7 +70,10 @@ class Link:
     """One FIFO per direction, 20 ms each way by default, tail drop above 105 ms of queued service."""
 
     def __init__(self, stack, ports, scheduler=None, restore=4, *, rtt=40, loss=0, seed=0):
-        self.one_way = rtt / 2000
+        self.delays = tuple(t / 2000 for t in rtt) if isinstance(rtt, tuple) else None
+        if self.delays is not None and (len(self.delays) != 2 or min(self.delays) <= 0 or scheduler):
+            raise ValueError("expected two positive FIFO path delays")
+        self.one_way = rtt / 2000 if self.delays is None else None
         self.loss = loss
         self.random = [random.Random(2 * seed + d) for d in range(2)]
         self.injected = [0, 0]
@@ -86,7 +89,7 @@ class Link:
         self.lost = [0, 0]
         self.lag = []
         self.stop = threading.Event()
-        self.queues = [deque(), deque()]
+        self.queues = [deque() for _ in range(4 if self.delays else 2)]
         self.tails = [0.0, 0.0]
         self.peer = [None, None]
         self.front = []
@@ -170,7 +173,12 @@ class Link:
                     if self.random[direction].random() < self.loss:
                         self.injected[direction] += 1
                         continue
-                self.queues[direction].append((end + self.one_way, *dest, data))
+                # Both flows pay service against the same tail. Propagation
+                # after serialization cannot hold a shorter path behind a longer one.
+                if self.delays:
+                    self.queues[2*i + direction].append((end + self.delays[i], *dest, data))
+                else:
+                    self.queues[direction].append((end + self.one_way, *dest, data))
 
 
 def read_echo(s, token, start):
@@ -237,7 +245,16 @@ def resources(processes):
     return stats
 
 
-def trial(stock, candidate, mode, wait, *, bulk=None, scheduler=None, restore=4, trace=None,
+def combine_listener(srv, ports, mode):
+    if mode not in ("both", "off"):
+        raise ValueError("one listener cannot select different sender policies")
+    first, second = srv["inbounds"]
+    first["settings"]["clients"].extend(second["settings"]["clients"])
+    srv["inbounds"] = [first]
+    return [ports[0], ports[0]]
+
+
+def trial(stock, candidate, mode, wait, *, single=False, bulk=None, scheduler=None, restore=4, trace=None,
           payload=PAYLOAD, probe_count=40, rtt=40, loss=0, seed=0):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -249,6 +266,8 @@ def trial(stock, candidate, mode, wait, *, bulk=None, scheduler=None, restore=4,
         threading.Thread(target=target.serve_forever, daemon=True).start()
         stack.callback(target.shutdown)
         srv, clients, udp, tcp = profiles(root, target.server_address[1])
+        if single:
+            udp = combine_listener(srv, udp, mode)
         link = Link(stack, udp, scheduler, restore, rtt=rtt, loss=loss, seed=seed)
         selected = [mode == "both" or mode == str(i) for i in range(2)]
         env = {
@@ -298,7 +317,7 @@ def trial(stock, candidate, mode, wait, *, bulk=None, scheduler=None, restore=4,
             if mode != "off" or markers:
                 raise RuntimeError("unexpected stock selector")
         elif sorted(markers) != sorted(
-            ("bounded" if flag else "stock", str(p)) for flag, p in zip(selected, udp)
+            ("bounded" if flag else "stock", str(p)) for flag, p in zip(selected, udp[:1] if single else udp)
         ):
             raise RuntimeError("unexpected sender")
         if trace is not None:
@@ -310,6 +329,7 @@ def trial(stock, candidate, mode, wait, *, bulk=None, scheduler=None, restore=4,
         return dict(
             **({"admitted": link.admitted, "injected": link.injected} if loss else {}),
             **({"bins": [[k, *v] for k, v in link.bins.items()]} if link.capacity else {}),
+            **({"listeners": len(srv["inbounds"])} if single else {}),
             mode=mode,
             wait=wait,
             missing=missing,

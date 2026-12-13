@@ -4533,3 +4533,51 @@ All arms have the same synthetic Early Data profile. Comparisons
 across boots share schedules but not a random-loss seed or CPU affinity.
 Recovery in this experiment should not be equated with an improvement
 over ordinary TCP. Preserve the plain control in rollout decisions.
+
+### Single HY2 listener and unequal client RTT
+
+Use the pristine Xray module and Go 1.27.5 environment from the
+[shared recovery experiment](#shared-recovery-gate). Build the default
+Bounded pair, Reserve and both experimental caps into new directories.
+
+```sh
+set -eu
+cd tests/rewrite
+python3.13 -B build_hy2_fair.py "$src" "$OUT/bounded" --arch arm64
+for arm in reserve ceiling flight-ceiling; do
+    python3.13 -B build_hy2_fair.py "$src" "$OUT/$arm" --arch arm64 "--$arm"
+    cmp "$OUT/$arm/stock" "$OUT/bounded/stock"
+done
+python3.13 -B -m unittest discover -p 'test_hy2_*.py'
+```
+
+Use the same disposable Linux ARM64 guest image as the WS series,
+with loopback only, openssl, Python 3.13 and procfs. Copy
+rewrite/core/check_hy2_scope.py and tests/rewrite/hy2_{fair,shared}.py
+into the same relative paths. Under /binlab, name the stock executable
+stock and each candidate after its arm. Run the following as separate
+boots for each rep in 0, 1, 2. The init script must stop on error and
+print FINISHED only after the given command succeeds.
+
+```sh
+python3 -B /tests/rewrite/hy2_shared.py /binlab "$rep"
+python3 -B /tests/rewrite/hy2_shared.py --ceilings /binlab "$rep"
+```
+
+Capture serial logs and verify in rep order on the host.
+
+```sh
+python3.13 -B check_hy2_shared.py shared[012].log
+python3.13 -B check_hy2_shared.py --ceilings ceil[012].log
+```
+
+Both authenticated clients share a single server UDP port via separate
+loopback relays. Two FIFO service clocks, one per direction, are shared.
+Each flow has its own propagation delay after serialization. Equal RTTs
+use the same implementation. FIFO limits, short exchanges, download and
+resource accounting follow hy2_fair.py. Only count delivery through the
+earlier of five seconds or the first completed download for share. Near
+means lower RTT, or client zero if equal. Weak uses 0.5% independent
+loss per direction with seeded admission order. No actual provider or
+public host is contacted. Preserve failed timing runs separately and
+rerun the entire affected rotation, keeping the original timing gates.

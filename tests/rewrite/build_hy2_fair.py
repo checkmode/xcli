@@ -13,7 +13,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "rewrite/core"))
 import build
 
 
+RESERVE_VARIANTS = ("ceiling", "flight-ceiling", "reserve", "short-ack", "flight-trace", "sustained", "limited", "gate")
+DRAIN_VARIANTS = ("drain", *RESERVE_VARIANTS)
+
 TESTS = {
+    "ceiling": ("TestDrain", "TestReserve", "TestDelayCeiling"),
+    "flight-ceiling": ("TestDrain", "TestReserve", "TestDelayCeiling"),
     "gate": ("TestDrain", "TestReserve", "TestSustained", "TestLimited", "TestGrowthGate"),
     "limited": ("TestDrain", "TestReserve", "TestSustained", "TestLimited"),
     "sustained": ("TestDrain", "TestReserve", "TestSustained"),
@@ -70,8 +75,8 @@ func TestSharedWindow(t *testing.T) {
     cases = cases.replace("W145", "145000" if floor else "50000").replace(
         "W400", "160000" if floor else "50000"
     )
-    cases = cases.replace("WBASE", "450000" if variant in ("reserve", "short-ack", "flight-trace", "sustained", "limited", "gate") else "500000")
-    cases = cases.replace("WHIGH", "400000" if variant in ("drain", "reserve", "short-ack", "flight-trace", "sustained", "limited", "gate") else "500000")
+    cases = cases.replace("WBASE", "450000" if variant in RESERVE_VARIANTS else "500000")
+    cases = cases.replace("WHIGH", "400000" if variant in DRAIN_VARIANTS else "500000")
     test.write_text(test.read_text() + cases)
     env = dict(os.environ, GOENV="off", GOFLAGS="", GOTOOLCHAIN="local", GOWORK="off")
     result = subprocess.run(
@@ -149,10 +154,14 @@ def pair(source, out, arch, variant=None):
             import hy2_recall
 
             hy2_recall.patch(tmp, variant == "confirm")
-        if variant in ("drain", "reserve", "short-ack", "flight-trace", "sustained", "limited", "gate"):
+        if variant in DRAIN_VARIANTS:
             import hy2_drain
 
-            hy2_drain.patch(tmp, proactive=variant in ("reserve", "short-ack", "flight-trace", "sustained", "limited", "gate"))
+            hy2_drain.patch(tmp, proactive=variant in RESERVE_VARIANTS)
+        if variant in ("ceiling", "flight-ceiling"):
+            import hy2_ceiling
+
+            hy2_ceiling.patch(tmp, flight=variant == "flight-ceiling")
         if variant in ("sustained", "limited", "gate"):
             import hy2_sustained
 
