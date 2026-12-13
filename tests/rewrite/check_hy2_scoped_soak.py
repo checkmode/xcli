@@ -85,6 +85,7 @@ def check(data, mode, count=COUNT):
     head, *windows, end = data
     require(head.get("upload_offset", 10) in range(7, 16))
     require(head.get("rtt_ms", 40) in (40, 100, 160))
+    require(head.get("upstream_mbps", 40) in (20, 40, 80))
     require(head["mode"] == end["mode"] == mode)
     require(head["windows"] == count and number(head["cold"]) and head["cold"] > 0)
     require(len(set(head["hashes"])) == len(head["hashes"]) == 2)
@@ -146,10 +147,16 @@ def timing_ok(w):
     return w["lag99"] < 5 and max(d for d, _, _ in w["probes"]) < 50
 
 
+def check_pair(a, b):
+    for key, default in (("rtt_ms", 40), ("upload_offset", 10), ("upstream_mbps", 40),
+                         ("upstream_ms", 105), ("stream_kib", None), ("max_kib", None),
+                         ("credit_mode", None)):
+        require(a.get(key, default) == b.get(key, default))
+    require(a["hashes"] == b["hashes"])
+
+
 def compare(stock, bounded):
-    require(stock[0].get("rtt_ms", 40) == bounded[0].get("rtt_ms", 40))
-    require(stock[0].get("upload_offset", 10) == bounded[0].get("upload_offset", 10))
-    require(stock[0]["hashes"] == bounded[0]["hashes"])
+    check_pair(stock[0], bounded[0])
     a = check(stock, "stock")
     b = check(bounded, "bounded")
     require(not {tuple(r["marks"]) for r in a}.intersection(tuple(r["marks"]) for r in b))
@@ -171,9 +178,7 @@ if __name__ == "__main__":
     args = p.parse_args()
     pair = [[json.loads(line) for line in f.read_text().splitlines()] for f in (args.stock, args.bounded)]
     if args.trace_windows:
-        require(pair[0][0].get("rtt_ms", 40) == pair[1][0].get("rtt_ms", 40))
-        require(pair[0][0].get("upload_offset", 10) == pair[1][0].get("upload_offset", 10))
-        require(pair[0][0]["hashes"] == pair[1][0]["hashes"])
+        check_pair(pair[0][0], pair[1][0])
         seen = set()
         for mode, data in zip(("stock", "bounded"), pair):
             windows = check(data, mode, args.trace_windows)

@@ -4929,3 +4929,45 @@ FINISHED. Synchronous serial writes between timed windows can delay
 the following requests. Retain the same flags and cold boots. The
 160 ms runs in this series used direct serial output, so compare arms
 within one matrix. The archive contains both 100 ms logging methods.
+
+### HY2 stream consumption across upstream rates
+
+Follow the RTT credit build above at the revision containing
+TestMeasuredLimit. Keep Rebound active for every arm, including default.
+Use 100 ms RTT, 105 ms queues, two cycles and RAM logging for every boot.
+Repeat separately for upstream rates of 20, 40 and 80 Mbps. These settings
+affect the link simulator only. Rotate the following rows in three parallel
+sequences ABC, BCA and CAB with independent boots.
+
+Arm | XCLI_LAB_CREDIT | Initial KiB
+---|---|---:
+default | trace | 8192
+adaptive | rtt | 640
+measured | measured | 384
+same (replace default in separate 40 Mbps comparison) | measured | 640
+
+```sh
+XCLI_LAB_CREDIT="$policy" python3 -B /tests/rewrite/hy2_scoped_soak.py \
+  /binlab/stock /binlab/rebound bounded --rtt 100 --trace-windows 2 \
+  --upstream-ms 105 --upstream-mbps "$rate" --stream-kib "$initial" \
+  --max-kib 8192 > /lab.log
+/bin/busybox cat /lab.log
+echo FINISHED
+```
+
+Save each serial log as sequence number followed by arm name.
+For the separate comparison set rate=40, add --split and replace
+default with same in all three filenames.
+
+```sh
+python3.13 -B check_hy2_upstream.py --adaptive --stream-rtt 100 --rate "$rate" \
+  0default.log 0adaptive.log 0measured.log 1adaptive.log 1measured.log 1default.log \
+  2measured.log 2default.log 2adaptive.log
+```
+
+Inspect timing and failure fields even if the command exits successfully.
+The common prefix is recomputed per matrix and cycle. The active latency
+includes dispatch delay. Compare only within that prefix and matrix.
+The measured limit uses internal monotonic time. The trace timestamp is
+taken afterwards, so the verifier checks grant consistency and growth
+bounds while the Go test checks the formula with explicit times.

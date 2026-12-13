@@ -31,6 +31,15 @@ def fixture(mode):
 
 
 class Continuous(unittest.TestCase):
+    def test_link_settings(self):
+        from check_hy2_scoped_soak import check_pair
+        a = fixture("stock")[0]
+        check_pair(a, dict(a, upstream_mbps=40))
+        for key, value in (("upstream_mbps", 20), ("upstream_ms", 50),
+                           ("stream_kib", 384), ("credit_mode", "measured")):
+            with self.assertRaises(ValueError):
+                check_pair(a, dict(a, **{key:value}))
+
     def test_coverage_and_integrity(self):
         rows = fixture("stock")
         self.assertEqual(len(check(rows, "stock")), 60)

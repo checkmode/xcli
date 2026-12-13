@@ -28,8 +28,14 @@ def samples(windows, indices):
 RTT_ARMS = {"default":(8192,8192), "adaptive":(640,8192), "auto":(640,8192)}
 
 
+RATE_ARMS = {"default":(8192,8192), "adaptive":(640,8192), "measured":(384,8192)}
+
+
+SPLIT_ARMS = {"same":(640,8192), "adaptive":(640,8192), "measured":(384,8192)}
+
+
 def validate_credit(w, arm):
-    size = RTT_ARMS[arm][0]*1024
+    size = (SPLIT_ARMS if arm in ("measured","same") else RTT_ARMS)[arm][0]*1024
     offset, read, last = size, 0, 10
     growth = []
     events = w["credit"]
@@ -44,31 +50,41 @@ def validate_credit(w, arm):
             expected = min(2*old,8<<20)
             if arm == "adaptive" and base < 2000000000:
                 expected = min(expected,max(old,base*7500000//1000000000))
-            require(new == expected)
+            # Logged time is sampled after the QUIC decision. For measured
+            # growth verify invariants, not an estimate from rounded timestamps.
+            if arm not in ("measured","same"):
+                require(new == expected)
             growth.append([round(stamp-10,6),total,new,base,smooth])
         size, offset, read, last = new, grant, total, stamp
     require(offset >= 12*2**20)
     return dict(updates=len(events),growth=growth,final=size)
 
 
-def verify(data, *, stream_rtt=None, growth=False, adaptive=False):
+def verify(data, *, stream_rtt=None, growth=False, adaptive=False, rate=None, split=False):
     require(len(data) == 9)
     hashes = data[0][0]["hashes"]
     traces = {k:set() for k in ("marks","sent","received")}
     require(not growth or stream_rtt is not None)
     require(not adaptive or (not growth and stream_rtt is not None))
     levels = tuple(RTT_ARMS) if adaptive else tuple(GROWTH) if growth else STREAMS if stream_rtt is not None else LIMITS
+    require(not split or rate == 40)
+    if rate is not None:
+        require(adaptive and stream_rtt == 100 and rate in (20,40,80))
+        levels = tuple(SPLIT_ARMS if split else RATE_ARMS)
     groups = {n:[] for n in levels}
     for run, level in zip(data, order(levels), strict=True):
         limit = 105 if stream_rtt is not None else level
         head = run[0]
         require(head["hashes"] == hashes and head["rtt_ms"] == (stream_rtt or 100))
+        require(head.get("upstream_mbps",40) == (rate or 40))
+        if rate is not None:
+            require(head.get("upstream_mbps") == rate)
         if adaptive:
-            require(head["credit_mode"] == ("rtt" if level == "adaptive" else "trace"))
+            require(head["credit_mode"] == {"adaptive":"rtt","measured":"measured","same":"measured"}.get(level,"trace"))
         else:
             require("credit_mode" not in head)
         if growth or adaptive:
-            expected = (RTT_ARMS if adaptive else GROWTH)[level]
+            expected = (SPLIT_ARMS if split else RATE_ARMS if rate is not None else RTT_ARMS if adaptive else GROWTH)[level]
             require((head.get("stream_kib"), head.get("max_kib")) == expected)
         else:
             require("max_kib" not in head)
@@ -89,8 +105,15 @@ def verify(data, *, stream_rtt=None, growth=False, adaptive=False):
     return groups
 
 
-def compare(data, *, stream_rtt=None, growth=False, adaptive=False):
-    groups = verify(data, stream_rtt=stream_rtt, growth=growth, adaptive=adaptive)
+def upload_intervals(w):
+    """Elapsed ms to 1 MiB, next 11 MiB, and receipt of the exit ACK."""
+    received = w["received"]
+    return [round(seconds*1000, 3) for seconds in (
+        received[16], received[-1]-received[16], w["up"]-received[-1])]
+
+
+def compare(data, *, stream_rtt=None, growth=False, adaptive=False, rate=None, split=False):
+    groups = verify(data, stream_rtt=stream_rtt, growth=growth, adaptive=adaptive, rate=rate, split=split)
     result = {}
     for phase in (0,1):
         # One prefix for all nine uploads in this phase.
@@ -110,6 +133,8 @@ def compare(data, *, stream_rtt=None, growth=False, adaptive=False):
                 early=samples(ws,range(3,6)), at_2500=samples(ws,[10]) if n>=11 else None)
             if adaptive:
                 result[phase][limit]["credit"] = [w["credit_summary"] for w in ws]
+            if rate is not None:
+                result[phase][limit]["upload_intervals_ms"] = [upload_intervals(w) for w in ws]
             if stream_rtt is not None:
                 result[phase][limit]["by_run"] = [
                     samples([w],range(n))["latency"] for w in ws
@@ -123,5 +148,7 @@ if __name__ == "__main__":
     parser.add_argument("--stream-rtt", type=int, choices=(40,100,160))
     parser.add_argument("--growth", action="store_true")
     parser.add_argument("--adaptive", action="store_true")
+    parser.add_argument("--rate",type=int,choices=(20,40,80))
+    parser.add_argument("--split",action="store_true")
     args = parser.parse_args()
-    print(json.dumps(compare([serial(p) for p in args.logs], stream_rtt=args.stream_rtt, growth=args.growth, adaptive=args.adaptive),indent=2))
+    print(json.dumps(compare([serial(p) for p in args.logs], stream_rtt=args.stream_rtt, growth=args.growth, adaptive=args.adaptive,rate=args.rate,split=args.split),indent=2))

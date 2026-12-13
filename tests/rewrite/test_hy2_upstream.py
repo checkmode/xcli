@@ -84,6 +84,64 @@ class Upstream(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_credit(w,"auto")
 
+    def test_measured_credit(self):
+        from check_hy2_upstream import validate_credit
+        events = []
+        old = 384*1024
+        for i in range(1,13):
+            total = i*1024*1024
+            events.append([10+i/4, 100, total, old, 701234, total+701234,
+                           100000000, 105000000])
+            old = 701234
+        w = dict(credit=events, up=3.2)
+        self.assertEqual(validate_credit(w,"measured")["final"],701234)
+        with self.assertRaises(ValueError):
+            validate_credit(w,"same")
+        events[0][3] = 640*1024
+        self.assertEqual(validate_credit(w,"same")["final"],701234)
+        with self.assertRaises(ValueError):
+            validate_credit(w,"adaptive")
+        events[0][3] = 384*1024
+        events[0][2] = 12<<20
+        events[0][4] = 2*384*1024
+        events[0][5] = events[0][2]+events[0][4]
+        edge = dict(w,credit=events[:1])
+        self.assertEqual(validate_credit(edge,"measured")["final"],786432)
+        events[0][4] += 1
+        events[0][5] += 1
+        with self.assertRaises(ValueError):
+            validate_credit(edge,"measured")
+
+    def test_upload_intervals(self):
+        from check_hy2_upstream import upload_intervals
+        w = dict(received=[i/64 for i in range(193)], up=3.05)
+        self.assertEqual(upload_intervals(w),[250,2750,50])
+
+    def test_rate_matrix(self):
+        from check_hy2_upstream import RATE_ARMS, SPLIT_ARMS
+        for rate, split in ((20,False),(40,False),(80,False),(40,True)):
+            arms = SPLIT_ARMS if split else RATE_ARMS
+            data = fixture()
+            for run, name in zip(data,order(tuple(arms))):
+                initial, maximum = arms[name]
+                mode = {"adaptive":"rtt","default":"trace"}.get(name,"measured")
+                run[0].update(stream_kib=initial, max_kib=maximum, upstream_ms=105,
+                              upstream_mbps=rate, credit_mode=mode)
+                for w in run[1:3]:
+                    size = initial*1024
+                    w["credit"] = [[10.5,100,12<<20,size,size,(12<<20)+size,
+                                    100000000,105000000]]
+            args = dict(stream_rtt=100,adaptive=True,rate=rate,split=split)
+            self.assertEqual(set(verify(data,**args)),set(arms))
+            for key,value in (("upstream_mbps",30),("credit_mode","rtt"),("stream_kib",384)):
+                old = data[0][0][key]
+                data[0][0][key] = value
+                with self.assertRaises(ValueError):
+                    verify(data,**args)
+                data[0][0][key] = old
+            with self.assertRaises(ValueError):
+                verify(data,stream_rtt=100,adaptive=True)
+
     def test_snapshot(self):
         with patch("hy2_scoped_soak.now",return_value=7.0):
             self.assertEqual(queue_snapshot(SimpleNamespace(tails=[7.012,6.9])),[12,0])

@@ -70,7 +70,10 @@ class Link:
     """One FIFO per direction, 20 ms each way by default, tail drop above 105 ms of queued service."""
 
     def __init__(self, stack, ports, scheduler=None, restore=4, *, rtt=40, loss=0, seed=0, wire=False,
-                 upstream_ms=105):
+                 upstream_ms=105, upstream_mbps=40):
+        if upstream_mbps not in (20,40,80):
+            raise ValueError("unsupported upstream rate")
+        self.upstream_mbps = upstream_mbps
         if upstream_ms not in (25, 50, 105):
             raise ValueError("unsupported upstream queue")
         self.limits = (upstream_ms/1000, 0.105)
@@ -157,7 +160,7 @@ class Link:
                     if self.wire is not None:
                         self.account(t, 0, data)
                 elapsed = t - self.origin if self.origin else 0
-                mbps = 40
+                mbps = 40 if direction else self.upstream_mbps
                 if direction:
                     if self.capacity:
                         mbps = self.capacity(elapsed)
