@@ -7,7 +7,8 @@ from statistics import median
 from check_flow import compare, check, latency, trial, resources, summarize
 
 PULSE = ("pulse", "pulse-weak", "pulse-narrow", "pulse-steady")
-CORE = ("bounded", "bounded-weak", "bounded-steady")
+LIFT = ("lift", "lift-weak", "lift-steady")
+CORE = ("bounded", "bounded-weak", "bounded-steady") + LIFT
 MODES = PULSE + CORE + ("adaptive", "flight", "rapid", "rapid-weak", "rapid-steady", "rapid-fixed",
          "credit", "credit-weak", "credit-steady", "credit-fixed", "credit-narrow", "credit-pair",
          "carry", "carry-pair", "carry-direct", "carry-weak", "carry-narrow")
@@ -121,7 +122,7 @@ def standalone(rows, profile, digest, partial=False, *, mihomo_digest=None, uplo
         check(len(mihomo_digest)==64 and all(c in "0123456789abcdef" for c in mihomo_digest)
               and all(r.get("client")=="mihomo" and r.get("client_sha256")==mihomo_digest for r in rows),
               "wrong Mihomo client or digest")
-    check(cycle or profile in ("step", "steady", "weak", "stock", "bounded"), "invalid standalone profile")
+    check(cycle or (profile in LIFT and mihomo_digest) or profile in ("step", "steady", "weak", "stock", "bounded"), "invalid standalone profile")
     check(rows and all(row.get("core_build") is True and row.get("compensation") is True
                        and "outbound" not in row for row in rows), "expected standalone core")
     check(len({tuple(map(tuple, r["fresh"])) for r in rows}) == len(rows), "repeated request series")
@@ -131,6 +132,8 @@ def standalone(rows, profile, digest, partial=False, *, mihomo_digest=None, uplo
         return report
     if profile in ("stock", "bounded"):
         return stability(rows, "soak-"+profile, digest, partial, compensated=True)
+    if profile in LIFT:
+        return audit(rows, profile, digest)
     return audit(rows, "bounded" if profile == "step" else "bounded-"+profile, digest)
 
 
@@ -145,6 +148,8 @@ def audit(rows, mode, digest):
           "wrong compensation")
     candidate = mode.split("-")[0]
     baseline = {"pair": "rapid", "direct": "credit"}.get(mode.split("-")[-1], "stock")
+    if mode in LIFT:
+        baseline = "bounded"
     if mode in PULSE:
         baseline = "rapid"
     report = compare(rows, "0.25%" if mode.endswith("-weak") else "0%", mode="cap",
@@ -174,7 +179,7 @@ def audit(rows, mode, digest):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=MODES+("soak-stock", "soak-rapid", "core-stock", "core-bounded",
+    parser.add_argument("mode", choices=tuple(m for m in MODES if m not in LIFT)+("core-lift", "core-lift-weak", "core-lift-steady", "soak-stock", "soak-rapid", "core-stock", "core-bounded",
                                               "core-step", "core-weak", "core-steady", "core-cycle-stock", "core-cycle-bounded"))
     parser.add_argument("path", type=Path)
     parser.add_argument("digest")

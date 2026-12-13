@@ -3159,3 +3159,31 @@ Each cycle command runs one controller on a continuous session for
 Each ordered transition occurs once per cyclic block, except the
 final wrap which is absent. Both modes see the same order without
 matched loss seeds. No client timing, queue or routing changes persist.
+
+### Delivery-gated recovery with Mihomo
+
+Use the same lab, Mihomo binary, pinned Xray source and local toolchain
+as the standalone comparison. The temporary Lift build changes both
+pacing and flight capacity only after confirmed elevated delivery.
+Its upper target is 140% of nominal. Do not use with a hard rate cap.
+
+```sh
+set -eu
+python3 -B tests/rewrite/build_lift.py "$src"
+python3 -B tests/rewrite/build_lift.py "$src" ./lift
+server=$(sha256sum ./lift | cut -d' ' -f1)
+client=$(sha256sum ./mihomo | cut -d' ' -f1)
+for p in lift-step lift-weak lift-steady; do
+    python3 -B tests/rewrite/run_edge_remote.py "$lab" "dial-hy2-mihomo-$p" \
+        --trial-server ./lift --mihomo ./mihomo --xray "$remote_xray" > "$p.jsonl"
+    python3 -B tests/rewrite/check_wave.py "core-${p%-step}" "$p.jsonl" "$server" \
+        --mihomo-digest "$client" > "$p.json"
+done
+```
+
+Each series runs Bounded and Lift in AB BA AB order. After validation,
+check_delivery.delivery(row) measures first completion of each successive
+256 KiB at the client. Fixed times count only complete chunks. Completion
+times start at the phase origin and include setup. Maximum gaps exclude
+setup and the first chunk. Compare entire transfers alongside byte ranges.
+Discard the trial executable to remove the experiment.

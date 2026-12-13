@@ -17,6 +17,31 @@ def sample(control):
 
 
 class Wave(unittest.TestCase):
+    def test_delivery(self):
+        from check_delivery import delivery
+        r = sample("bounded")
+        stats = delivery(r)
+        self.assertEqual(stats["done_mib"][1], 6.25)
+        self.assertEqual(stats["milestones_ms"], [2560,5120,7680,10240])
+        self.assertEqual(sum(stats["per_second_mib"]), 64)
+        self.assertEqual(stats["max_gap_ms"], 40)
+        r["events"][0]["streams"][0][5] = 1
+        with self.assertRaises(ValueError):
+            delivery(r)
+
+    def test_lift(self):
+        from check_wave import standalone
+        rows = [dict(sample(c), core_build=True, compensation=True, client="mihomo",
+                     client_sha256="b"*64) for c in "bounded lift lift bounded bounded lift".split()]
+        for i, r in enumerate(rows):
+            r["fresh"][0][1] += i
+        def audit_lift():
+            return standalone(rows, "lift", "a"*64, mihomo_digest="b"*64)
+        self.assertEqual(audit_lift()["arms"][1]["control"], "lift")
+        rows[0]["control"] = "stock"
+        with self.assertRaises(ValueError):
+            audit_lift()
+
     def test_standalone(self):
         from check_wave import standalone
         rows = [dict(sample(c), core_build=True, compensation=True)

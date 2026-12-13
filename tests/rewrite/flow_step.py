@@ -10,7 +10,7 @@ def main():
     if (not parent or parent == os.readlink("/proc/self/ns/net")
             or os.listdir("/sys/class/net") != ["lo"]
             or os.getenv("BENCH_FLOW_CAP") != "100"
-            or os.getenv("BENCH_CONTROL") not in ("stock", "adaptive", "flight", "rapid", "credit", "carry", "balance", "catchup", "pulse", "ledger", "bounded", "slope", "ceiling",
+            or os.getenv("BENCH_CONTROL") not in ("stock", "adaptive", "flight", "rapid", "credit", "carry", "balance", "catchup", "pulse", "ledger", "bounded", "slope", "ceiling", "lift",
                                                    "grid00", "grid01", "grid10", "grid11", "fbbase", "fbfast", "fback", "rttbase", "rttprobe", "rttloose")):
         raise RuntimeError("private pacing fixture required")
     restore_ms = int(os.getenv("BENCH_RESTORE_MS", "0"))
