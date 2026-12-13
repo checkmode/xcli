@@ -7,7 +7,10 @@ ip link set lo mtu 1500
 echo "mtu $(cat /sys/class/net/lo/mtu)"
 recovery=
 bands=3
-if [ "${experiment:-}" = fixed ]; then
+if [ "${experiment:-}" = reserve ]; then
+    fallback=--reserve
+fi
+if [ "${experiment:-}" = fixed ] || [ "${experiment:-}" = reserve ]; then
     for module in inet_diag tcp_diag tcp_bbr; do insmod "/$module.ko"; done
     echo 3 > /proc/sys/net/ipv4/tcp_fastopen
     bands=4
@@ -23,6 +26,10 @@ fi
 case "${experiment:-queues}-$rep" in
     recovery-0|recovery-2) order="clean-on loss-on"; recovery=--recovery ;;
     recovery-1|recovery-3) order="loss-on clean-on"; recovery=--recovery ;;
+    reserve-0) order="base-off base-on warm-on warm-off" ;;
+    reserve-1) order="base-on warm-off base-off warm-on" ;;
+    reserve-2) order="warm-off warm-on base-on base-off" ;;
+    reserve-3) order="warm-on base-off warm-off base-on" ;;
     fixed-0) order="base-off base-on fast-on fast-off" ;;
     fixed-1) order="base-on fast-off base-off fast-on" ;;
     fixed-2) order="fast-off fast-on base-on base-off" ;;

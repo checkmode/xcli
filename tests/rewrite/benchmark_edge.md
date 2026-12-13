@@ -4269,3 +4269,56 @@ or bulk transfers can overlap the same event. Do not add these deltas
 as if they were unique packet losses. A slow request with the delay
 concentrated before accept and pending access connections indicates
 where to experiment next, without proving individual retransmission.
+
+### One-shot exit preparation with WS Early Data
+
+Use the same eight offline guests as in the authenticated trace trial.
+Use two builds of the synthetic SOCKS overlay from a writable checkout of
+Xray 1b1647c with unmodified SOCKS sources. Use Go 1.27.5 and the matching
+gofmt. From tests/rewrite, with XRAY_SOURCE set to this source tree and
+OUT an empty directory, build and race-test both configurations.
+
+```sh
+set -eu
+for variant in reserve burst; do
+    set -- --meter --demand
+    if test "$variant" = burst; then set -- "$@" --burst; fi
+    python3.13 -B build_reserve.py "$XRAY_SOURCE" --race "$@"
+    GOOS=linux GOARCH=arm64 CGO_ENABLED=0 python3.13 -B build_reserve.py "$XRAY_SOURCE" "$OUT/$variant" "$@"
+done
+```
+
+Use the first binary as /lab/xray in four fresh guests, and the second in
+another four. Set experiment=reserve in both series before sourcing the
+duplex guest script from PID 1. Keep rep=0 through 3. Save the full
+serial logs by index. No provider, route or real account is involved.
+The synthetic requested destination is 192.0.2.1 port 443, carried solely
+as a SOCKS request field. The fixture validates this field then echoes
+locally. The actual exit socket connects to loopback port 19444.
+
+```sh
+python3.13 -B -m unittest discover -p 'test_ws_*.py'
+python3.13 -B check_ws_reserve.py reservews[0123].log
+python3.13 -B check_ws_reserve.py burstws[0123].log
+```
+
+Each rotation crosses Early Data and preparation. Both control and
+treatment use the same build within a guest. No Fast Open. Each
+treatment enables the strict demand gate, with no refill on the first
+isolated request. The base build keeps a spare for at most one second.
+The burst build extends the idle limit to four seconds after at least
+three consecutive gaps below one second. Gaps are between take calls,
+not completed transfers. The history saturates and resets on a long
+gap. There is at most one spare. It never contains authenticated state.
+Checkout is exclusive. A preparation may overlap the next arrival,
+which dials independently on a miss. There is no post-handoff replay.
+
+The checker requires one authentication and CONNECT for each of the 177
+requested connections per arm, with extra accepted sockets accounted
+for by pre-authentication EOF and the native preparation counter.
+It permits one remaining spare closed at process exit. A greeting that
+arrived before client send is a lower bound on prepared short requests.
+A simultaneous bulk transfer can take the only spare. Keep the first
+two short requests in each window separate from later requests. Never
+feed these logs to the ordinary trace parser, which assumes accept is
+after client send. Revert by using the stock lab binary and experiment=fixed.

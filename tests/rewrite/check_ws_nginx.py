@@ -193,15 +193,18 @@ async def trial(lab, root, name, enabled, cold=None, batch=None):
         subprocess.run([lab / "mihomo", "-d", home, "-t"], check=True, stdout=subprocess.DEVNULL, timeout=12)
     fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert((root / "cert").read_text())).hexdigest()
     text, account = local_copy(config.read_text(), fingerprint)
+    fixed = getattr(batch, "fixed_exit", None)
+    reserve = getattr(fixed, "reserve", None)
+    if reserve is not None:
+        text = text.replace("IP-CIDR,127.0.0.1/32,", "IP-CIDR,192.0.2.1/32,", 1)
     config.write_text(text)
     completed = []
-
-    fixed = getattr(batch, "fixed_exit", None)
 
     async def echo(reader, writer):
         try:
             if fixed:
-                await fixed.authenticate(reader, writer)
+                if await fixed.authenticate(reader, writer) is False:
+                    return
             elif await reader.readexactly(3) != bytes.fromhex("050100"):
                 return
             else:
@@ -224,6 +227,8 @@ async def trial(lab, root, name, enabled, cold=None, batch=None):
     async with await asyncio.start_server(echo, HOST, fixed.port if fixed else 0, reuse_address=True) as target:
         dest = target.sockets[0].getsockname()[1]
         addr = bytes.fromhex("017f000001") + dest.to_bytes(2, "big")
+        if reserve is not None:
+            addr = bytes.fromhex("01c000020101bb")
         request, response = b"\x05\x01\x00" + addr, b"\x05\x00\x00" + addr
         inbound = dict(listen=HOST, port=UPSTREAM, protocol="vless",
                        settings=dict(clients=[dict(id=account)], decryption="none"),
@@ -235,7 +240,8 @@ async def trial(lab, root, name, enabled, cold=None, batch=None):
         cfg.write_text(json.dumps(dict(inbounds=[inbound], outbounds=[outbound])))
         flags = root / "flags"
         flags.write_text("")
-        with process(lab / "xray", "run", "-config", cfg) as server:
+        options = fixed.options(home) if reserve is not None else {}
+        with process(lab / "xray", "run", "-config", cfg, **options) as server:
             _, ready = await connect(server, UPSTREAM)
             ready.close()
             with process(lab / "mihomo", "-d", home) as client:

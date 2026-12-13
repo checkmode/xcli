@@ -10,10 +10,10 @@ from check_ws_soak import number, percentiles, require
 POLICIES = ("base-off", "base-on", "fast-off", "fast-on")
 
 
-def verify_exit(row, policy, support):
+def verify_exit(row, policy, support, *, unused=0):
     fast = policy.startswith("fast-")
     require(row["support"] is support and row["tfo"] is fast, "wrong Fast Open profile")
-    require(row["accepted"] == row["auth"] == 177, "authentication count")
+    require(row["accepted"] == 177 + unused and row["auth"] == 177, "authentication count")
     require(type(row["first"]) is bool and type(row["syn"]) is int, "invalid SYN evidence")
     if support and fast:
         require(row["syn"] == 176 + row["first"], "missing warm SYN data")
@@ -29,17 +29,17 @@ def verify_exit(row, policy, support):
     require(end["bytes"] - start["bytes"] >= 64 * 2**20, "insufficient exit traffic")
 
 
-def read(text, rep, support, trace_check=None):
+def read(text, rep, support, trace_check=None, *, policies=POLICIES, verify=verify_exit):
     lines = text.splitlines()
     require(lines.count("mtu 1500") == lines.count("FINISHED") == 1
             and "Traceback" not in text and "exception was never retrieved" not in text, "guest failure")
     rows = [json.loads(s) for s in lines[:lines.index("FINISHED")] if s.startswith("{")]
     require(len(rows) == 4 * 152, "incomplete run")
     result = {}
-    for index, policy in enumerate(order(rep, POLICIES)):
+    for index, policy in enumerate(order(rep, policies)):
         group = rows[152*index:152*(index+1)]
         exit_row = group.pop()
-        verify_exit(exit_row, policy, support)
+        evidence = verify(exit_row, policy, support)
         verify_cc(group.pop(2), "bbr")
         ext = group.pop(-2)["recovery"]
         require(len(ext) == 16 and ext["TCPDelivered"] > 0 and
@@ -54,6 +54,8 @@ def read(text, rep, support, trace_check=None):
         if trace_check:
             trace_check(r["windows"], stamps["phases"], exit_row["trace"])
         r.update(ext=ext, syn=exit_row["syn"], initial_syn=exit_row["first"], cold=cold)
+        if evidence:
+            r.update(evidence)
         result[policy] = r
     return result
 

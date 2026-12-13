@@ -13,7 +13,7 @@ HASHES = {
 }
 
 
-def render(name, raw, *, window=False, ttl=1, meter=False, demand=False, predict=False, cohort=False, split_exit=False):
+def render(name, raw, *, burst=False, window=False, ttl=1, meter=False, demand=False, predict=False, cohort=False, split_exit=False):
     if hashlib.sha256(raw).hexdigest() != HASHES[name]:
         raise ValueError("requires unmodified Xray 1b1647c SOCKS source")
     text = raw.decode()
@@ -74,6 +74,15 @@ func ClientHandshake(request *protocol.RequestHeader, reader io.Reader, writer i
                                   "    if r.demand.allow(time.Now(), conn != nil) && !r.filling {", 1)
         policy = "reserve_predict.go.inc" if predict else "reserve_demand.go.inc"
         reserve += Path(__file__).with_name(policy).read_text()
+    if burst:
+        if not demand or predict or cohort:
+            raise ValueError("burst needs the one-slot demand trial")
+        reserve = reserve.replace("type singleReserve struct {", "type singleReserve struct {\n    burst burstHistory", 1)
+        reserve = reserve.replace("    if r.demand.allow", "    r.burst.observe(time.Now())\n    if r.demand.allow", 1)
+        reserve = reserve.replace("r.expires = time.Now().Add(time.Second)",
+                                  "ttl := r.burst.lifetime()\n    r.expires = time.Now().Add(ttl)", 1)
+        reserve = reserve.replace("time.AfterFunc(time.Second,", "time.AfterFunc(ttl,", 1)
+        reserve += Path(__file__).with_name("reserve_burst.go.inc").read_text()
     if cohort:
         if not meter or window or demand or predict or ttl != 1:
             raise ValueError("group comparison needs metering and the default one-second expiry")
@@ -156,7 +165,7 @@ func markProbe(phase string) {
     files[str(original)] = str(replacement)
 
 
-def build(source, destination, *, race=False, window=False, ttl=1, meter=False, demand=False, predict=False, cohort=False, pacing=False, upload=False, probe_events=False, split_exit=False, credit=False):
+def build(source, destination, *, race=False, burst=False, window=False, ttl=1, meter=False, demand=False, predict=False, cohort=False, pacing=False, upload=False, probe_events=False, split_exit=False, credit=False):
     source = source.resolve(strict=True)
     with tempfile.TemporaryDirectory() as folder:
         temp = Path(folder)
@@ -180,7 +189,7 @@ def build(source, destination, *, race=False, window=False, ttl=1, meter=False, 
         for name in HASHES:
             original = source / "proxy/socks" / name
             replacement = temp / name
-            replacement.write_text(render(name, original.read_bytes(), window=window, ttl=ttl, meter=meter, demand=demand, predict=predict, cohort=cohort, split_exit=split_exit))
+            replacement.write_text(render(name, original.read_bytes(), burst=burst, window=window, ttl=ttl, meter=meter, demand=demand, predict=predict, cohort=cohort, split_exit=split_exit))
             subprocess.run(["gofmt", "-w", str(replacement)], check=True)
             files[str(original)] = str(replacement)
         if probe_events:
@@ -193,6 +202,9 @@ def build(source, destination, *, race=False, window=False, ttl=1, meter=False, 
                 raise ValueError("upload instrumentation requires the combined trial")
             upload_overlay(source, temp, files)
         if race:
+            if burst:
+                files[str(source / "proxy/socks/reserve_burst_test.go")] = str(
+                    Path(__file__).resolve().with_name("reserve_burst_test.go.inc"))
             if upload:
                 files[str(source / "proxy/socks/upload_trace_test.go")] = str(
                     Path(__file__).resolve().with_name("upload_trace_test.go.inc"))
@@ -247,8 +259,9 @@ if __name__ == "__main__":
     parser.add_argument("--upload", action="store_true", help="timestamp synthetic ingress and exit writes")
     parser.add_argument("--split-exit", action="store_true", help="enable the second synthetic loopback exit")
     parser.add_argument("--credit", action="store_true", help="test late-frame receive credit")
+    parser.add_argument("--burst", action="store_true", help="extend one unused socket only after three short gaps")
     parser.add_argument("--race", action="store_true")
     args = parser.parse_args()
     if args.race == bool(args.destination):
         parser.error("choose either --race or a destination")
-    build(args.source, args.destination, race=args.race, window=args.window, ttl=args.ttl, meter=args.meter, demand=args.demand, predict=args.predict, cohort=args.cohort, pacing=args.pacing, upload=args.upload, probe_events=args.probe_events, split_exit=args.split_exit, credit=args.credit)
+    build(args.source, args.destination, race=args.race, burst=args.burst, window=args.window, ttl=args.ttl, meter=args.meter, demand=args.demand, predict=args.predict, cohort=args.cohort, pacing=args.pacing, upload=args.upload, probe_events=args.probe_events, split_exit=args.split_exit, credit=args.credit)
