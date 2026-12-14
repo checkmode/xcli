@@ -48,7 +48,7 @@ fn trusted_program(path: &Path) -> bool {
                 return false;
             }
         } else if !meta.file_type().is_dir()
-            || meta.mode() & 0o022 != 0 && meta.mode() & libc::S_ISVTX == 0
+            || meta.mode() & 0o022 != 0 && meta.mode() & u32::from(libc::S_ISVTX) == 0
         {
             // In a trusted sticky directory such as /tmp, another user cannot
             // rename or unlink a child owned by root or the service. Every
