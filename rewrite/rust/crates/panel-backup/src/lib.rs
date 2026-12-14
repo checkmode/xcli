@@ -170,6 +170,25 @@ struct RestorePlan {
     rules: Option<String>,
 }
 
+// A sender switch on an already unified listener does not change the
+// database or the server identity. Normalize copies only, never the files.
+fn normalize_sender(value: &mut Value) -> Result<()> {
+    if value.get("hysteria2_primary_bbr") != Some(&Value::Bool(true)) {
+        return Ok(());
+    }
+    if value.get("hysteria2_primary_brutal") != Some(&Value::Bool(false))
+        || value.get("hysteria2_brutal_port").and_then(Value::as_u64) != Some(0)
+        || !value.get("hysteria2_port").and_then(Value::as_u64)
+            .is_some_and(|p| (1..=65535).contains(&p))
+    {
+        return Err(BackupError::Invalid);
+    }
+    let object = value.as_object_mut().ok_or(BackupError::Invalid)?;
+    object.shift_remove("hysteria2_primary_bbr");
+    object.insert("hysteria2_primary_brutal".into(), Value::Bool(true));
+    Ok(())
+}
+
 // A rate change does not alter the server identity or the database restore
 // contract; restore keeps the current server-side rate and configuration.
 fn same_server_settings(current: &Value, saved: &Value) -> Result<bool> {
@@ -177,6 +196,10 @@ fn same_server_settings(current: &Value, saved: &Value) -> Result<bool> {
     // not change the server or the data restored from the backup. Match the
     // exact old port before comparing all of the remaining settings.
     let mut current = SecretBundle(current.clone());
+    let mut snapshot = SecretBundle(saved.clone());
+    normalize_sender(&mut current.0)?;
+    normalize_sender(&mut snapshot.0)?;
+    let saved = &snapshot.0;
     if current.0.get("hysteria2_primary_brutal") == Some(&Value::Bool(true))
         && saved.get("hysteria2_primary_brutal").is_none()
         && current.0.get("hysteria2_brutal_port").and_then(Value::as_u64) == Some(0)

@@ -161,8 +161,11 @@ fn build_with_access(
     let hy2_port = port(settings, "hysteria2_port", 0)?;
     let hy2_brutal_port = port(settings, "hysteria2_brutal_port", 0)?;
     let primary_brutal = flag(settings, "hysteria2_primary_brutal", false)?;
+    let primary_bbr = flag(settings, "hysteria2_primary_bbr", false)?;
     if hy2_brutal_port > 0 && (hy2_port == 0 || hy2_brutal_port == hy2_port)
-        || primary_brutal && (hy2_port == 0 || hy2_brutal_port > 0)
+        || primary_bbr && (primary_brutal || settings.get("hysteria2_primary_brutal").is_none()
+            || settings.get("hysteria2_brutal_port").is_none())
+        || (primary_brutal || primary_bbr) && (hy2_port == 0 || hy2_brutal_port > 0)
     {
         return Err(Error::InvalidConfiguration);
     }
@@ -377,4 +380,54 @@ fn build_with_access(
         entries,
         inbound_tags,
     })
+}
+
+#[cfg(test)]
+mod bbr_tests {
+    use super::*;
+    use serde_json::json;
+    fn user() -> User {
+        User {
+            name: "测试 / A".into(),
+            uuid: "01234567-89ab-4def-8123-456789abcdef".into(),
+            token: "X".repeat(43),
+            enabled: true,
+            deleted: false,
+            quota: 1000,
+            expires: 0,
+            upload: 10,
+            download: 20,
+        }
+    }
+    fn settings() -> serde_json::Value {
+        json!({"origin":"https://panel.example.com","domain":"panel.example.com","public_ip":"8.8.8.8",
+    "reality_sni":"www.bing.com","reality_public":"Y".repeat(43),"short_id":"0123456789abcdef","ws_path":"/connect/test",
+    "hysteria2_port":443,"vmess_ws_path":"/connect/test/vmess","node_address_ip":true,
+    "residential_exits":[{"tag":"residential-01","label":"住宅 HK","country":"HK","exit_ip":"1.1.1.1","ws_path":"/connect/test/residential-01","hysteria2":true},
+        {"tag":"residential-02","label":"动态 US","country":"US","exit_ip":"","ws_path":"/connect/test/residential-02","dynamic":true}]})
+    }
+
+    #[test]
+    fn bbr_preserves_regular_and_restricted_subscriptions() {
+        let mut config = settings();
+        config["hysteria2_primary_brutal"] = json!(true);
+        config["hysteria2_brutal_port"] = json!(0);
+        let mut changed = config.clone();
+        changed["hysteria2_primary_brutal"] = json!(false);
+        changed["hysteria2_primary_bbr"] = json!(true);
+        let u = user();
+        for external in [false, true] {
+            let a = build_with_access(&config, &u, &[], false, external).unwrap();
+            let b = build_with_access(&changed, &u, &[], false, external).unwrap();
+            assert_eq!(
+                a.generic_subscription(&u, 100).unwrap().0,
+                b.generic_subscription(&u, 100).unwrap().0
+            );
+            assert_eq!(a.get("residential-01-hy2"), b.get("residential-01-hy2"));
+            assert_eq!(b.get("hysteria2").is_none(), external);
+            assert_eq!(a.get("hysteria2"), b.get("hysteria2"));
+        }
+        changed["hysteria2_brutal_port"] = json!(8443);
+        assert!(build(&changed, &u, &[], false).is_err());
+    }
 }

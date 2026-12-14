@@ -72,3 +72,32 @@ python3 -B rewrite/deploy/fast_open.py core.json --managed-summary settings.json
 `excluded` 包含重复、配置不一致、动态或手工传输策略等不适合自动切换的记录。
 原 `--summary` 仅统计核心配置，无法识别代理池状态。此检查不会验证供应商能力、
 服务运行时版本或三份文件在并发变更期间的一致性。实际应用以面板重新校验和预览为准。
+
+### Offline HY2 sender planning
+
+For a snapshot of an existing unified TLS Hysteria 2 listener, check both
+files together with Python 3.11 or later. From the repository root:
+
+```sh
+python3 rewrite/deploy/plan_hy2_bbr.py snapshot/settings.json snapshot/core.json
+python3 rewrite/deploy/plan_hy2_bbr.py snapshot/settings.json snapshot/core.json --output candidate
+python3 rewrite/deploy/plan_hy2_bbr.py candidate/settings.json candidate/core.json --rollback --output restored
+```
+
+The default check writes nothing. Output requires a new directory in a
+trusted private location. Both files contain secrets. Keep them out of Git.
+Only the primary sender flags and QUIC congestion selection change. The
+previous brutalUp field remains for reversal. BBR does not enforce that
+fixed sending target. This changes all users of the listener together.
+Do not use this procedure for a single-user trial on a shared port.
+
+The check covers the listener shape only. Validate full candidate files
+with the matching Xray and panel builds in isolation before considering
+deployment. The panel must understand hysteria2_primary_bbr before switching
+the two files together. The marker preserves historical outbound aliases
+and disables editing the inactive Brutal rate. Never mix snapshots during
+an import or a concurrent rate edit. Keep the original matched pair for
+byte-exact rollback. Reverse conversion preserves JSON values and may
+change formatting. Restore the pair before downgrading the panel. Verify
+old and new subscriptions, fixed exits and restricted users on rollback.
+No service updates or reloads are performed by the planner.
