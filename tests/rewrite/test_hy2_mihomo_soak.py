@@ -165,3 +165,23 @@ class Evidence(unittest.TestCase):
         a,b=dict(from_start_ms=745),dict(from_start_ms=755)
         self.assertIsNone(after_switch(bins,[a,None]))
         self.assertEqual(after_switch(bins,[b,a]),dict(last_bin_ms=3000,packets=9,after_restore=1))
+
+    def test_window_rounds_cover_only_switched_senders(self):
+        from check_hy2_mihomo_guard import check_window
+        t=dict(switches=[None,dict(age_ms=700)])
+        check_window(dict(short=True,rounds=[[2,5]]),"short",t)
+        for rounds in ([],[[1,5]],[[2,-1]],[[2,2],[2,3]]):
+            with self.assertRaises(ValueError):
+                check_window(dict(short=True,rounds=rounds),"short",t)
+        with self.assertRaises(ValueError):
+            check_window(dict(short=False,rounds=[[2,5]]),"short",t)
+
+    def test_step_interval_assigns_by_planned_dispatch(self):
+        from check_hy2_mihomo_guard import intervals
+        phase=sample("stock")[1]["phases"][0]
+        phase["probes"][0][4]=[110,1000,16]
+        phase["probes"][1][24]=[0,"EOFError",0]
+        groups=intervals([phase],[26])
+        self.assertEqual([g["samples"] for g in groups],[10,16,22,3])
+        self.assertEqual(groups[0]["ttfb"][1],1110)
+        self.assertEqual(groups[-1]["errors"],1)

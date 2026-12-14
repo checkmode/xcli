@@ -5283,3 +5283,21 @@ contain offered bytes, peak admitted delay in microseconds and discarded
 packet count. Peak delay excludes propagation. Loss injection is separate.
 The fast series retains the earlier 200 Mbps workload. Its event record
 covers both stages together. Do not sum it across the two summaries.
+
+### Shortening the bandwidth filter after HY2 congestion
+
+Follow the previous guard layout with build_hy2_window.py in place of
+build_hy2_switch.py, omitting --guard. Add hy2_mihomo_window.py to the
+guest. Use that entry point instead of hy2_mihomo_switch.py. Both arms
+enable the guard. The feedback filter spans ten rounds in default. For
+short, only the next eight round transitions use a length of two before
+restoring ten. No samples are cleared explicitly. Each WIN record refers
+to the sender index and the round at the handoff, not a packet count.
+
+Use step then steady then fast, default then short at seeds 0 and 2,
+short then default at seed 1. Keep mhwindow${mode}r${seed}x${arm}.log.
+Run python3.13 -B check_hy2_mihomo_guard.py "$logs" --windows from
+tests/rewrite. The verifier checks controller indices against the
+handoff events, matches the actual transfer overlap and reports queue
+discard counts after both connections switched. Check per-run results
+before pooling. The guest still has no access to external networks.

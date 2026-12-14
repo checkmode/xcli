@@ -63,16 +63,60 @@ def after_switch(bins,switches):
                 after_restore=sum(n for at,n in after if at>=3000))
 
 
-def load_test(root,plan):
-    rows={arm:[] for arm in ARMS}
+WINDOW="e8d9755c1af58a141e54212b44b6c24b863b459a902cb3b0832eff3222518c4a"
+
+
+def sample(root,plan,seed,arm,windows):
+    prefix="mhwindow" if windows else "mhguard"
+    data=read(root/f"{prefix}{plan}r{seed}x{arm}.log")
+    window=data.pop() if windows else None
+    extra=data.pop()
+    origin=data[0]["start_us"] if plan!="fast" else None
+    trace=events(extra,windows or arm=="confirm",origin)
+    if windows:
+        check_window(window,arm,trace)
+    return data,trace
+
+
+def check_window(window,arm,trace):
+    require(window["short"] is (arm=="short"))
+    ids=[]
+    for serial,count in window["rounds"]:
+        require(type(serial) is int and type(count) is int and count>=0)
+        ids.append(serial)
+    require(sorted(ids)==[i for i,v in enumerate(trace["switches"],1) if v is not None])
+    trace["rounds"]=window["rounds"]
+
+
+def intervals(rows,counts):
+    # Group by scheduled dispatch, never by response completion.
+    out=[]
+    for start,stop in ((0,600),(600,1600),(1600,3000),(3000,4000)):
+        times=[]
+        errors=0
+        for row,n in zip(rows,counts,strict=True):
+            for line in row["probes"]:
+                for i,(delay,t,k) in enumerate(line[:n]):
+                    if start<=i*125<stop:
+                        if k:
+                            times.append(delay+t)
+                        else:
+                            errors+=1
+        out.append(dict(start=start,stop=stop,samples=len(times),errors=errors,ttfb=idle.latency(times)))
+    return out
+
+
+def load_test(root,plan,windows=False):
+    arms=("default","short") if windows else ARMS
+    binary=WINDOW if windows else BINARY
+    rows={arm:[] for arm in arms}
     result={}
-    for arm in ARMS:
+    for arm in arms:
         traces=[]
         for seed in range(3):
-            row,extra=read(root/f"mhguard{plan}r{seed}x{arm}.log")
+            (row,),trace=sample(root,plan,seed,arm,windows)
             require(row["sender"]=="force-brutal" and row["plan"]==plan)
-            idle.check(row,"weak","start",seed,dict(stock=STOCK,candidate=BINARY))
-            trace=events(extra,arm=="confirm",row["start_us"])
+            idle.check(row,"weak","start",seed,dict(stock=STOCK,candidate=binary))
             if plan=="step":
                 trace["queue"]=overflow(row)
                 trace["after"]=after_switch(row["bins"],trace["switches"])
@@ -85,24 +129,28 @@ def load_test(root,plan):
         require(min(counts)>0)
         for arm,phases in groups.items():
             result[arm][key]["matched"]=phase_stats(phases,counts)
+            if windows and plan=="step" and key=="down":
+                result[arm][key]["intervals"]=intervals(phases,counts)
     return result
 
 
-def compare(root):
+def compare(root,windows=False):
+    arms=("default","short") if windows else ARMS
+    binary=WINDOW if windows else BINARY
     high=[]
     for seed in range(3):
         pair={}
         traces={}
-        for arm in ARMS:
-            *data,extra=read(root/f"mhguardfastr{seed}x{arm}.log")
-            pair[arm]=fast.check(data,"start",seed,trial_hash=BINARY)
-            traces[arm]=events(extra,arm=="confirm")
+        for arm in arms:
+            data,traces[arm]=sample(root,"fast",seed,arm,windows)
+            pair[arm]=fast.check(data,"start",seed,trial_hash=binary)
         for i in (0,1):
             n=matched_count([fast.phase(v[i]) for v in pair.values()],30,.1)
             require(n>0)
             high.append(dict(traces=traces,**{a:fast.summary(v[i],n) for a,v in pair.items()}))
-    return dict(fast=high,step=load_test(root,"step"),steady=load_test(root,"steady"))
+    return dict(fast=high,step=load_test(root,"step",windows),steady=load_test(root,"steady",windows))
 
 
 if __name__=="__main__":
-    print(json.dumps(compare(Path(sys.argv[1])),indent=2))
+    require(sys.argv[2:] in ([],["--windows"]))
+    print(json.dumps(compare(Path(sys.argv[1]),bool(sys.argv[2:])),indent=2))
