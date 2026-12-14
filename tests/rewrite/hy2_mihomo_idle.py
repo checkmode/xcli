@@ -87,7 +87,7 @@ def probe(port, due, seq):
         return [(start-due)*1000,type(exc).__name__,0]
 
 
-def run(stock, candidate, mihomo, arm, mode, seed, sender_series=False, experiment=None, configure=None, bbr_profile=None):
+def run(stock, candidate, mihomo, arm, mode, seed, sender_series=False, experiment=None, configure=None, bbr_profile=None, schedule=None):
     with ExitStack() as stack:
         root=Path(stack.enter_context(tempfile.TemporaryDirectory()))
         target=stack.enter_context(socketserver.ThreadingTCPServer((HOST,0),Exit))
@@ -158,6 +158,11 @@ def run(stock, candidate, mihomo, arm, mode, seed, sender_series=False, experime
             result["phases"]=[]
             for j in range(2):
                 start=now()+.15
+                if schedule and j==0:
+                    result["plan"]=schedule
+                    result["start_us"]=time.time_ns()//1000+round((start-now())*1e6)
+                    if schedule=="step":
+                        link.capacity=lambda t:200 if t<.6 else 20 if t<3 else 40
                 link.origin=start
                 batches=[pool.submit(transfer,p,start,j) for p in tcp]
                 tests=[[pool.submit(probe,p,start+k*.125,1000*j+100*i+k) for k in range(32)]
@@ -170,6 +175,9 @@ def run(stock, candidate, mihomo, arm, mode, seed, sender_series=False, experime
                     beats.append([v.result() for v in work])
                 result["phases"].append(dict(bulk=[v.result() for v in batches],
                     probes=[[v.result() for v in line] for line in tests],heart=beats))
+                if schedule=="step" and j==0:
+                    link.capacity=None
+                    result["bins"]=sorted([k,*v] for k,v in link.bins.copy().items())
             result.update(replies=len(target.replied),injected=link.injected,drops=link.drops,
                           lag99=pct(link.lag,99)*1000)
         after=resources(group)

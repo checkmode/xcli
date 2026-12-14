@@ -21,7 +21,7 @@ def collect(path,confirm):
 
 if __name__=="__main__":
     stock,candidate,mihomo,arm,seed,mode=sys.argv[1:]
-    require(arm in ("instant","confirm") and mode in ("weak","fast"))
+    require(arm in ("instant","confirm") and mode in ("weak","fast","step","steady"))
     confirm=arm=="confirm"
     os.environ["XCLI_TRIAL_CONFIRM"]=str(int(confirm))
 
@@ -29,4 +29,5 @@ if __name__=="__main__":
         stack.callback(collect,root/"xray.log",confirm)
 
     run(Path(stock),Path(candidate),Path(mihomo),"start","weak",int(seed),True,
-        exercise if mode=="fast" else None,trace)
+        exercise if mode=="fast" else None,trace,
+        schedule=mode if mode in ("step","steady") else None)

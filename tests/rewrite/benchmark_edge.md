@@ -5262,3 +5262,24 @@ below-threshold observations reset the timer without another log entry.
 Consequently the interval between pending and switch can span multiple
 episodes. Use the state machine tests to check resets. Exclude both
 trial binaries from any production build.
+
+### HY2 opening guard under abrupt capacity loss
+
+Use the preceding switch experiment layout and command, adding --guard
+to the build_hy2_switch.py invocation. Use the same candidate for both
+arms. Run separate step, fast and steady batches in that order. Each
+batch has fresh instant then confirm guests for seed 0, confirm then
+instant for seed 1 and instant then confirm for seed 2. Use
+mhguard${mode}r${seed}x${arm}.log and the same FINISHED marker.
+Run python3.13 -B check_hy2_mihomo_guard.py "$logs" in tests/rewrite.
+
+For this build the open event carries guest wall time in microseconds.
+All other events still use controller age. The step and steady logs
+include the scheduled download origin on the same guest clock.
+Use differences only within a guest. The step downlink begins at 200
+Mbps, falls to 20 at 600 ms and rises to 40 at 3000 ms. The upload
+phase and steady trial use 40 Mbps both ways. The 10 ms queue bins
+contain offered bytes, peak admitted delay in microseconds and discarded
+packet count. Peak delay excludes propagation. Loss injection is separate.
+The fast series retains the earlier 200 Mbps workload. Its event record
+covers both stages together. Do not sum it across the two summaries.

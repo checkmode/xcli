@@ -142,3 +142,26 @@ class Evidence(unittest.TestCase):
                 trace(dict(confirm=True,events=invalid),True)
         with self.assertRaises(ValueError):
             trace(dict(confirm=True,events=events),False)
+
+    def test_guard_timing(self):
+        from check_hy2_mihomo_guard import events,overflow
+        data=dict(confirm=True,events=[[1,"open",1000000,0,0,0],[2,"open",1300000,0,0,0],
+            [1,"pending",950000,100000,120000,5],[1,"switch",1000000,100000,120000,6]])
+        r=events(data,True,1700000)
+        self.assertEqual(r["switches"][0]["from_start_ms"],300)
+        self.assertIsNone(r["switches"][1])
+        data["events"].pop(2)
+        with self.assertRaises(ValueError):
+            events(data,True,1700000)
+        row=dict(bins=[[62,50000,104500,3],[110,22000,105000,10],[301,1024,3000,0]],drops=[0,13])
+        self.assertEqual(overflow(row),dict(first_ms=620,discarded=13,first_500ms=3))
+        row["drops"][1]=12
+        with self.assertRaises(ValueError):
+            overflow(row)
+
+    def test_switch_bin_excludes_partial_overlap(self):
+        from check_hy2_mihomo_guard import after_switch
+        bins=[[75,50000,104500,4],[76,50000,104500,8],[300,50000,104500,1]]
+        a,b=dict(from_start_ms=745),dict(from_start_ms=755)
+        self.assertIsNone(after_switch(bins,[a,None]))
+        self.assertEqual(after_switch(bins,[b,a]),dict(last_bin_ms=3000,packets=9,after_restore=1))
