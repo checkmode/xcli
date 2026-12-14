@@ -1,0 +1,103 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import check_hy2_mihomo_soak as soak
+import check_hy2_mihomo_fast as fast
+
+
+def header(arm):
+    return dict(hashes=[soak.STOCK,soak.MIHOMO],version="Mihomo Meta v1.19.33 linux arm64 test",
+                mode="weak",arm=arm,sender="bbr" if arm=="bbr" else "force-brutal",cold=[310,320])
+
+
+def sample(arm):
+    rows=[dict(header(arm),count=60,period=30,offset=13,seed=73)]
+    for i in range(60):
+        phases=[dict(bulk=[[.001,5],[.001,6]],probes=[[[1,150,16] for _ in range(32)] for _ in range(2)])
+                for _ in range(2)]
+        rows.append(dict(index=i,elapsed=30*i+29.65,phases=phases,replied=128*(i+1),lag99=1,
+                         heart=[[[1,110+i+(arm=="bbr")*.1] for _ in range(60)] for _ in range(2)],
+                         peak=[100]*3,rss=[90]*3,cpu=[.1]*3,drops=[0,0],losses=[2,3]))
+    return rows+[dict(final=[112,119],elapsed=1800.25,replied=7680)]
+
+
+def quick(arm,seed):
+    data=[dict(header(arm),seed=seed,blocks=1024,down=200,up=40)]
+    for count in (1,2):
+        data.append(dict(count=count,lag99=1,end=8,heart=[[100,100]]*16,drops=[0,2],
+            losses=[1,60],cpu=[.1]*3,peak=[100]*3,replies=60*count,
+            probes=[[[1,145,16] for _ in range(30)] for _ in range(2)],
+            bulk=[dict(delay=.001,marks=[j*.1 for j in range(1,65)]) for _ in range(count)]))
+    return data+[dict(final=[110,109],replied=120)]
+
+
+def save(path,items):
+    path.write_text("boot\n"+"".join(json.dumps(item)+"\n" for item in items)+"FINISHED\n")
+
+
+class Evidence(unittest.TestCase):
+    def test_pair_and_late(self):
+        a,b=sample("stock"),sample("bbr")
+        a[1]["lag99"]=6
+        b[2]["phases"][0]["probes"][1][0]=[1,"EOFError",0]
+        a[2]["phases"][0]["bulk"][0]=[.001,3]
+        r=soak.compare(a,b)
+        self.assertEqual(r["bbr"]["all"]["down"]["samples"],60*64-16-1)
+        self.assertEqual(r["stock"]["all"]["down"]["samples"],60*64-16)
+        self.assertEqual(r["bbr"]["sensitivity"]["windows"],59)
+        self.assertEqual(r["bbr"]["all"]["down"]["matched_errors"],1)
+        self.assertEqual(r["stock"]["all"]["up"]["active"],[151]*3)
+
+    def test_invalid_soak(self):
+        for index,key,bad in [(0,"seed",1),(0,"sender","bbr"),(1,"index",4),(2,"heart",[]),
+                              (3,"replied",0),(-1,"elapsed",1799),(-1,"final",[0,1])]:
+            data=sample("stock")
+            data[index][key]=bad
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                soak.validate(data,"stock")
+        p=sample("stock")[1]["phases"][0]
+        p["probes"][0][0]=[1,"unknown",0]
+        with self.assertRaises(ValueError):
+            soak.check_phase(p)
+
+    def test_fast_logs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for seed in range(3):
+                for arm in ("stock","bbr"):
+                    path=root/f"mhfastr{seed}x{arm}.log"
+                    rows=quick(arm,seed)
+                    save(path,rows)
+            result=fast.compare(root)
+            self.assertEqual(len(result),6)
+            self.assertEqual(result[1]["stock"]["mbps"],round(2*fast.BITS/6.401,3))
+            self.assertEqual(result[0]["bbr"]["prefix"],30)
+            rows[1]["bulk"][0]["marks"][1]=0
+            save(path,rows)
+            with self.assertRaises(ValueError):
+                fast.compare(root)
+            path.write_text("Traceback\nFINISHED\n")
+            with self.assertRaises(ValueError):
+                soak.read(path)
+
+    def test_siblings_require_two_active_queues(self):
+        import check_hy2_mihomo_mixed as mixed
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"sample.log"
+            items=[dict(header("bbr"),seed=2,order=["reality","wss"],warm=[[0,150,16]]*2)]
+            for i in range(4):
+                items.append(dict(index=i,lag99=.4,probes=[[[1,149,16]]*40]*2,bulk=[[.001,5]]*2,
+                                  heart=[[100,100]]*8,cpu=[1]*5,peak=[100]*5,replied=82+80*i))
+            items.append(dict(final=[110,120],replied=322))
+            save(path,items)
+            log=path.read_text()
+            queues="".join(f"qdisc netem {n}: delay 20ms\n Sent 123456 bytes 900 pkt (dropped 0, overlimits 0)\n"
+                           for n in (20,30))
+            path.write_text(queues+log)
+            rows=mixed.check(path,"bbr",2)
+            self.assertEqual(mixed.summary(rows,[40]*4)["reality"]["active"],[150]*3)
+            path.write_text(queues.replace("30:","20:")+log)
+            with self.assertRaises(ValueError):
+                mixed.check(path,"bbr",2)

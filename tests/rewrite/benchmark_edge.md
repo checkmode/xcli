@@ -5144,3 +5144,49 @@ Run python3.13 -B check_hy2_mihomo_idle.py "$directory" on all 45
 logs with build.log. Check errors, per-user rates, overlap, dispatch
 and lag before interpreting the summaries. A positive overlap means all
 short requests were dispatched before either concurrent transfer ended.
+
+### Mihomo HY2 stock sender endurance and regression checks
+
+Use the stock Xray from the two-user experiment above (Linux ARM64
+0263bd5bac2329ba421e59a04f989fedaf2937a66531626c7b7d7ada7120890c),
+the same Mihomo and fixture layout plus hy2_mihomo_soak.py,
+hy2_mihomo_fast.py and hy2_mihomo_mixed.py. Boot a new offline guest per
+sample. Keep all serial logs, including failed starts separately. Use a
+shell with set -e, bring up lo, run one command and echo FINISHED only on
+success. Arm is stock or bbr. No actual user data or network is needed.
+
+For the 30 minute pair run both guests concurrently (one per arm). Record
+mhretrystock.log and mhsoakbbr.log. Do not concatenate runs.
+
+```sh
+python3 -B /tests/rewrite/hy2_mihomo_soak.py /binlab/stock /lab/mihomo "$arm"
+```
+
+After both guests stop run the fast series sequentially. Use seed 0, 1,
+2 with stock then bbr, bbr then stock, stock then bbr. Use the same order
+for a separate mixed series. Name logs mhfastr${seed}x${arm}.log and
+mhmixedr${seed}x${arm}.log. The latter requires the WS guest's tc,
+sch_netem, sch_prio, cls_u32, OpenSSL and libraries. Source the shell
+script as PID 1 only in this disposable initramfs with arm and seed set.
+
+```sh
+python3 -B /tests/rewrite/hy2_mihomo_fast.py /binlab/stock /lab/mihomo "$arm" "$seed"
+# In a different boot
+. /bench_hy2_mixed_guest.sh
+```
+
+On the host in tests/rewrite run the following commands. Match a common
+prefix by scheduled offset plus dispatch delay before the earliest bulk
+completion in the pair. Also retain the all-request distribution and
+errors. Mark windows with simulator P99 lag at least 5 ms or request or
+transfer dispatch delay at least 50 ms. Keep both sides of such windows
+in the primary comparison. The endurance sensitivity summary excludes
+the corresponding pair of windows. Inspect timing and incomplete reads
+separately. A successful parser run alone cannot establish improvement.
+
+```sh
+python3.13 -B -m unittest test_hy2_mihomo_soak
+python3.13 -B check_hy2_mihomo_soak.py "$logs/mhretrystock.log" "$logs/mhsoakbbr.log"
+python3.13 -B check_hy2_mihomo_fast.py "$logs"
+python3.13 -B check_hy2_mihomo_mixed.py "$logs"
+```

@@ -87,7 +87,7 @@ def probe(port, due, seq):
         return [(start-due)*1000,type(exc).__name__,0]
 
 
-def run(stock, candidate, mihomo, arm, mode, seed, sender_series=False):
+def run(stock, candidate, mihomo, arm, mode, seed, sender_series=False, experiment=None, configure=None):
     with ExitStack() as stack:
         root=Path(stack.enter_context(tempfile.TemporaryDirectory()))
         target=stack.enter_context(socketserver.ThreadingTCPServer((HOST,0),Exit))
@@ -109,6 +109,8 @@ def run(stock, candidate, mihomo, arm, mode, seed, sender_series=False):
             entry["streamSettings"]["finalmask"]["quicParams"]["keepAlivePeriod"]=10
         link=Link(stack,[udp[0]]*2,rtt=100,restore=0,seed=seed,loss=.0025 if mode=="weak" else 0)
         binary=stock if arm in ("stock","bbr","reno") else candidate
+        if configure is not None:
+            configure(stack,root,binary,srv)
         group=[stack.enter_context(launch(binary,srv,root/"xray.log"))]
         for port,front,user in zip(tcp,link.front,users):
             group.append(start_peer(stack,root,mihomo,port,front.getsockname()[1],user))
@@ -129,6 +131,8 @@ def run(stock, candidate, mihomo, arm, mode, seed, sender_series=False):
                     hashes=[hashlib.sha256(p.read_bytes()).hexdigest() for p in (binary,mihomo)])
         if sender_series:
             result["sender"] = entry["streamSettings"]["finalmask"]["quicParams"]["congestion"]
+        if experiment is not None:
+            return experiment(result,group,streams,tcp,initial,link,target)
         if mode=="idle":
             link.packet_log=[]
             start=now()
