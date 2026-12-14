@@ -72,6 +72,7 @@ def exercise(header,group,streams,ports,initial,link,target):
 
 
 if __name__=="__main__":
-    stock,mihomo,arm,seed=sys.argv[1:]
+    stock,mihomo,arm,seed,*options=sys.argv[1:]
+    require(len(options)<=1)
     require(arm in ("stock","bbr"))
-    run(Path(stock),None,Path(mihomo),arm,"weak",int(seed),True,exercise)
+    run(Path(stock),None,Path(mihomo),arm,"weak",int(seed),True,exercise,bbr_profile=options[0] if options else None)

@@ -101,3 +101,18 @@ class Evidence(unittest.TestCase):
             path.write_text(queues.replace("30:","20:")+log)
             with self.assertRaises(ValueError):
                 mixed.check(path,"bbr",2)
+
+    def test_profile_arms_must_be_distinct(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for seed in range(3):
+                for profile in ("standard","conservative"):
+                    path=root/f"mhprofiler{seed}x{profile}.log"
+                    rows=quick("bbr",seed)
+                    rows[0]["profile"]=profile
+                    save(path,rows)
+            self.assertEqual(len(fast.compare(root,True)),6)
+            rows[0]["profile"]="standard"
+            save(path,rows)
+            with self.assertRaises(ValueError):
+                fast.compare(root,True)

@@ -87,7 +87,7 @@ def probe(port, due, seq):
         return [(start-due)*1000,type(exc).__name__,0]
 
 
-def run(stock, candidate, mihomo, arm, mode, seed, sender_series=False, experiment=None, configure=None):
+def run(stock, candidate, mihomo, arm, mode, seed, sender_series=False, experiment=None, configure=None, bbr_profile=None):
     with ExitStack() as stack:
         root=Path(stack.enter_context(tempfile.TemporaryDirectory()))
         target=stack.enter_context(socketserver.ThreadingTCPServer((HOST,0),Exit))
@@ -105,6 +105,9 @@ def run(stock, candidate, mihomo, arm, mode, seed, sender_series=False, experime
         entry["settings"]["clients"]=users
         if arm in ("bbr","reno"):
             entry["streamSettings"]["finalmask"]["quicParams"]["congestion"] = arm
+        if bbr_profile is not None:
+            require(arm=="bbr" and bbr_profile in ("standard","conservative"))
+            entry["streamSettings"]["finalmask"]["quicParams"]["bbrProfile"]=bbr_profile
         if arm=="active":
             entry["streamSettings"]["finalmask"]["quicParams"]["keepAlivePeriod"]=10
         link=Link(stack,[udp[0]]*2,rtt=100,restore=0,seed=seed,loss=.0025 if mode=="weak" else 0)
@@ -131,6 +134,8 @@ def run(stock, candidate, mihomo, arm, mode, seed, sender_series=False, experime
                     hashes=[hashlib.sha256(p.read_bytes()).hexdigest() for p in (binary,mihomo)])
         if sender_series:
             result["sender"] = entry["streamSettings"]["finalmask"]["quicParams"]["congestion"]
+        if bbr_profile is not None:
+            result["profile"]=entry["streamSettings"]["finalmask"]["quicParams"]["bbrProfile"]
         if experiment is not None:
             return experiment(result,group,streams,tcp,initial,link,target)
         if mode=="idle":

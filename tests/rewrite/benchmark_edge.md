@@ -5190,3 +5190,19 @@ python3.13 -B check_hy2_mihomo_soak.py "$logs/mhretrystock.log" "$logs/mhsoakbbr
 python3.13 -B check_hy2_mihomo_fast.py "$logs"
 python3.13 -B check_hy2_mihomo_mixed.py "$logs"
 ```
+
+### Stock HY2 BBR profiles on the asymmetric link
+
+Repeat the six independent fast boots above with arm bbr and an explicit
+bbrProfile. Set profile to standard then conservative at seeds 0 and 2,
+reverse at seed 1. Save each mhprofiler${seed}x${profile}.log, including
+the success marker. Compare against the newly measured standard controls.
+The heartbeat loop samples at most 50 times per user per stage. Its peak
+RSS samples may miss the end of transfers longer than 12.5 seconds.
+
+```sh
+python3 -B /tests/rewrite/hy2_mihomo_fast.py /binlab/stock /lab/mihomo bbr "$seed" "$profile"
+echo FINISHED
+# Host, from tests/rewrite
+python3.13 -B check_hy2_mihomo_fast.py "$logs" --profiles
+```
