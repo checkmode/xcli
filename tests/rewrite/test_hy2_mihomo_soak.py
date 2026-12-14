@@ -116,3 +116,14 @@ class Evidence(unittest.TestCase):
             save(path,rows)
             with self.assertRaises(ValueError):
                 fast.compare(root,True)
+
+    def test_trial_identity(self):
+        from check_hy2_mihomo_start import TRIAL
+        data=quick("stock",0)
+        data[0]["arm"]="start"
+        with self.assertRaises(ValueError):
+            fast.check(data,"start",0,trial_hash=TRIAL)
+        data[0]["hashes"][0]=TRIAL
+        fast.check(data,"start",0,trial_hash=TRIAL)
+        with self.assertRaises(ValueError):
+            fast.check(data,"start",0)

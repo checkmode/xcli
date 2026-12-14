@@ -5206,3 +5206,33 @@ echo FINISHED
 # Host, from tests/rewrite
 python3.13 -B check_hy2_mihomo_fast.py "$logs" --profiles
 ```
+
+### HY2 bounded opening with continuous BBR feedback
+
+Build in an isolated working directory using the pinned unmodified
+1b1647c Xray module, Go 1.27.5 with the race detector available, and a
+new output directory. Run from tests/rewrite. The experimental server
+replaces force-brutal for every such listener. Use only in the guest.
+
+```sh
+python3.13 -B build_hy2_start.py "$source" "$output" --arch arm64
+```
+
+Use both executables as /binlab/stock and /binlab/candidate. Add
+hy2_mihomo_start.py to the stock sender endurance layout. Run weak
+then fast in separate batches. For each use independent offline boots
+with stock then start for seeds 0 and 2 and start then stock for seed 1.
+Save mhstart${mode}r${seed}x${arm}.log from each serial port.
+
+```sh
+set -e
+python3 -B /tests/rewrite/hy2_mihomo_start.py /binlab/stock /binlab/candidate /lab/mihomo "$arm" "$seed" "$mode"
+echo FINISHED
+# Host
+python3.13 -B check_hy2_mihomo_start.py "$logs"
+```
+
+Check overlap, lag, failures, each user's rate and the first MiB as well
+as aggregate results. Weak runs use the earlier two-user short workload,
+fast runs use the 200 Mbps two-stage download. These short runs do not
+establish endurance. Discard the trial binary to revert.

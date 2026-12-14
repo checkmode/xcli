@@ -9,12 +9,13 @@ from check_hy2_mihomo_soak import (
 BITS = 64*2**20*8/1e6
 
 
-def check(data, arm, seed, profile=None):
+def check(data, arm, seed, profile=None, *, trial_hash=None):
     require(len(data)==4)
     head, solo, dual, end = data
     require(head.get("profile")==profile and ("profile" in head)==(profile is not None))
-    require(head["hashes"]==[STOCK,MIHOMO] and head["version"].startswith("Mihomo Meta v1.19.33 linux arm64 "))
-    require(head["arm"]==arm and head["sender"]=={"stock":"force-brutal","bbr":"bbr"}[arm])
+    require((arm=="start")==(trial_hash is not None))
+    require(head["hashes"]==[trial_hash or STOCK,MIHOMO] and head["version"].startswith("Mihomo Meta v1.19.33 linux arm64 "))
+    require(head["arm"]==arm and head["sender"]=={"stock":"force-brutal","start":"force-brutal","bbr":"bbr"}[arm])
     require((head["mode"], head["seed"], head["down"], head["up"], head["blocks"]) ==
             ("weak",seed,200,40,1024))
     require(vector(head["cold"],2,True) and vector(end["final"],2,True))
