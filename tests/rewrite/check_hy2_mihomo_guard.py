@@ -66,15 +66,46 @@ def after_switch(bins,switches):
 WINDOW="e8d9755c1af58a141e54212b44b6c24b863b459a902cb3b0832eff3222518c4a"
 
 
+PROBE="4b34fde200e8959c71c2681b84d257313286e9ed8233aabc4e1c716974156fa2"
+
+
+def check_probes(row,arm,trace,origin):
+    require(row["early"] is (arm=="early"))
+    rounds=dict(trace["rounds"])
+    counts={1:0,2:0}
+    out=[]
+    for serial,index,cycle,at in row["probes"]:
+        require(row["early"] and all(type(v) is int and v>=0 for v in (serial,index,cycle,at)))
+        require(serial in rounds and rounds[serial]+8<=cycle<rounds[serial]+32)
+        counts[serial]+=1
+        require(counts[serial]==index<=6)
+        when=None if origin is None else round((at-origin)/1000,3)
+        if origin is not None:
+            require(when>=trace["switches"][serial-1]["from_start_ms"])
+        out.append([serial,index,cycle,when])
+    trace["probes"]=out
+
+
+def offered(bins):
+    # Includes protocol headers and retransmissions. Never report this as application goodput.
+    return [round(sum(n for k,n,_,_ in bins if start<=k<start+50)*16e-6,3)
+            for start in (300,350,400,450)]
+
+
 def sample(root,plan,seed,arm,windows):
-    prefix="mhwindow" if windows else "mhguard"
+    prefix="mhprobe" if windows=="probe" else "mhwindow" if windows else "mhguard"
     data=read(root/f"{prefix}{plan}r{seed}x{arm}.log")
+    probe=data.pop() if windows=="probe" else None
     window=data.pop() if windows else None
     extra=data.pop()
     origin=data[0]["start_us"] if plan!="fast" else None
-    trace=events(extra,windows or arm=="confirm",origin)
+    trace=events(extra,bool(windows) or arm=="confirm",origin)
     if windows:
-        check_window(window,arm,trace)
+        check_window(window,"short" if windows=="probe" else arm,trace)
+    if windows=="probe":
+        check_probes(probe,arm,trace,origin)
+        if plan=="step":
+            trace["offered"]=offered(data[0]["bins"])
     return data,trace
 
 
@@ -106,9 +137,40 @@ def intervals(rows,counts):
     return out
 
 
+def profile(windows):
+    if windows=="probe":
+        return ("normal","early"),PROBE
+    return (("default","short"),WINDOW) if windows else (ARMS,BINARY)
+
+
+def affected(groups,traces,counts):
+    # Compare only slots issued after both experimental connections reached
+    # the probe condition. Keep the whole cohort separately for inference.
+    starts=[]
+    for trace,n in zip(traces,counts,strict=True):
+        seen={}
+        for serial,index,_,when in trace["probes"]:
+            if index==1:
+                seen[serial]=when
+        start=next((i for i in range(n) if len(seen)==2 and i*125>=max(seen.values())),n)
+        starts.append(start)
+    result=dict(first_indices=starts)
+    for arm,phases in groups.items():
+        times=[]
+        errors=0
+        for p,i,n in zip(phases,starts,counts,strict=True):
+            for line in p["probes"]:
+                for d,t,k in line[i:n]:
+                    if k:
+                        times.append(d+t)
+                    else:
+                        errors+=1
+        result[arm]=dict(ttfb=idle.latency(times),samples=len(times),errors=errors)
+    return result
+
+
 def load_test(root,plan,windows=False):
-    arms=("default","short") if windows else ARMS
-    binary=WINDOW if windows else BINARY
+    arms,binary=profile(windows)
     rows={arm:[] for arm in arms}
     result={}
     for arm in arms:
@@ -127,6 +189,8 @@ def load_test(root,plan,windows=False):
         groups={arm:[v["phases"][i] for v in tests] for arm,tests in rows.items()}
         counts=[matched_count(pair) for pair in zip(*groups.values())]
         require(min(counts)>0)
+        if windows=="probe" and plan=="step" and key=="down":
+            result["diagnostic"]=affected(groups,result["early"]["traces"],counts)
         for arm,phases in groups.items():
             result[arm][key]["matched"]=phase_stats(phases,counts)
             if windows and plan=="step" and key=="down":
@@ -135,8 +199,7 @@ def load_test(root,plan,windows=False):
 
 
 def compare(root,windows=False):
-    arms=("default","short") if windows else ARMS
-    binary=WINDOW if windows else BINARY
+    arms,binary=profile(windows)
     high=[]
     for seed in range(3):
         pair={}
@@ -152,5 +215,5 @@ def compare(root,windows=False):
 
 
 if __name__=="__main__":
-    require(sys.argv[2:] in ([],["--windows"]))
-    print(json.dumps(compare(Path(sys.argv[1]),bool(sys.argv[2:])),indent=2))
+    require(sys.argv[2:] in ([],["--windows"],["--probe"]))
+    print(json.dumps(compare(Path(sys.argv[1]),"probe" if "--probe" in sys.argv else bool(sys.argv[2:])),indent=2))

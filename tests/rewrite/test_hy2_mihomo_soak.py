@@ -185,3 +185,25 @@ class Evidence(unittest.TestCase):
         self.assertEqual([g["samples"] for g in groups],[10,16,22,3])
         self.assertEqual(groups[0]["ttfb"][1],1110)
         self.assertEqual(groups[-1]["errors"],1)
+
+    def test_probe_budget_and_times(self):
+        from check_hy2_mihomo_guard import check_probes,offered
+        trace=dict(rounds=[[1,7]],switches=[dict(from_start_ms=700),None])
+        check_probes(dict(early=True,probes=[[1,1,15,2900000]]),"early",trace,1000000)
+        self.assertEqual(trace["probes"],[[1,1,15,1900]])
+        for invalid in ([[1,1,14,2900000]],[[2,1,15,2900000]],[[1,1,39,2900000]],
+                        [[1,1,16,1200000]],[[1,k,16+k,2900000+k] for k in range(1,8)]):
+            with self.assertRaises(ValueError):
+                check_probes(dict(early=True,probes=invalid),"early",trace,1000000)
+        self.assertEqual(offered([[299,99999,0,0],[300,1250000,0,0],[350,2500000,0,0]]),
+                         [20,40,0,0])
+
+    def test_affected_requires_both_senders(self):
+        from check_hy2_mihomo_guard import affected
+        phase=sample("stock")[1]["phases"][0]
+        groups={a:[phase,phase] for a in ("normal","early")}
+        t=[dict(probes=[[1,1,10,3000],[2,1,10,3376]]),dict(probes=[[1,1,10,3000]])]
+        result=affected(groups,t,[32,32])
+        self.assertEqual(result["first_indices"],[28,32])
+        self.assertEqual(result["normal"]["samples"],8)
+        self.assertEqual(result["normal"],result["early"])

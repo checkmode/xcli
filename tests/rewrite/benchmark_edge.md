@@ -5301,3 +5301,21 @@ tests/rewrite. The verifier checks controller indices against the
 handoff events, matches the actual transfer overlap and reports queue
 discard counts after both connections switched. Check per-run results
 before pooling. The guest still has no access to external networks.
+
+### Early recovery probes with a low RTT
+
+Use the preceding shortened-window layout and build_hy2_probe.py.
+Both arms use a shortened window. Run the same hy2_mihomo_window.py
+entry point, normal then early for seeds 0 and 2, early then normal for
+seed 1. Keep mhprobe${mode}r${seed}x${arm}.log. Run
+python3.13 -B check_hy2_mihomo_guard.py "$logs" --probe on the host.
+
+PROBE records contain a local controller index, consecutive probe count,
+round and guest time in microseconds. They include only transitions to
+offset zero made by the new condition. Offset seven can also advance to
+zero under the existing schedule. These counts do not measure additional
+packets. Keep the per-connection budget and check the trigger against
+each handoff round. The summary reports input to the simulated queue
+over [3,3.5), [3.5,4), [4,4.5) and [4.5,5) seconds, including packet
+headers and retransmissions. Use application bytes divided by elapsed
+transfer time for goodput. No production installation is supported.

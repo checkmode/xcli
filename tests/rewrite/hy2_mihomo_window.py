@@ -6,6 +6,15 @@ import sys
 from hy2_mihomo_switch import exercise, emit, collect, run, require
 
 
+def probes(path,early):
+    rows=[]
+    for line in path.read_bytes().splitlines():
+        if line.startswith(b"PROBE "):
+            require(re.fullmatch(rb"PROBE [12]( [0-9]+){3}",line))
+            rows.append(list(map(int,line.split()[1:])))
+    emit(dict(early=early,probes=rows))
+
+
 def window(path,short):
     rows=[]
     for line in path.read_bytes().splitlines():
@@ -20,12 +29,16 @@ def window(path,short):
 
 if __name__=="__main__":
     stock,candidate,mihomo,arm,seed,mode=sys.argv[1:]
-    require(arm in ("default","short") and mode in ("fast","step","steady"))
-    short=arm=="short"
+    require(arm in ("default","short","normal","early") and mode in ("fast","step","steady"))
+    short=arm!="default"
+    trial=arm in ("normal","early")
+    os.environ["XCLI_PROBE_EARLY"]=str(int(arm=="early"))
     os.environ["XCLI_TRIAL_CONFIRM"]="1"
     os.environ["XCLI_SHORT_WINDOW"]=str(int(short))
 
     def trace(stack,root,binary,server):
+        if trial:
+            stack.callback(probes,root/"xray.log",arm=="early")
         stack.callback(window,root/"xray.log",short)
         stack.callback(collect,root/"xray.log",True)
 
