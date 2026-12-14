@@ -5109,3 +5109,38 @@ measurement structure, not the desired outcome. Inspect failure, second,
 closed_ms and late. The two arrays for packets and bytes are upstream
 then downstream in [2,40) seconds after the first reply. late counts
 packets at least two seconds after local closure or process termination.
+
+### Two Mihomo users on one HY2 listener
+
+Use the server timer build from the preceding section, and Mihomo Meta
+v1.19.33 Linux ARM64 SHA-256
+8c73570d9a5f388bc2f58eee0b347ccfab84fb3cf1a0f8f2cf5eac7005fbcdc0.
+Copy hy2_mihomo_idle.py, hy2_scoped_soak.py, hy2_fair.py,
+check_hy2_fair.py and rewrite/core/check_hy2_scope.py into the same
+guest layout. Use independent isolated boots and no external interface.
+Use a fresh temporary CA certificate per guest, trusted only by its two
+local clients via SSL_CERT_FILE. The destination 192.0.2.1:443 is
+terminated by the local SOCKS fixture. Keep stdout in a serial log and
+print FINISHED only on success.
+
+Run clean, weak, idle in separate batches. For each batch run three
+parallel sequences with different first arms, index 0, 1, 2 respectively.
+Rotate active stock off, stock off active, off active stock.
+Use the following command in each guest, naming logs mhhold followed by
+mode, r, index, x, arm and .log, for example mhholdweakr1xactive.log.
+
+```sh
+python3 -B /tests/rewrite/hy2_mihomo_idle.py /binlab/stock /binlab/candidate \
+  /lab/mihomo "$arm" "$mode" "$index"
+echo FINISHED
+```
+
+In a separate comparison run only clean and weak. Use mhcc instead of
+mhhold as the prefix and append --sender-series to the Python command.
+Rotate bbr stock reno, stock reno bbr, reno bbr stock. This selects only
+the stock server and records the configured congestion setting. Use
+the same stock hash and a fresh stock control in both comparisons.
+Run python3.13 -B check_hy2_mihomo_idle.py "$directory" on all 45
+logs with build.log. Check errors, per-user rates, overlap, dispatch
+and lag before interpreting the summaries. A positive overlap means all
+short requests were dispatched before either concurrent transfer ended.
