@@ -5065,3 +5065,47 @@ python3 -B /tests/rewrite/hy2_idle_echo.py /binlab/stock --keepalive
 
 FINISHED indicates a classified observation. Inspect failure and second
 in the JSON before counting any echo as a success.
+
+### HY2 server timer gated by open TCP streams
+
+Build a pristine client and modified server from the same pinned Xray
+tree using local Go 1.27.5, native race support and a new output path.
+This experiment uses only the server idle timer patch. No Bounded,
+Rebound, or receive window experiment is included.
+
+```sh
+export GOWORK=off GOFLAGS='' GOTOOLCHAIN=local GOENV=off
+python3.13 -B build_hy2_idle.py "$src" "$OUT/hold" --arch arm64 > build.log
+grep -- '--- PASS: TestIdleHolds' build.log
+cmp "$OUT/rebound/stock" "$OUT/hold/stock"
+```
+
+Use the idle echo guest setup above with those two binaries. Each boot
+runs exactly one arm. Rotate active/stock/off, stock/off/active,
+off/active/stock in three parallel guests, then run abort in three
+independent guests. Each guest has no external NIC. The abort arm kills
+only the synthetic client process it started. Never run this against
+a service. Name each log srvhold followed by zero-based rotation index,
+the letter x, arm name and .log.
+
+```sh
+python3 -B /tests/rewrite/hy2_idle_echo.py /binlab/stock /binlab/candidate "$arm"
+echo FINISHED
+```
+
+For three further fresh boots copy hy2_idle_series.py alongside the
+other scripts. Run the command below with the same binaries. Save logs
+as holdlong0.log through holdlong2.log. Each guest measures 180 seconds
+of application silence with a 240 second exit read timeout.
+
+```sh
+python3 -B /tests/rewrite/hy2_idle_series.py /binlab/stock /binlab/candidate
+echo FINISHED
+```
+
+With all fifteen logs and build.log in the same directory run
+python3.13 -B check_hy2_idle.py "$directory". The verifier checks the
+measurement structure, not the desired outcome. Inspect failure, second,
+closed_ms and late. The two arrays for packets and bytes are upstream
+then downstream in [2,40) seconds after the first reply. late counts
+packets at least two seconds after local closure or process termination.

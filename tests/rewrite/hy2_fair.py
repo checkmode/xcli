@@ -100,6 +100,7 @@ class Link:
         self.lag = []
         self.stop = threading.Event()
         self.queues = [deque() for _ in range(4 if self.delays else 2)]
+        self.packet_log = None
         self.tails = [0.0, 0.0]
         self.peer = [None, None]
         self.front = []
@@ -159,6 +160,8 @@ class Link:
                     self.down[i] += 1
                     if self.wire is not None:
                         self.account(t, 0, data)
+                if self.packet_log is not None:
+                    self.packet_log.append((t,direction,len(data)+28))
                 elapsed = t - self.origin if self.origin else 0
                 mbps = 40 if direction else self.upstream_mbps
                 if direction:
