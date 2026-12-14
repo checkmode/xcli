@@ -104,3 +104,32 @@ Run the following from the repository root with trusted local binaries.
 (cd rewrite/rust && cargo build --locked -p xcli-panel-clash --example clash_driver)
 python3 tests/rewrite/check_ws_canary.py rewrite/rust/target/debug/examples/clash_driver "$XRAY" "$MIHOMO"
 ```
+
+### Offline HY2 sender planning
+
+For a snapshot of an existing unified TLS Hysteria 2 listener, check both
+files together with Python 3.11 or later. From the repository root:
+
+```sh
+python3 rewrite/deploy/plan_hy2_bbr.py snapshot/settings.json snapshot/core.json
+python3 rewrite/deploy/plan_hy2_bbr.py snapshot/settings.json snapshot/core.json --output candidate
+python3 rewrite/deploy/plan_hy2_bbr.py candidate/settings.json candidate/core.json --rollback --output restored
+```
+
+The default check writes nothing. Output requires a new directory in a
+trusted private location. Both files contain secrets. Keep them out of Git.
+Only the primary sender flags and QUIC congestion selection change. The
+previous brutalUp field remains for reversal. BBR does not enforce that
+fixed sending target. This changes all users of the listener together.
+Do not use this procedure for a single-user trial on a shared port.
+
+The check covers the listener shape only. Validate full candidate files
+with the matching Xray and panel builds in isolation before considering
+deployment. The panel must understand hysteria2_primary_bbr before switching
+the two files together. The marker preserves historical outbound aliases
+and disables editing the inactive Brutal rate. Never mix snapshots during
+an import or a concurrent rate edit. Keep the original matched pair for
+byte-exact rollback. Reverse conversion preserves JSON values and may
+change formatting. Restore the pair before downgrading the panel. Verify
+old and new subscriptions, fixed exits and restricted users on rollback.
+No service updates or reloads are performed by the planner.

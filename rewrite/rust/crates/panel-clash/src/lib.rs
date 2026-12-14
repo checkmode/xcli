@@ -189,10 +189,13 @@ fn build_with_outbound(
     let hy2_brutal_port = number(settings, "hysteria2_brutal_port", 0)?;
     let hy2_brutal_mbps = number(settings, "hysteria2_brutal_mbps", 40)?;
     let primary_brutal = flag(settings, "hysteria2_primary_brutal", false)?;
+    let primary_bbr = flag(settings, "hysteria2_primary_bbr", false)?;
     if !(0..=65535).contains(&hy2_brutal_port)
         || !(1..=1000).contains(&hy2_brutal_mbps)
         || hy2_brutal_port > 0 && (hy2_port <= 0 || hy2_brutal_port == hy2_port)
-        || primary_brutal && (hy2_port <= 0 || hy2_brutal_port > 0)
+        || primary_bbr && (primary_brutal || settings.get("hysteria2_primary_brutal").is_none()
+            || settings.get("hysteria2_brutal_port").is_none())
+        || (primary_brutal || primary_bbr) && (hy2_port <= 0 || hy2_brutal_port > 0)
     {
         return Err(invalid());
     }
@@ -377,7 +380,7 @@ fn build_with_outbound(
         // Existing published rules may still reference the former Brutal
         // aliases. Resolve them to the single node without adding duplicate
         // nodes to the subscription.
-        if primary_brutal {
+        if primary_brutal || primary_bbr {
             outbound.insert("hysteria2-brutal".into(), "Hysteria 2".into());
             outbound.insert("hysteria2-brutal-current".into(), "Hysteria 2".into());
         }

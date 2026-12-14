@@ -975,6 +975,18 @@ mod tests {
         assert!(fixture.store.brutal_rate_candidate(1001).is_err());
     }
     #[test]
+    fn bbr_rejects_stale_brutal_rate_updates() {
+        let fixture = brutal_fixture();
+        let settings = br#"{"hysteria2_port":8443,"hysteria2_brutal_port":0,"hysteria2_primary_brutal":false,"hysteria2_primary_bbr":true,"hysteria2_brutal_mbps":60}"#;
+        let core = br#"{"inbounds":[{"tag":"hysteria2","port":8443,"protocol":"hysteria","streamSettings":{"finalmask":{"quicParams":{"congestion":"bbr","brutalUp":"60 mbps"}}}}]}"#;
+        fs::write(&fixture.paths["settings"], settings).unwrap();
+        fs::write(&fixture.paths["core"], core).unwrap();
+        assert!(fixture.store.brutal_rate_candidate(40).is_err());
+        assert_eq!(fs::read(&fixture.paths["settings"]).unwrap(), settings);
+        assert_eq!(fs::read(&fixture.paths["core"]).unwrap(), core);
+    }
+
+    #[test]
     fn brutal_rate_can_change_the_only_hysteria_entry_without_changing_clients() {
         let fixture = brutal_fixture();
         fs::write(&fixture.paths["settings"],

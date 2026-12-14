@@ -324,3 +324,25 @@ fn automatic_backup_failure_records_error_and_retries_after_five_minutes() {
     assert!(store.scheduled(1_700_000_300).unwrap());
     assert_eq!(store.status().unwrap()["error"], "");
 }
+
+#[test]
+fn sender_switch_preserves_backup_identity_only_on_the_same_listener() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.sqlite");
+    fixture(&path);
+    let original = json!({"domain":"example.test","hysteria2_primary_brutal":true,
+        "hysteria2_port":8443,"hysteria2_brutal_port":0,"hysteria2_brutal_mbps":60});
+    let mut switched = original.clone();
+    switched["hysteria2_primary_brutal"] = json!(false);
+    switched["hysteria2_primary_bbr"] = json!(true);
+    let open = |cfg| BackupStore::open(&path, cfg, [7; 32], "1.3.0".into()).unwrap();
+    let mut a = open(original);
+    let id = a.create("manual", 1_700_000_000).unwrap()["id"].as_str().unwrap().to_owned();
+    let mut b = open(switched.clone());
+    assert_eq!(b.inspect(&id).unwrap()["same_server"], true);
+    b.restore_with_flush(&id, 1_700_000_001, || Ok(())).unwrap();
+    let next = b.create("manual", 1_700_000_002).unwrap()["id"].as_str().unwrap().to_owned();
+    assert_eq!(a.inspect(&next).unwrap()["same_server"], true);
+    switched["hysteria2_port"] = json!(9443);
+    assert_eq!(open(switched).inspect(&id).unwrap()["same_server"], false);
+}

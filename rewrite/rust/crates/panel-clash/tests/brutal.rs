@@ -114,3 +114,23 @@ fn unified_brutal_node_has_one_stable_name_and_legacy_rules_resolve() {
     let second = build(&config, &user, &[], false, &json!({})).unwrap();
     assert_eq!(first, second, "rate-only updates do not require a client configuration change");
 }
+
+#[test]
+fn bbr_preserves_aliases_and_external_only_policy() {
+    let user = User { id: "a".repeat(32), uuid: "01234567-89ab-4def-8123-456789abcdef".into() };
+    for alias in ["hysteria2-brutal", "hysteria2-brutal-current"] {
+        let mut config = settings();
+        config["hysteria2_primary_brutal"] = json!(true);
+        config["hysteria2_brutal_port"] = json!(0);
+        config["client_policies"] = json!({(user.id.clone()): {"ai_outbound":alias}});
+        let mut changed = config.clone();
+        changed["hysteria2_primary_brutal"] = json!(false);
+        changed["hysteria2_primary_bbr"] = json!(true);
+        for external in [false,true] {
+            let rendered = |cfg: &Value| xcli_panel_clash::build_with_access(cfg, &user, &[], false, &json!({}), external).unwrap();
+            assert_eq!(rendered(&config),rendered(&changed));
+        }
+        changed["hysteria2_primary_brutal"] = json!(true);
+        assert!(build(&changed, &user, &[], false, &json!({})).is_err());
+    }
+}

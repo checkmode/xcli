@@ -80,6 +80,17 @@ fn default_object<'a>(
         .ok_or(Error::Base)
 }
 
+fn unified_hy2(settings: &Value) -> Result<bool> {
+    let brutal = optional_bool(settings, "hysteria2_primary_brutal").ok_or(Error::Base)?;
+    let bbr = optional_bool(settings, "hysteria2_primary_bbr").ok_or(Error::Base)?;
+    if bbr && (brutal || settings.get("hysteria2_primary_brutal").is_none()
+        || settings.get("hysteria2_brutal_port").and_then(Value::as_u64) != Some(0))
+    {
+        return Err(Error::Base);
+    }
+    Ok(brutal || bbr)
+}
+
 /// Checks the existing panel constructor's configuration boundaries. It does
 /// not inspect files, connect to Xray, or prove that nodes are reachable.
 pub fn validate(settings: &Value) -> Result<()> {
@@ -100,14 +111,14 @@ pub fn validate(settings: &Value) -> Result<()> {
     let hy2 = port(settings, "hysteria2_port", 0, 0).ok_or(Error::Base)?;
     let hy2_brutal = port(settings, "hysteria2_brutal_port", 0, 0).ok_or(Error::Base)?;
     xcli_panel_clash::fixed_ws_early_data(settings, "").map_err(|_| Error::Base)?;
-    let primary_brutal = optional_bool(settings, "hysteria2_primary_brutal").ok_or(Error::Base)?;
+    let primary = unified_hy2(settings)?;
     settings
         .get("hysteria2_brutal_mbps")
         .map_or(Some(40), Value::as_u64)
         .filter(|v| (1..=1000).contains(v))
         .ok_or(Error::Base)?;
     if hy2_brutal > 0 && (hy2 == 0 || hy2_brutal == hy2)
-        || primary_brutal && (hy2 == 0 || hy2_brutal > 0)
+        || primary && (hy2 == 0 || hy2_brutal > 0)
     {
         return Err(Error::Base);
     }
@@ -336,7 +347,7 @@ pub fn inbound_tags(settings: &Value) -> Result<Vec<String>> {
     let mut tags = vec!["reality".into(), "websocket".into()];
     let hy2 = port(settings, "hysteria2_port", 0, 0).ok_or(Error::Base)?;
     let brutal = port(settings, "hysteria2_brutal_port", 0, 0).ok_or(Error::Base)?;
-    let primary = optional_bool(settings, "hysteria2_primary_brutal").ok_or(Error::Base)?;
+    let primary = unified_hy2(settings)?;
     if brutal > 0 && (hy2 == 0 || brutal == hy2)
         || primary && (hy2 == 0 || brutal > 0)
     {
@@ -397,6 +408,22 @@ mod tests {
                                                            {"tag":"residential-27"}]}))
             .is_err()
         );
+    }
+
+    #[test]
+    fn bbr_keeps_the_unified_entry_set() {
+        let mut s = json!({"hysteria2_port":8443,"hysteria2_primary_bbr":true,
+            "hysteria2_primary_brutal":false,"hysteria2_brutal_port":0,
+            "residential_exits":[{"tag":"residential-01","hysteria2":true}]});
+        assert_eq!(inbound_tags(&s).unwrap(), vec!["reality","websocket","hysteria2",
+            "residential-01","residential-01-hy2"]);
+        for (key, value) in [("hysteria2_port",json!(0)),("hysteria2_primary_brutal",json!(true)),
+            ("hysteria2_brutal_port",json!(443)),("hysteria2_primary_bbr",json!("true"))] {
+            let old = s[key].take();
+            s[key] = value;
+            assert!(inbound_tags(&s).is_err());
+            s[key] = old;
+        }
     }
 
     #[test]
