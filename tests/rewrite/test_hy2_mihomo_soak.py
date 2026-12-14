@@ -127,3 +127,18 @@ class Evidence(unittest.TestCase):
         fast.check(data,"start",0,trial_hash=TRIAL)
         with self.assertRaises(ValueError):
             fast.check(data,"start",0)
+
+    def test_server_event_sequence(self):
+        from check_hy2_mihomo_switch import trace
+        base=[[i,"open",0,0,0,0] for i in (1,2)]
+        pending=[1,"pending",100000,100000,130000,0]
+        switch=[1,"switch",120000,100000,130000,0]
+        loss=[2,"switch",1000,0,0,4]
+        events=base+[pending,switch,loss]
+        self.assertEqual(trace(dict(confirm=True,events=events),True)[1],[loss[1:]])
+        for invalid in (base[:1],base+[switch],events+[switch],base+[pending,pending],
+                        base+[[2,"switch",200,100000,101000,3]]):
+            with self.assertRaises(ValueError):
+                trace(dict(confirm=True,events=invalid),True)
+        with self.assertRaises(ValueError):
+            trace(dict(confirm=True,events=events),False)

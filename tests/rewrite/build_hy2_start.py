@@ -79,7 +79,7 @@ func TestBoundedStart(t *testing.T){
     subprocess.run(["go","test","-race","-mod=readonly","-count=1","./transport/internet/hysteria/congestion/..."],cwd=src,check=True)
 
 
-def pair(source,out,arch):
+def pair(source,out,arch,modify=patch):
     build.verify(source)
     out.mkdir()
     env=dict(os.environ,GOOS="linux",GOARCH=arch,GOARM64="v8.0",GOAMD64="v1",CGO_ENABLED="0")
@@ -91,7 +91,7 @@ def pair(source,out,arch):
         build.verify(src)
         for name in ("stock","candidate"):
             if name=="candidate":
-                patch(src,tmp)
+                modify(src,tmp)
             dst=(out/name).resolve()
             subprocess.run(["go","build","-mod=readonly","-trimpath","-buildvcs=false",
                             "-o",dst,"./main"],env=env,cwd=src,check=True)

@@ -5236,3 +5236,29 @@ Check overlap, lag, failures, each user's rate and the first MiB as well
 as aggregate results. Weak runs use the earlier two-user short workload,
 fast runs use the 200 Mbps two-stage download. These short runs do not
 establish endurance. Discard the trial binary to revert.
+
+### HY2 queue confirmation trial
+
+Use the bounded opening procedure immediately above with these changes.
+Build with build_hy2_switch.py and add hy2_mihomo_switch.py to the guest.
+Both arms run the same instrumented candidate with a force-brutal
+listener. Run fast first, then weak. Use instant then confirm at seeds
+0 and 2, confirm then instant at seed 1. Save each serial log under
+mhswitch${mode}r${seed}x${arm}.log. Do not collect Xray logs. The guest
+exports only synthetic controller indices and timing or loss observations.
+
+```sh
+set -e
+python3 -B /tests/rewrite/hy2_mihomo_switch.py /binlab/stock /binlab/candidate /lab/mihomo "$arm" "$seed" "$mode"
+echo FINISHED
+# Host
+python3.13 -B check_hy2_mihomo_switch.py "$logs"
+```
+
+Each event contains its controller index, kind, age in microseconds,
+minimum and smoothed RTT in microseconds, and losses reported in that
+feedback batch. Only the first pending observation is emitted. Later
+below-threshold observations reset the timer without another log entry.
+Consequently the interval between pending and switch can span multiple
+episodes. Use the state machine tests to check resets. Exclude both
+trial binaries from any production build.
