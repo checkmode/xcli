@@ -99,6 +99,7 @@ pub fn validate(settings: &Value) -> Result<()> {
     let ws = settings["ws_path"].as_str().ok_or(Error::Base)?;
     let hy2 = port(settings, "hysteria2_port", 0, 0).ok_or(Error::Base)?;
     let hy2_brutal = port(settings, "hysteria2_brutal_port", 0, 0).ok_or(Error::Base)?;
+    xcli_panel_clash::fixed_ws_early_data(settings, "").map_err(|_| Error::Base)?;
     let primary_brutal = optional_bool(settings, "hysteria2_primary_brutal").ok_or(Error::Base)?;
     settings
         .get("hysteria2_brutal_mbps")

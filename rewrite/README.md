@@ -44,3 +44,63 @@ npm test
 ```
 
 接入层默认监听 `127.0.0.1:18081`，将 API 和订阅请求转发到固定的 `127.0.0.1:18080`；端口可由 `XCLI_WEB_PORT` 和 `XCLI_CORE_PORT` 指定。运行 `npm start` 可检查预览；当前目录没有可供生产使用的 Rust 面板服务。请勿将测试服务接入生产 Nginx 或使用真实用户数据。
+
+### Optional WebSocket early data for fixed Clash exits
+
+Keep this feature disabled until the entire TLS path has been reviewed.
+Both the upgrade request and response can contain authentication data in
+the protocol header. Do not log either value. Start with a single pair.
+The Rust panel accepts the optional boolean `clash_fixed_ws_early_data`
+in its settings. It defaults to false. When true, newly rendered Clash
+profiles add `max-early-data: 2048` and
+`early-data-header-name: Sec-WebSocket-Protocol` only to the WebSocket
+leg of fixed VLESS exits. The Hysteria2 preference, destination, node
+names and user permissions stay unchanged. No changes are needed to the
+Shadowrocket or generic subscription.
+
+For a single fixed exit per test user, omit both the global and user-list
+keys. Use the internal user ID and the exact managed exit tag. Example
+with synthetic values only
+
+```json
+{
+  "clash_fixed_ws_early_data_pairs": [
+    {"user_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tag":"residential-41"}
+  ]
+}
+```
+
+Up to 1,000 distinct pairs are accepted. The renderer checks both fields
+on each authorized fixed WebSocket. Missing and dynamic exits have no effect.
+Selection follows the tag, so remove stale entries before reassigning tags.
+Clear the array, reload settings and refresh the affected subscriptions to
+roll back. Existing connections retain their original transport. Compare
+the same fixed HTTPS exit before and after refreshing, with an unchanged
+control user. Record which transport actually carried the request, since
+normal fallback still prefers HY2. Never log handshake header values.
+Keep the global, per-user and pair settings mutually exclusive.
+
+For a limited rollout, omit the global key entirely and set
+`clash_fixed_ws_early_data_users` to an array of internal panel user IDs
+(up to 1,000 distinct 32-character lowercase hexadecimal strings). Do not
+use usernames, node UUIDs or subscription tokens. An empty list enables
+nobody. The panel rejects mixed global and scoped settings, even when the
+global flag is false. An older renderer ignoring the list retains its
+disabled default. This setting changes all managed fixed WS legs for
+the selected users only. It grants no additional nodes. Validate before
+applying, then reload the panel settings and refresh affected subscriptions.
+Rollback requires removing the list or clearing it, reloading settings
+and refreshing the same clients. Cached subscriptions can outlive rollback.
+Validate the complete TLS termination path before enabling this setting.
+The WebSocket upgrade header can carry the first protocol bytes, including
+authentication data. Use only with trusted intermediaries that forward this
+header unchanged and exclude it from logs. Clients or intermediaries without
+support can fail to connect. To roll back, remove the key or set it to false,
+reload panel settings and refresh the client subscription. The test runner
+uses synthetic profiles, temporary credentials and loopback only.
+Run the following from the repository root with trusted local binaries.
+
+```sh
+(cd rewrite/rust && cargo build --locked -p xcli-panel-clash --example clash_driver)
+python3 tests/rewrite/check_ws_canary.py rewrite/rust/target/debug/examples/clash_driver "$XRAY" "$MIHOMO"
+```

@@ -44,6 +44,77 @@ fn sequence<'a>(value: &'a Value, key: &str) -> Result<&'a [Value]> {
         None => Ok(&[]),
     }
 }
+fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+enum EarlyData<'a> {
+    All(bool),
+    Tags(BTreeSet<&'a str>),
+}
+
+impl EarlyData<'_> {
+    fn enabled(&self, tag: &str) -> bool {
+        match self {
+            Self::All(enabled) => *enabled,
+            Self::Tags(tags) => tags.contains(tag),
+        }
+    }
+}
+
+// Each scoped mode has its own key. An older renderer ignoring that key
+// must never fall back to a less restrictive opt-in.
+fn early_data_scope<'a>(settings: &'a Value, user_id: &str) -> Result<EarlyData<'a>> {
+    const GLOBAL: &str = "clash_fixed_ws_early_data";
+    const USERS: &str = "clash_fixed_ws_early_data_users";
+    const PAIRS: &str = "clash_fixed_ws_early_data_pairs";
+    if settings.get(PAIRS).is_some() {
+        let pairs = sequence(settings, PAIRS)?;
+        if settings.get(GLOBAL).is_some() || settings.get(USERS).is_some() || pairs.len() > 1000 {
+            return Err(invalid());
+        }
+        let mut seen = BTreeSet::new();
+        let mut tags = BTreeSet::new();
+        for pair in pairs {
+            let id = field(pair, "user_id")?;
+            let tag = field(pair, "tag")?;
+            if pair.as_object().ok_or_else(invalid)?.len() != 2
+                || !valid_id(id)
+                || !tag.strip_prefix("residential-")
+                    .is_some_and(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_digit()))
+                || !seen.insert((id, tag))
+            {
+                return Err(invalid());
+            }
+            if id == user_id {
+                tags.insert(tag);
+            }
+        }
+        return Ok(EarlyData::Tags(tags));
+    }
+    if settings.get(USERS).is_none() {
+        return Ok(EarlyData::All(flag(settings, GLOBAL, false)?));
+    }
+    let users = sequence(settings, USERS)?;
+    if settings.get(GLOBAL).is_some() || users.len() > 1000 {
+        return Err(invalid());
+    }
+    let mut seen = BTreeSet::new();
+    for value in users {
+        let id = value.as_str().ok_or_else(invalid)?;
+        if !valid_id(id) || !seen.insert(id) {
+            return Err(invalid());
+        }
+    }
+    Ok(EarlyData::All(seen.contains(user_id)))
+}
+
+/// Whether all fixed exits are enabled for this user. Pair selection never
+/// grants blanket permission. Also used by the panel to validate settings.
+pub fn fixed_ws_early_data(settings: &Value, user_id: &str) -> Result<bool> {
+    Ok(matches!(early_data_scope(settings, user_id)?, EarlyData::All(true)))
+}
+
 fn add(proxies: &mut Vec<Value>, names: &mut Vec<Value>, proxy: Value) -> Result<()> {
     names.push(json!(field(&proxy, "name")?));
     proxies.push(proxy);
@@ -246,6 +317,7 @@ fn build_with_outbound(
     let fixed_names = residential::names(settings).map_err(|_| invalid())?;
     let mut countries: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut protocol_groups = Vec::new();
+    let early_data = early_data_scope(settings, &user.id)?;
     for exit in exits {
         let dynamic = flag(exit, "dynamic", false)?;
         if dynamic && !dynamic_enabled {
@@ -258,6 +330,17 @@ fn build_with_outbound(
         } else {
             fixed_names.get(tag).ok_or_else(invalid)?.clone()
         };
+        let exit_path = field(exit, "ws_path")?;
+        let exit_ws = |label: &str| {
+            let mut proxy = websocket(label, address, public_port, &user.uuid, domain, exit_path, false);
+            // Only opt in on managed fixed exits. Independent nodes may use
+            // different WebSocket implementations or header policies.
+            if !dynamic && early_data.enabled(tag) {
+                proxy["ws-opts"]["max-early-data"] = json!(2048);
+                proxy["ws-opts"]["early-data-header-name"] = json!("Sec-WebSocket-Protocol");
+            }
+            proxy
+        };
         if flag(exit, "hysteria2", false)? {
             let hy2 = format!("{name} · Hysteria2");
             let https = format!("{name} · HTTPS");
@@ -266,19 +349,7 @@ fn build_with_outbound(
                 &mut names,
                 json!({"name":hy2,"type":"hysteria2","server":address,"port":hy2_port,"password":format!("{}.{tag}-hy2",user.uuid),"sni":domain,"skip-cert-verify":false,"udp":false}),
             )?;
-            add(
-                &mut proxies,
-                &mut names,
-                websocket(
-                    &https,
-                    address,
-                    public_port,
-                    &user.uuid,
-                    domain,
-                    field(exit, "ws_path")?,
-                    false,
-                ),
-            )?;
+            add(&mut proxies, &mut names, exit_ws(&https))?;
             names.truncate(names.len() - 2);
             names.push(json!(name));
             if dynamic {
@@ -289,19 +360,7 @@ fn build_with_outbound(
                     "expected-status":"204","lazy":false,"hidden":true}));
             }
         } else {
-            add(
-                &mut proxies,
-                &mut names,
-                websocket(
-                    &name,
-                    address,
-                    public_port,
-                    &user.uuid,
-                    domain,
-                    field(exit, "ws_path")?,
-                    false,
-                ),
-            )?;
+            add(&mut proxies, &mut names, exit_ws(&name))?;
         }
         let nodes = countries
             .entry(field(exit, "country")?.to_owned())
