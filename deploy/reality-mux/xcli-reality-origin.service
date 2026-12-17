@@ -1,0 +1,15 @@
+[Unit]
+Description=Read existing main preview over a local socket
+PartOf=xcli-reality-origin.socket
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --exit-idle-time=60s 127.0.0.1:18889
+DynamicUser=yes
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+CapabilityBoundingSet=
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=24M
+TasksMax=8

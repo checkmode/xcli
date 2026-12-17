@@ -1,0 +1,30 @@
+[Unit]
+Description=XCLI main-only Reality gRPC preview
+After=network-online.target xcli-main-preview.service xcli-reality-origin.socket
+Requires=xcli-reality-origin.socket
+StartLimitIntervalSec=0
+[Service]
+User=xgateway
+Group=xgateway
+RuntimeDirectory=xcli-reality-mux
+RuntimeDirectoryMode=0700
+StateDirectory=xcli-reality-mux
+StateDirectoryMode=0700
+UMask=0077
+Environment=GOMAXPROCS=2
+ExecStart=/usr/bin/python3 -Bu /opt/xcli-reality-mux/mux.py
+Restart=on-failure
+RestartSec=8
+TimeoutStopSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+CapabilityBoundingSet=
+TasksMax=80
+MemoryMax=192M
+CPUWeight=10
+CPUQuota=60%
+LimitNOFILE=8192
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,8 @@
+[Unit]
+Description=Private main preview subscription socket
+PartOf=xcli-reality-mux.service
+[Socket]
+ListenStream=/run/xcli-reality-origin.sock
+SocketUser=xgateway
+SocketMode=0600
+RemoveOnStop=true
